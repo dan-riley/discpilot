@@ -1,0 +1,10 @@
+name: discpilot-dev
+channels:
+  - conda-forge
+dependencies:
+  - python=3.12
+  - mypy
+  - pip
+  - pytest
+  - pip:
+      - pyinstaller>=6.10

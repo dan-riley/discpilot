@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "discpilot"
+version = "0.1.0"
+description = "A review-first desktop front end for MakeMKV"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE", "makemkvcon-guiserver/LICENSE"]
+requires-python = ">=3.9"
+dependencies = [
+    "PySide6-Essentials>=6.6",
+]
+
+[project.scripts]
+discpilot = "discpilot.main:main"
+
+[tool.setuptools]
+packages = [
+    "discpilot",
+    "discpilot.application",
+    "discpilot.engine",
+    "discpilot.ui",
+    "makemkvcon_guiserver",
+]
+package-dir = {"" = "src", "makemkvcon_guiserver" = "makemkvcon-guiserver/makemkvcon_guiserver"}
+
+[tool.mypy]
+mypy_path = "$MYPY_CONFIG_FILE_DIR/src,$MYPY_CONFIG_FILE_DIR/makemkvcon-guiserver"

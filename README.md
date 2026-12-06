@@ -1,0 +1,133 @@
+# DiscPilot
+
+DiscPilot is a Windows-first desktop frontend for MakeMKV. It provides a
+review-first workflow for scanning a source, automatically naming titles, choosing titles,
+and ripping them to an output folder. MakeMKV does the disc reading and ripping; DiscPilot
+uses the `makemkvcon-guiserver` Python library to communicate with it.
+
+DiscPilot is a work in progress, not a feature-complete replacement for the
+MakeMKV GUI (yet). It is not affiliated with or endorsed by MakeMKV.
+
+## What it does
+
+- Scans a MakeMKV source and displays title duration, size, chapter count, source, and output filename.
+- Automatically names titles from dvdcompare and other data.
+- Lets you review and select titles before ripping.
+- Rips selected titles together to a chosen output folder.
+- Shows MakeMKV messages and progress, and lets you request cancellation.
+
+Drive discovery, track-level selection and editing, naming suggestions, and
+other advanced controls are not implemented yet.
+
+## Run the portable Windows release
+
+The portable ZIP contains the DiscPilot application and its Python/Qt runtime.
+You do not need to install Python or Conda to run it. MakeMKV must be installed
+separately.
+
+1. Extract `DiscPilot-windows-x64.zip`.
+2. Open the extracted `DiscPilot` folder and run `DiscPilot.exe`.
+3. If DiscPilot cannot find MakeMKV, set the `MAKEMKVCON` environment variable
+   to the full path of `makemkvcon64.exe` and restart the app.
+
+The archive also includes the standalone command-line client at
+`tools\makemkvcon-guiserver.exe`. For example, from PowerShell in the
+`DiscPilot` folder:
+
+```powershell
+.\tools\makemkvcon-guiserver.exe info disc:0
+.\tools\makemkvcon-guiserver.exe mkv disc:0 2,5 D:\rips
+```
+
+It forwards regular MakeMKV commands and supports the guiserver wrapper's
+multi-title `mkv` command. MakeMKV must still be installed separately.
+
+The current source field accepts `disc:N`, `iso:PATH`, `file:PATH`, and
+`dev:DEVICE` forms supported by the guiserver API. Physical-drive behavior is
+the intended first workflow; other source types have not been validated
+against real MakeMKV installations. The guiserver refuses to overwrite output
+files that already exist.
+
+## Build from source on Windows
+
+PyInstaller does not cross-compile Windows applications from Linux or macOS.
+If you develop on Linux and do not clone the repository on Windows, first
+create a source bundle from your working copy:
+
+```sh
+python3 scripts/package_windows_source.py
+```
+
+This creates `dist/DiscPilot-windows-source.zip`. It includes the DiscPilot
+source and the `makemkvcon-guiserver` working files, but excludes Git
+metadata, local Python environments, and generated build output. Copy that
+ZIP to Windows and extract it. It is a snapshot, not a Git checkout; generate
+a fresh bundle on Linux whenever you need to transfer later changes.
+
+On Windows, build the portable app from the extracted source bundle:
+
+1. Install 64-bit Python 3.12 for Windows, including the Python Launcher.
+2. Open a terminal in the extracted `DiscPilot` folder and run:
+
+   ```powershell
+   .\build_windows.bat
+   ```
+
+The script creates a local `.venv` if needed, installs PyInstaller, installs
+DiscPilot and its runtime dependencies, and builds the application. You do not
+need to activate the environment or install Conda on Windows.
+
+The portable ZIP is written to `dist\DiscPilot-windows-x64.zip`. The script
+builds a windowed, one-directory application, includes the guiserver package,
+adds license/third-party notices, and archives only the application output.
+It does not include the source checkout or `.venv`.
+
+## Develop and test
+
+For Linux development, use the Conda environment:
+
+```sh
+conda env create -f environment.yml
+conda activate discpilot-dev
+python -m pip install -e .
+python -m discpilot.main
+```
+
+Run the automated tests with `pytest`. On Windows, the build script installs
+the project into its local `.venv` and creates the release archive. The Conda
+environment is for Linux development; neither environment is included in the
+portable ZIP.
+
+## MakeMKV and the guiserver
+
+MakeMKV is an external prerequisite and is not included in the portable
+package. The guiserver searches for `makemkvcon` automatically. If it cannot
+find the executable, set `MAKEMKVCON` to its full path. In PowerShell, for
+example:
+
+```powershell
+$env:MAKEMKVCON = "C:\Program Files (x86)\MakeMKV\makemkvcon64.exe"
+.\dist\DiscPilot\DiscPilot.exe
+```
+
+DiscPilot bundles the `makemkvcon_guiserver` Python module from
+`makemkvcon-guiserver`; a separate Python package installation is not
+needed. The guiserver is an independently maintained Git submodule. Clone
+DiscPilot with `git clone --recurse-submodules`, or run
+`git submodule update --init --recursive` after cloning without submodules.
+
+## Credits
+
+DiscPilot is based on MakeMKV open-source GUI in makemkv-oss (https://makemkv.com).
+Functionality for automatic title naming was inspired by and uses ideas from
+ShelfRip (https://github.com/Shelfrip/ShelfRip) and riplex (https://github.com/AnyCredit5518/riplex).
+
+Developed with the assistance of Claude Sonnet 5.5 and Qwen 3.8/4.0.
+
+## License
+
+DiscPilot's original materials are licensed under the MIT License; see
+[LICENSE](LICENSE). The guiserver license and Qt for Python licensing
+information are included or referenced in the portable package. MakeMKV is
+not bundled. Review third-party license terms and notices before
+redistributing a combined application.

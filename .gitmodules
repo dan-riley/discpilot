@@ -1,0 +1,3 @@
+[submodule "makemkvcon-guiserver"]
+	path = makemkvcon-guiserver
+	url = https://github.com/dan-riley/makemkvcon-guiserver.git

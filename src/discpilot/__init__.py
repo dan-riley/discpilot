@@ -1,0 +1,1 @@
+"""DiscPilot desktop application package."""

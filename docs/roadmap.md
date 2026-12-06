@@ -1,0 +1,155 @@
+# Implementation roadmap and decisions
+
+Status: proposed sequence. This is a set of gates, not a schedule.
+
+## Recommended initial product decisions
+
+| Topic | Starting recommendation | Still to decide |
+|---|---|---|
+| Platform | Windows 10/11 first | Whether another platform is a near-term requirement |
+| UI | Python + PySide6; current prototype uses Qt Widgets | Compare a designed Widgets/QML prototype and a clean Windows package before committing to the UI approach |
+| Engine | External MakeMKV install; separate `makemkvcon-guiserver` package | Exact MakeMKV versions to support |
+| Scan/rip behavior | One scan, user review, selected titles saved together | Whether file/ISO sources are MVP or later |
+| Naming | First-party analysis, matching, selection, and naming rules | Which catalogue data sources and output conventions to support |
+| Multi-drive | One active disc/session in the first release | Whether queued multi-drive support is a launch requirement |
+| Product name | DiscPilot | Check name/trademark availability before public release; do not imply MakeMKV endorsement |
+| Project license | MIT for original GUI and `makemkvcon-guiserver` code | Confirm third-party notices and obligations for each release |
+
+These are defaults to keep design moving, not commitments made on the user's
+behalf.
+
+## Immediate follow-ups from the first Windows test
+
+These are observed issues to fix before calling multi-title ripping and Windows
+launch ready:
+
+1. **Unique, editable output names.** Multiple scanned titles can have the same
+   default output filename, so the engine rejects a multi-title rip. Add
+   per-title filename review/editing or unique proposals, and validate
+   collisions before starting the job. Verify that at least two selected
+   titles produce distinct files in one rip.
+2. **Windowed Windows launch.** The portable build now uses PyInstaller's
+   windowed mode and launches directly through `DiscPilot.exe`. Verify on
+   Windows that no console remains open and that startup failures are
+   diagnosable.
+3. **Measure the portable release.** Do not package the development or Conda
+   environment as the application. Build the Windows ZIP from the declared
+   environment, measure its size, and test extraction and launch on a clean
+   Windows system.
+
+## Phase 0: confirm scope and technical feasibility
+
+1. Agree on the initial platform, supported MakeMKV version range, and essential
+   stock-GUI features.
+2. Verify the guiserver workflow against real Windows MakeMKV 1.18.4. Include
+   the currently tested 1.18.3 only if it is intended to remain supported.
+3. Make an evidence-backed capability table from stock behavior to
+   `makemkvcon-guiserver` API to real-engine test.
+4. Specify the integrated naming workflow and decide which external catalogue
+   source, if any, is needed. Evaluate its API, data coverage, dependencies, and
+   license obligations separately from the GUI's own naming logic.
+5. Compare a visually designed Qt Widgets screen with a Qt Quick/QML prototype,
+   measure a clean Windows package, and confirm the Qt modules and LGPL/GPL
+   obligations for the intended distribution.
+
+**Exit:** no critical MVP operation depends solely on a fake-engine test or an
+assumption about the unpublished protocol.
+
+## Phase 1: harden the reusable engine API
+
+Do not grow the GUI around private protocol details. Add only the
+`makemkvcon-guiserver` public operations needed by the agreed MVP, with focused
+fake-engine tests and real-engine checks:
+
+- Stable public drive discovery/refresh and disc-state reporting.
+- A clear scan result containing the fields the app's internal analysis and
+  naming logic need.
+- Title/track selection and name/filename edits with read-back verification.
+- Reliable job, progress, cancellation, and partial-output results.
+- A supported way to surface and answer engine questions.
+- Close/eject or backup only if included in MVP scope.
+
+Keep the package cross-platform in design, but do not claim cross-platform
+real-engine validation until it has been run.
+
+**Exit:** the GUI can perform its agreed engine operations without reaching
+into session internals or silently accepting default answers.
+
+## Phase 2: usable end-to-end vertical slice
+
+Implement the minimum complete flow:
+
+1. Locate and launch the installed MakeMKV engine.
+2. Select a physical drive and scan once.
+3. Display titles and tracks with selection controls and useful facts.
+4. Choose and validate an output folder.
+5. Rip multiple selected titles in one engine job.
+6. Show messages/progress, allow cancellation, and report success or failure.
+
+Use the fake engine for automated workflow/UI tests and a real disc for the
+Windows acceptance run.
+
+**Exit:** one real disc can be scanned once, reviewed, and have multiple chosen
+titles ripped together without restarting the scan.
+
+## Phase 3: integrated disc analysis and naming
+
+1. Implement the GUI's own normalized disc/title models, analysis, matching,
+   classification, selection recommendations, and naming rules.
+2. Add an optional metadata-source integration if the desired workflows need
+   catalogue data. Evaluate the `dvdcompare-scraper` library used by Riplex as
+   one candidate; do not depend on Riplex itself.
+3. Show original name, proposed name and filename, classification,
+   recommendation, and match evidence before ripping.
+4. Allow edits and selection changes independently.
+5. Validate complete output paths, case-insensitive collisions, invalid names,
+   and existing files.
+
+**Exit:** an uncertain match or unavailable data source cannot silently produce
+a misleading accepted name or selection; manual naming remains usable without
+external catalogue access.
+
+## Phase 4: expert feature parity
+
+Prioritize by importance and engine support:
+
+1. Drive actions and source types.
+2. Rich title/track properties and profile support.
+3. Backup workflow.
+4. Engine settings and settings persistence.
+5. Advanced conveniences such as default selection and output-name templates.
+
+For each feature, first prove the library API and real-engine behavior, then
+implement its UI. Preserve an explicit unsupported state for features the
+engine does not expose.
+
+**Exit:** the agreed parity checklist is complete, with every exposed control
+tested and documented.
+
+## Phase 5: release hardening
+
+- Package and install on clean Windows 10/11 systems with MakeMKV installed
+  separately.
+- Verify engine discovery, paths with spaces/Unicode, upgrades, and user-data
+  persistence.
+- Include required third-party notices and license information.
+- Test logs and crash reports for accidental inclusion of credentials or
+  unrelated personal data.
+- Publish a compatibility statement based on the real-engine test matrix.
+
+## Decisions to revisit before implementation
+
+- Which exact stock-GUI controls are essential for the first release?
+- Which MakeMKV versions and media/source types will be supported initially?
+- Which naming results matter most: movies, episodic discs, extras, or all?
+- Which output conventions and media server(s) should the built-in rules
+  support?
+- Is an external catalogue required? If so, is `dvdcompare-scraper` a suitable
+  dependency, or should the first release use another source/manual input?
+- Is review-before-rip always required, or may a later explicit setting enable
+  automatic action for high-confidence matches?
+- Is an installer/portable build expected for the first public release?
+
+The current recommendation is to keep review-before-rip as the default and not
+add automatic ripping until the matching source, confidence policy, and
+failure/recovery behavior have been validated.

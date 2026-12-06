@@ -1,0 +1,123 @@
+# Engine integration and feature-parity plan
+
+Status: working checklist. A checked API surface is not necessarily verified
+against every supported MakeMKV release.
+
+## Integration boundary
+
+The GUI talks to a small app-owned engine adapter, which in turn calls the
+public API of the separate `makemkvcon-guiserver` package. The adapter owns
+conversion between engine objects/callbacks and app models. No UI module should import
+protocol constants, shared-memory layouts, item handles, or transport code.
+
+Conceptual adapter operations:
+
+```text
+discover/refresh drives
+open(source, options) -> DiscScan
+set_title_selection(title_key, selected)
+set_track_selection(track_key, selected)
+set_supported_property(item_key, property, value)
+set_output_folder(folder)
+save_selected(rip_plan) -> job events and result
+cancel()
+close/eject/backup when supported
+read/write supported engine settings when supported
+respond_to_engine_question(question, answer)
+```
+
+Keep this contract capability-aware. A disabled or unavailable action should
+explain why; it should not quietly succeed or pretend to change engine state.
+
+## Current surface and gaps
+
+Based on the current `makemkvcon-guiserver` source and technical notes:
+
+| Area | Current state | Work before claiming parity |
+|---|---|---|
+| Windows guiserver connection | Shared-memory transport has been exercised on Windows with MakeMKV 1.18.3. The handle ownership constraint is documented. | Re-test the packaged library and launcher behavior against the target MakeMKV versions, including 1.18.4. |
+| Disc open and scan | `Session.open` supports `disc:`, `iso:`, `file:`, and `dev:` syntax; real-engine use described in the notes is primarily `disc:`. | Validate each source kind on real Windows MakeMKV; expose a friendly drive/source API. |
+| Titles and tracks | The session creates title and track objects from callbacks. Title facts include name, chapters, duration, size, source, and output name. | Verify useful track attributes and item lifetimes on real discs; keep handles private to the adapter. |
+| Selection | Title and track selection state can be read/set. | Verify changes are reflected in the stock engine's save behavior, including nested track selection. |
+| Title name and filename | Title `Name` and output filename setters exist; title name can rebuild the default output name. | Test punctuation, Unicode, duplicate names, Windows-reserved names, and collision behavior on the target engine. Keep display name and filename separate. |
+| Multi-title rip | `Session.rip` selects a list of titles and saves them in one job. This is the central capability for the GUI. | Verify several real titles in one job, track selections, errors, partial outputs, and repeat scans. |
+| Progress and messages | Progress and message callbacks are exposed. | Verify real callback ordering, per-title progress semantics, message formatting, and UI update frequency. |
+| Cancellation | `Session.cancel()` exists and is intended to be called across threads. | Exercise cancellation during scan and save on real hardware; accurately report incomplete files. |
+| Drive refresh/state | Drive callbacks are collected internally. There is not yet a complete public drive-management API. | Add/test public discovery, refresh, drive state, and disc-change behavior. |
+| Close and eject | Close/eject commands are identified but not implemented in the session. | Implement and test before exposing the corresponding UI actions. |
+| Backup | Backup command is identified but not implemented. | Implement/test separately; do not route backup through title ripping. |
+| Profiles and engine settings | Profile setting is not implemented. Current session changes minimum title length only and deliberately does not save settings. | Inventory settings required by the product, expose only supported ones, and test persistence behavior before building settings UI. |
+| Engine questions | The current dialog callback responds with "no answer" so the engine uses its default. | Add an explicit question/answer API and a safe GUI response bridge before relying on engine prompts. |
+| Linux/macOS | Real-engine transport validation is incomplete per the technical notes. | Out of scope for the first Windows release; keep the library boundary platform-neutral. |
+
+The guiserver protocol is unpublished. Fake-engine tests are useful for
+regressions but do not prove protocol compatibility. Keep protocol evidence,
+MakeMKV version, OS, drive type, and test outcome in the test report.
+
+## Stock-GUI behavior inventory
+
+Use this as the parity backlog, not as a promise that every item is supported by
+the current API.
+
+### Source and disc actions
+
+- Physical drive selection and drive/disc state.
+- Open a disc and supported file-based sources.
+- Close/eject source; refresh drive state.
+- Disc type, label, protection/status information where provided.
+- Backup-disc flow and its options.
+
+### Title tree and properties
+
+- Title hierarchy with tracks and chapter information.
+- Select/deselect individual titles and tracks; select all/unselect all.
+- Show duration, size, source, track type/language, and other useful metadata.
+- Edit supported title properties, revert/reset where meaningful.
+- Select a title profile where the engine supports it.
+
+### Rip job
+
+- Destination folder selection and validation.
+- Save selected titles in one operation.
+- Current and overall progress, status messages, and log.
+- Clear cancellation confirmation and visible failed/cancelled outcome.
+- Protect against accidental overwrite; report partial files after failure.
+
+### Settings groups to evaluate
+
+The stock GUI has general, language, I/O, DVD, protection, integration/
+decryption, and advanced settings. Its advanced controls include default
+selection/output naming and profile-related controls. The new GUI should create
+a per-setting mapping:
+
+```text
+stock behavior -> guiserver/API support -> user value -> validation evidence
+```
+
+Keep unsupported settings out of the first settings dialog rather than
+displaying controls that do not actually affect MakeMKV.
+
+## Real-engine validation gate
+
+Before calling the first release usable, record a repeatable Windows test run
+against the exact supported MakeMKV versions:
+
+1. Start the engine from the GUI process and confirm the session handshake.
+2. Detect an empty drive, insert a disc, and confirm drive state updates.
+3. Scan a physical disc once; compare title and track facts with the stock GUI.
+4. Change title and track selection; rip several selected titles together.
+5. Set both title metadata and output filename; verify resulting MKVs and names.
+6. Exercise duplicate/invalid filenames and pre-existing output files; confirm
+   no unintended overwrite.
+7. Cancel a scan and a rip; verify messages, job termination, and partial-file
+   reporting.
+8. Trigger ordinary engine warnings/questions and confirm the user can answer
+   them before proceeding.
+9. Test close/eject, backup, profile, and settings only after each API operation
+   is implemented.
+10. Repeat on DVD, Blu-ray, and UHD Blu-ray as available; record exceptions
+    rather than extrapolating from one disc.
+
+Automated tests should cover the adapter using the fake engine, particularly
+state transitions, mapping of callbacks, selection, name validation, and error
+reporting. Hardware tests remain necessary for guiserver compatibility.
