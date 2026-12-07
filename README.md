@@ -10,14 +10,15 @@ MakeMKV GUI (yet). It is not affiliated with or endorsed by MakeMKV.
 
 ## What it does
 
-- Scans a MakeMKV source and displays title duration, size, chapter count, source, and output filename.
+- Scans a MakeMKV source and displays title facts plus expandable audio/subtitle tracks.
+- Lets you edit title and track names and review MakeMKV's default title/track selections.
 - Automatically names titles from dvdcompare and other data.
 - Lets you review and select titles before ripping.
 - Rips selected titles together to a chosen output folder.
 - Shows MakeMKV messages and progress, and lets you request cancellation.
 
-Drive discovery, track-level selection and editing, naming suggestions, and
-other advanced controls are not implemented yet.
+Drive discovery, automatic naming suggestions, and other advanced controls
+are not implemented yet.
 
 ## Run the portable Windows release
 

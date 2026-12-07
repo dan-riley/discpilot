@@ -1,7 +1,31 @@
 """Translate the public guiserver API into app-owned values."""
 
 from dataclasses import dataclass
-from typing import Callable, Dict, List, Optional, Protocol
+from typing import Callable, Dict, List, Optional, Protocol, Tuple
+
+
+ATTR_TYPE = 1
+ATTR_TREE_INFO = 30
+
+
+def filename_from_title_name(name: str) -> str:
+    """Create a filesystem-safe MKV filename while preserving the metadata name."""
+    invalid = '<>:"/\\|?*'
+    stem = "".join(
+        "-" if char in invalid or ord(char) < 32 else char for char in name
+    ).strip(" .")
+    if not stem:
+        raise ValueError("the title name does not produce a valid output filename")
+    return stem if stem.lower().endswith(".mkv") else stem + ".mkv"
+
+
+@dataclass(frozen=True)
+class ScannedTrack:
+    number: int
+    kind: str
+    name: str
+    selected: bool
+    tree_info: str
 
 
 @dataclass(frozen=True)
@@ -14,6 +38,8 @@ class ScannedTitle:
     source: str
     output_name: str
     selected: bool
+    tracks: List[ScannedTrack]
+    tree_info: str
 
 
 @dataclass(frozen=True)
@@ -34,12 +60,30 @@ class _EngineTitle(Protocol):
     source_file: str
     output_name: str
     selected: bool
+    tracks: Dict[int, "_EngineTrack"]
+
+    def info(self, attribute: int) -> str: ...
+
+
+class _EngineTrack(Protocol):
+    selected: bool
+    name: str
+
+    def info(self, attribute: int) -> str: ...
 
 
 class _EngineSession(Protocol):
     def open(self, source: str) -> Dict[int, _EngineTitle]: ...
 
-    def rip(self, title_numbers: List[int], output_folder: str) -> List[str]: ...
+    def rip(
+        self,
+        title_numbers: List[int],
+        output_folder: str,
+        names: Optional[Dict[int, str]] = None,
+        titles: Optional[Dict[int, str]] = None,
+        track_selections: Optional[Dict[Tuple[int, int], bool]] = None,
+        track_names: Optional[Dict[Tuple[int, int], str]] = None,
+    ) -> List[str]: ...
 
     def cancel(self) -> None: ...
 
@@ -98,6 +142,17 @@ class EngineAdapter:
                     source=title.source_file,
                     output_name=title.output_name,
                     selected=title.selected,
+                    tree_info=title.info(ATTR_TREE_INFO),
+                    tracks=[
+                        ScannedTrack(
+                            number=number,
+                            kind=track.info(ATTR_TYPE),
+                            name=track.name,
+                            selected=track.selected,
+                            tree_info=track.info(ATTR_TREE_INFO),
+                        )
+                        for number, track in title.tracks.items()
+                    ],
                 )
                 for title in titles.values()
             ]
@@ -105,10 +160,25 @@ class EngineAdapter:
             self.close()
             raise
 
-    def rip(self, title_numbers: List[int], output_folder: str) -> List[str]:
+    def rip(
+        self,
+        title_numbers: List[int],
+        output_folder: str,
+        track_selections: Optional[Dict[Tuple[int, int], bool]] = None,
+        title_names: Optional[Dict[int, str]] = None,
+        track_names: Optional[Dict[Tuple[int, int], str]] = None,
+        output_names: Optional[Dict[int, str]] = None,
+    ) -> List[str]:
         if self._session is None:
             raise RuntimeError("scan a source before starting a rip")
-        return self._session.rip(title_numbers, output_folder)
+        return self._session.rip(
+            title_numbers,
+            output_folder,
+            names=output_names or {},
+            titles=title_names or {},
+            track_selections=track_selections or {},
+            track_names=track_names or {},
+        )
 
     def cancel(self) -> None:
         if self._session is not None:

@@ -1,11 +1,12 @@
 """Main review-and-rip window."""
 
 from pathlib import Path
-from typing import List
+from typing import Dict, List, Tuple
 
 from PySide6.QtCore import Qt, QThread, Signal, Slot
 from PySide6.QtGui import QCloseEvent
 from PySide6.QtWidgets import (
+    QAbstractItemView,
     QFileDialog,
     QHBoxLayout,
     QLabel,
@@ -15,19 +16,31 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QProgressBar,
     QPushButton,
+    QStyledItemDelegate,
     QTreeWidget,
     QTreeWidgetItem,
     QVBoxLayout,
     QWidget,
 )
 
-from discpilot.application.worker import EngineWorker
-from discpilot.engine.adapter import EngineProgress, ScannedTitle
+from discpilot.application.worker import EngineWorker, RipRequest
+from discpilot.engine.adapter import (
+    EngineProgress,
+    ScannedTitle,
+    filename_from_title_name,
+)
+
+
+class _NameColumnDelegate(QStyledItemDelegate):
+    def createEditor(self, parent, option, index):
+        if index.column() != 1:
+            return None
+        return super().createEditor(parent, option, index)
 
 
 class MainWindow(QMainWindow):
     scan_requested = Signal(str)
-    rip_requested = Signal(list, str)
+    rip_requested = Signal(object)
     shutdown_requested = Signal()
 
     def __init__(self) -> None:
@@ -72,13 +85,26 @@ class MainWindow(QMainWindow):
         layout.addLayout(output_row)
 
         self.title_tree = QTreeWidget()
-        self.title_tree.setColumnCount(6)
+        self.title_tree.setColumnCount(7)
         self.title_tree.setHeaderLabels(
-            ["Title", "Duration", "Size", "Chapters", "Source", "Output filename"]
+            [
+                "Title / track",
+                "Name",
+                "Duration",
+                "Size",
+                "Chapters",
+                "Source",
+                "Output filename",
+            ]
         )
         self.title_tree.setAlternatingRowColors(True)
-        self.title_tree.setRootIsDecorated(False)
-        self.title_tree.itemChanged.connect(self._update_actions)
+        self.title_tree.setItemDelegate(_NameColumnDelegate(self.title_tree))
+        self.title_tree.setEditTriggers(
+            QAbstractItemView.EditTrigger.EditKeyPressed
+            | QAbstractItemView.EditTrigger.DoubleClicked
+        )
+        self.title_tree.itemChanged.connect(self._item_changed)
+        self.title_tree.itemClicked.connect(self._edit_name_on_click)
         layout.addWidget(self.title_tree, 1)
 
         action_row = QHBoxLayout()
@@ -86,8 +112,14 @@ class MainWindow(QMainWindow):
         self.select_all_button.clicked.connect(lambda: self._set_all_selected(True))
         self.select_none_button = QPushButton("Select none")
         self.select_none_button.clicked.connect(lambda: self._set_all_selected(False))
+        self.expand_all_button = QPushButton("Expand all")
+        self.expand_all_button.clicked.connect(self.title_tree.expandAll)
+        self.collapse_all_button = QPushButton("Collapse all")
+        self.collapse_all_button.clicked.connect(self.title_tree.collapseAll)
         action_row.addWidget(self.select_all_button)
         action_row.addWidget(self.select_none_button)
+        action_row.addWidget(self.expand_all_button)
+        action_row.addWidget(self.collapse_all_button)
         action_row.addStretch(1)
         self.cancel_button = QPushButton("Cancel operation")
         self.cancel_button.clicked.connect(self._cancel_operation)
@@ -168,10 +200,24 @@ class MainWindow(QMainWindow):
         if folder.exists() and not folder.is_dir():
             QMessageBox.warning(self, "Invalid output folder", "The output path is not a folder.")
             return
+        try:
+            track_selections, title_names, track_names, output_names = self._rip_edits(selected)
+        except ValueError as error:
+            QMessageBox.warning(self, "Invalid title name", str(error))
+            return
         self.progress_bar.setValue(0)
         self.status_label.setText("Ripping {} selected title(s)…".format(len(selected)))
         self._set_busy(True)
-        self.rip_requested.emit(selected, str(folder))
+        self.rip_requested.emit(
+            RipRequest(
+                title_numbers=selected,
+                output_folder=str(folder),
+                track_selections=track_selections,
+                title_names=title_names,
+                track_names=track_names,
+                output_names=output_names,
+            )
+        )
 
     @Slot()
     def _cancel_operation(self) -> None:
@@ -185,7 +231,8 @@ class MainWindow(QMainWindow):
         for title in titles:
             item = QTreeWidgetItem(
                 [
-                    "Title {}".format(title.number),
+                    title.tree_info or "Title {}".format(title.number),
+                    title.name,
                     title.duration,
                     title.size,
                     title.chapters,
@@ -194,13 +241,50 @@ class MainWindow(QMainWindow):
                 ]
             )
             item.setData(0, Qt.ItemDataRole.UserRole, title.number)
-            item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
-            item.setCheckState(
-                0, Qt.CheckState.Checked if title.selected else Qt.CheckState.Unchecked
+            item.setData(1, Qt.ItemDataRole.UserRole, title.name)
+            item.setData(6, Qt.ItemDataRole.UserRole, title.output_name)
+            item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsEditable)
+            item.setCheckState(0, Qt.CheckState.Checked if title.selected else Qt.CheckState.Unchecked)
+            item.setToolTip(
+                1,
+                "This name is written as the title metadata; DiscPilot also derives an output filename from it.",
             )
-            item.setToolTip(0, title.name)
+            item.setToolTip(
+                6,
+                "The filename is derived from the title name; characters invalid in filenames are replaced with hyphens.",
+            )
+            for track in title.tracks:
+                track_item = QTreeWidgetItem(
+                    [
+                        track.tree_info
+                        or "{} track {}".format(track.kind or "Track", track.number + 1),
+                        track.name,
+                        "",
+                        "",
+                        "",
+                        "",
+                        "",
+                    ]
+                )
+                track_item.setData(0, Qt.ItemDataRole.UserRole, title.number)
+                track_item.setData(0, Qt.ItemDataRole.UserRole + 1, track.number)
+                track_item.setData(1, Qt.ItemDataRole.UserRole, track.name)
+                track_item.setFlags(
+                    track_item.flags()
+                    | Qt.ItemFlag.ItemIsUserCheckable
+                    | Qt.ItemFlag.ItemIsEditable
+                )
+                track_item.setCheckState(0, Qt.CheckState.Checked if track.selected else Qt.CheckState.Unchecked)
+                item.addChild(track_item)
             self.title_tree.addTopLevelItem(item)
         self.title_tree.resizeColumnToContents(0)
+        self.title_tree.resizeColumnToContents(1)
+        self.title_tree.resizeColumnToContents(6)
+        if self.title_tree.topLevelItemCount():
+            first_item = self.title_tree.topLevelItem(0)
+            if first_item is not None:
+                self.title_tree.setCurrentItem(first_item, 1)
+                self.title_tree.setFocus(Qt.FocusReason.OtherFocusReason)
         self._has_scan = True
         self.status_label.setText(
             "Scan complete. {} title(s) found; review selection before ripping.".format(
@@ -247,6 +331,61 @@ class MainWindow(QMainWindow):
                 selected.append(int(item.data(0, Qt.ItemDataRole.UserRole)))
         return selected
 
+    def _rip_edits(
+        self, selected: List[int]
+    ) -> Tuple[
+        Dict[Tuple[int, int], bool],
+        Dict[int, str],
+        Dict[Tuple[int, int], str],
+        Dict[int, str],
+    ]:
+        track_selections: Dict[Tuple[int, int], bool] = {}
+        title_names: Dict[int, str] = {}
+        track_names: Dict[Tuple[int, int], str] = {}
+        output_names: Dict[int, str] = {}
+        for index in range(self.title_tree.topLevelItemCount()):
+            item = self.title_tree.topLevelItem(index)
+            if item is None:
+                continue
+            title_number = int(item.data(0, Qt.ItemDataRole.UserRole))
+            if title_number not in selected:
+                continue
+            if item.text(1) != item.data(1, Qt.ItemDataRole.UserRole):
+                title_names[title_number] = item.text(1)
+                output_names[title_number] = filename_from_title_name(item.text(1))
+            for child_index in range(item.childCount()):
+                child = item.child(child_index)
+                if child is None:
+                    continue
+                track_number = int(child.data(0, Qt.ItemDataRole.UserRole + 1))
+                key = (title_number, track_number)
+                track_selections[key] = child.checkState(0) == Qt.CheckState.Checked
+                if child.text(1) != child.data(1, Qt.ItemDataRole.UserRole):
+                    track_names[key] = child.text(1)
+        return track_selections, title_names, track_names, output_names
+
+    def _item_changed(self, item: QTreeWidgetItem, column: int) -> None:
+        if column == 1 and item.parent() is None:
+            if item.text(1) == item.data(1, Qt.ItemDataRole.UserRole):
+                output_name = item.data(6, Qt.ItemDataRole.UserRole)
+            else:
+                try:
+                    output_name = filename_from_title_name(item.text(1))
+                except ValueError:
+                    output_name = "(invalid title name)"
+                    item.setToolTip(6, "Enter a non-empty title name to generate a filename.")
+                else:
+                    item.setToolTip(
+                        6,
+                        "The filename is derived from the title name; characters invalid in filenames are replaced with hyphens.",
+                    )
+            item.setText(6, str(output_name))
+        self._update_actions()
+
+    def _edit_name_on_click(self, item: QTreeWidgetItem, column: int) -> None:
+        if column == 1:
+            self.title_tree.editItem(item, column)
+
     def _set_all_selected(self, selected: bool) -> None:
         state = Qt.CheckState.Checked if selected else Qt.CheckState.Unchecked
         for index in range(self.title_tree.topLevelItemCount()):
@@ -264,6 +403,8 @@ class MainWindow(QMainWindow):
         self.title_tree.setEnabled(not busy)
         self.select_all_button.setEnabled(not busy and self._has_scan)
         self.select_none_button.setEnabled(not busy and self._has_scan)
+        self.expand_all_button.setEnabled(not busy and self._has_scan)
+        self.collapse_all_button.setEnabled(not busy and self._has_scan)
         self.cancel_button.setEnabled(busy)
         self._update_actions()
 

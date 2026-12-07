@@ -1,6 +1,6 @@
 import unittest
 
-from discpilot.engine.adapter import EngineAdapter
+from discpilot.engine.adapter import EngineAdapter, filename_from_title_name
 
 
 class FakeTitle:
@@ -12,6 +12,24 @@ class FakeTitle:
     source_file = "00003.mpls"
     output_name = "title.mkv"
     selected = True
+
+    def __init__(self):
+        self.tracks = {0: FakeTrack()}
+
+    def info(self, attribute):
+        return "Title summary" if attribute == 30 else ""
+
+
+class FakeTrack:
+    selected = False
+    name = "English"
+
+    def info(self, attribute):
+        if attribute == 1:
+            return "Audio"
+        if attribute == 30:
+            return "English (DTS-HD MA 5.1)"
+        return ""
 
 
 class FakeMessage:
@@ -45,8 +63,16 @@ class FakeSession:
         self.source = source
         return {3: FakeTitle()}
 
-    def rip(self, numbers, folder):
-        self.rip_args = numbers, folder
+    def rip(
+        self,
+        numbers,
+        folder,
+        names=None,
+        titles=None,
+        track_selections=None,
+        track_names=None,
+    ):
+        self.rip_args = numbers, folder, names, titles, track_selections, track_names
         return [folder + "/title.mkv"]
 
     def cancel(self):
@@ -84,14 +110,43 @@ class EngineAdapterTests(unittest.TestCase):
         self.assertEqual(titles[0].name, "Original title")
         self.assertEqual(titles[0].output_name, "title.mkv")
         self.assertTrue(titles[0].selected)
+        self.assertEqual(titles[0].tracks[0].kind, "Audio")
+        self.assertEqual(titles[0].tracks[0].name, "English")
+        self.assertEqual(titles[0].tracks[0].tree_info, "English (DTS-HD MA 5.1)")
+        self.assertEqual(titles[0].tree_info, "Title summary")
+        self.assertFalse(titles[0].tracks[0].selected)
 
     def test_rip_uses_selected_title_numbers_and_output_folder(self):
         self.adapter.scan("disc:0")
 
-        paths = self.adapter.rip([3], "/tmp/output")
+        paths = self.adapter.rip(
+            [3],
+            "/tmp/output",
+            {(3, 0): True},
+            {3: "Renamed title"},
+            {(3, 0): "Main audio"},
+            {3: "Renamed title.mkv"},
+        )
 
         self.assertEqual(paths, ["/tmp/output/title.mkv"])
-        self.assertEqual(self.sessions[0].rip_args, ([3], "/tmp/output"))
+        self.assertEqual(
+            self.sessions[0].rip_args,
+            (
+                [3],
+                "/tmp/output",
+                {3: "Renamed title.mkv"},
+                {3: "Renamed title"},
+                {(3, 0): True},
+                {(3, 0): "Main audio"},
+            ),
+        )
+
+    def test_title_name_generates_safe_unique_filename(self):
+        self.assertEqual(
+            filename_from_title_name("Alien: Origins"),
+            "Alien- Origins.mkv",
+        )
+        self.assertEqual(filename_from_title_name("Film.mkv"), "Film.mkv")
 
     def test_engine_callbacks_are_normalized(self):
         self.adapter.scan("disc:0")

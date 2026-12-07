@@ -86,6 +86,13 @@ Implement the minimum complete flow:
 5. Rip multiple selected titles in one engine job.
 6. Show messages/progress, allow cancellation, and report success or failure.
 
+The initial UI slice includes a collapsed-by-default title tree with MakeMKV's
+stock tree descriptions, default track selections, individual track selection,
+and editable title/track names. Title-name edits are sent as metadata and as an
+explicit derived output filename.  Validated this works, but need to add an auto-
+incrementing filename if we don't set the title.  Stock MakeMKV appends the title
+number, ie MyMovie.mkv, MyMovie_t03.mkv, MyMovie_t10.mkv.
+
 Use the fake engine for automated workflow/UI tests and a real disc for the
 Windows acceptance run.
 

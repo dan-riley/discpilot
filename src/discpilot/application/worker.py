@@ -1,10 +1,21 @@
 """Run all engine operations on one dedicated Qt thread."""
 
-from typing import List, Optional
+from dataclasses import dataclass
+from typing import Dict, List, Optional, Tuple
 
 from PySide6.QtCore import QObject, Signal, Slot
 
 from discpilot.engine.adapter import EngineAdapter
+
+
+@dataclass(frozen=True)
+class RipRequest:
+    title_numbers: List[int]
+    output_folder: str
+    track_selections: Dict[Tuple[int, int], bool]
+    title_names: Dict[int, str]
+    track_names: Dict[Tuple[int, int], str]
+    output_names: Dict[int, str]
 
 
 class EngineWorker(QObject):
@@ -35,12 +46,19 @@ class EngineWorker(QObject):
         finally:
             self.operation_finished.emit()
 
-    @Slot(list, str)
-    def rip(self, title_numbers: List[int], output_folder: str) -> None:
+    @Slot(object)
+    def rip(self, request: RipRequest) -> None:
         try:
             if self._adapter is None:
                 raise RuntimeError("scan a source before starting a rip")
-            paths = self._adapter.rip(title_numbers, output_folder)
+            paths = self._adapter.rip(
+                request.title_numbers,
+                request.output_folder,
+                request.track_selections,
+                request.title_names,
+                request.track_names,
+                request.output_names,
+            )
             self.rip_completed.emit(paths)
         except Exception as error:
             self.operation_failed.emit(str(error))
