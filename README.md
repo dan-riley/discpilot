@@ -43,11 +43,12 @@ The archive also includes the standalone command-line client at
 It forwards regular MakeMKV commands and supports the guiserver wrapper's
 multi-title `mkv` command. MakeMKV must still be installed separately.
 
-The current source field accepts `disc:N`, `iso:PATH`, `file:PATH`, and
-`dev:DEVICE` forms supported by the guiserver API. Physical-drive behavior is
-the intended first workflow; other source types have not been validated
-against real MakeMKV installations. The guiserver refuses to overwrite output
-files that already exist.
+The source field accepts `disc:N`, `iso:PATH`, `file:PATH`, and `dev:DEVICE`
+forms supported by the guiserver API. In MakeMKV, `iso:` is an image file and
+`file:` is a **folder** of disc files on a hard drive, such as an unwrapped
+Blu-ray; both have been used against real MakeMKV, `iso:` also on a machine with
+no optical drive installed. `dev:` has not. The guiserver refuses to overwrite
+output files that already exist.
 
 ## Build from source on Windows
 
