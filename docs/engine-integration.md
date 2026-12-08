@@ -48,7 +48,7 @@ Based on the current `makemkvcon-guiserver` source and technical notes:
 | Backup | Backup command is identified but not implemented. | Implement/test separately; do not route backup through title ripping. |
 | Profiles and engine settings | Profile setting is not implemented. Current session changes minimum title length only and deliberately does not save settings. | Inventory settings required by the product, expose only supported ones, and test persistence behavior before building settings UI. |
 | Engine questions | The current dialog callback responds with "no answer" so the engine uses its default. | Add an explicit question/answer API and a safe GUI response bridge before relying on engine prompts. |
-| Linux/macOS | Real-engine transport validation is incomplete per the technical notes. | Out of scope for the first Windows release; keep the library boundary platform-neutral. |
+| Linux/macOS | Linux uses a POSIX shared-memory transport verified against the MakeMKV 1.18.3 snap (drive scan, `disc:`, `iso:`, `file:` opens); the Linux engine refuses the `std` transport. macOS still uses stdin/stdout and is untested against a real engine. A snap also needs `snap connect makemkv:removable-media` to read media mounts. | Test macOS against a real engine; keep the library boundary platform-neutral. |
 
 The guiserver protocol is unpublished. Fake-engine tests are useful for
 regressions but do not prove protocol compatibility. Keep protocol evidence,
