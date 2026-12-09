@@ -26,7 +26,8 @@ class _RipRequestCapture(QObject):
 class MainWindowTreeTests(unittest.TestCase):
     def test_keyboard_navigation_single_click_edit_and_collapsed_titles(self):
         app = QApplication.instance() or QApplication([])
-        window = MainWindow()
+        # auto_scan_drives=False keeps the test from spawning a real engine process.
+        window = MainWindow(auto_scan_drives=False)
         try:
             window.show()
             window._show_titles(

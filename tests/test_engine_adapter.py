@@ -1,6 +1,6 @@
 import unittest
 
-from discpilot.engine.adapter import EngineAdapter, filename_from_title_name
+from discpilot.engine.adapter import DiscDrive, EngineAdapter, filename_from_title_name
 
 
 class FakeTitle:
@@ -50,12 +50,27 @@ class FakeProgress:
     total_name = "Saving"
 
 
+class _FakeDriveInfo:
+    def __init__(self, number, description, state, has_disc, disk_type=None):
+        self.number = number
+        self.description = description
+        self.state = state
+        self.has_disc = has_disc
+        self.disk_type = disk_type
+
+
 class FakeSession:
     def __init__(self, on_message, on_progress):
         self.on_message = on_message
         self.on_progress = on_progress
         self.closed = False
         self.rip_args = None
+
+    def list_drives(self):
+        return [
+            _FakeDriveInfo(0, "HL-DT-ST BD-RE — Blu-ray", 2, True, 1),
+            _FakeDriveInfo(1, "Empty drive", 0, False),
+        ]
 
     def open(self, source):
         if source == "fail":
@@ -101,6 +116,25 @@ class EngineAdapterTests(unittest.TestCase):
 
     def tearDown(self):
         self.adapter.close()
+
+    def test_list_drives_reports_disc_state(self):
+        drives = self.adapter.list_drives()
+
+        self.assertEqual(
+            drives,
+            [
+                DiscDrive(
+                    number=0, description="HL-DT-ST BD-RE — Blu-ray", has_disc=True
+                ),
+                DiscDrive(number=1, description="Empty drive", has_disc=False),
+            ],
+        )
+        self.assertEqual(len(self.sessions), 1)
+        self.adapter.scan("disc:0")
+        # The scan replaces the drive-list session with a fresh one.
+        self.assertEqual(len(self.sessions), 2)
+        self.assertTrue(self.sessions[0].closed)
+        self.assertFalse(self.sessions[1].closed)
 
     def test_scan_normalizes_title_without_exposing_engine_object(self):
         titles = self.adapter.scan("disc:0")

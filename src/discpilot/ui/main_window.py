@@ -25,10 +25,12 @@ from PySide6.QtWidgets import (
 
 from discpilot.application.worker import EngineWorker, RipRequest
 from discpilot.engine.adapter import (
+    DiscDrive,
     EngineProgress,
     ScannedTitle,
     filename_from_title_name,
 )
+from discpilot.ui.source_selector import SourceSelector
 
 
 class _NameColumnDelegate(QStyledItemDelegate):
@@ -43,7 +45,7 @@ class MainWindow(QMainWindow):
     rip_requested = Signal(object)
     shutdown_requested = Signal()
 
-    def __init__(self) -> None:
+    def __init__(self, auto_scan_drives: bool = True) -> None:
         super().__init__()
         self.setWindowTitle("DiscPilot")
         self.resize(1120, 760)
@@ -51,6 +53,10 @@ class MainWindow(QMainWindow):
         self._has_scan = False
         self._close_requested = False
         self._allow_close = False
+        self._auto_scan_drives = auto_scan_drives
+        self._auto_scan_on_choose = False
+        self._list_drives_in_flight = False
+        self._suppress_progress = auto_scan_drives
         self._build_ui()
         self._start_worker()
         self._update_actions()
@@ -67,9 +73,11 @@ class MainWindow(QMainWindow):
 
         source_row = QHBoxLayout()
         source_row.addWidget(QLabel("Source"))
-        self.source_edit = QLineEdit("disc:0")
-        self.source_edit.setPlaceholderText("disc:0, iso:/path, file:/path, or dev:/device")
-        source_row.addWidget(self.source_edit, 1)
+        self.source_selector = SourceSelector()
+        self.source_selector.refresh_requested.connect(self._list_drives)
+        self.source_selector.source_selected.connect(self._source_changed)
+        self.source_selector.source_chosen.connect(self._source_chosen)
+        source_row.addWidget(self.source_selector, 1)
         self.scan_button = QPushButton("Scan")
         self.scan_button.clicked.connect(self._scan)
         source_row.addWidget(self.scan_button)
@@ -132,8 +140,7 @@ class MainWindow(QMainWindow):
         self.status_label = QLabel("Ready. Enter a MakeMKV source and scan.")
         layout.addWidget(self.status_label)
         self.progress_bar = QProgressBar()
-        self.progress_bar.setRange(0, 1000)
-        self.progress_bar.setValue(0)
+        self._init_progress_bar()
         layout.addWidget(self.progress_bar)
 
         self.log_view = QPlainTextEdit()
@@ -155,6 +162,7 @@ class MainWindow(QMainWindow):
         self.scan_requested.connect(self._worker.scan, Qt.ConnectionType.QueuedConnection)
         self.rip_requested.connect(self._worker.rip, Qt.ConnectionType.QueuedConnection)
         self.shutdown_requested.connect(self._worker.shutdown, Qt.ConnectionType.QueuedConnection)
+        self._worker.drives_listed.connect(self._drives_listed)
         self._worker.scan_completed.connect(self._show_titles)
         self._worker.rip_completed.connect(self._rip_succeeded)
         self._worker.operation_failed.connect(self._operation_failed)
@@ -164,16 +172,67 @@ class MainWindow(QMainWindow):
         self._worker.shutdown_complete.connect(self._thread.quit)
         self._thread.finished.connect(self._thread_stopped)
         self._thread.start()
+        if self._auto_scan_drives:
+            self._list_drives()
+
+    @Slot()
+    def _list_drives(self) -> None:
+        self.source_selector.set_enabled(False)
+        self._list_drives_in_flight = True
+        self._worker.list_drives()
+
+    @Slot(object)
+    def _drives_listed(self, drives: List[DiscDrive]) -> None:
+        self._list_drives_in_flight = False
+        self._suppress_progress = False
+        self.source_selector.set_enabled(True)
+        source_before = self.source_selector.source
+        self.source_selector.set_drives(drives)
+        source_after = self.source_selector.source
+        if not drives:
+            self.status_label.setText(
+                "No disc drives detected; use Browse to open an ISO or file."
+            )
+        if self._busy:
+            return
+        # Scan when the user picked a source while the drive scan was running,
+        # or when set_drives() selected the default disc for them.
+        if source_after and source_after != source_before:
+            self._scan()
+        elif self._auto_scan_on_choose and source_after:
+            self._auto_scan_on_choose = False
+            self._scan()
+
+    @Slot(str)
+    def _source_changed(self, source: str) -> None:
+        if source:
+            self.status_label.setText("Source: {}".format(source))
+
+    @Slot(str)
+    def _source_chosen(self, source: str) -> None:
+        """A drive or file was picked through Browse: scan it right away.
+
+        While the startup drive scan is still running its result would call
+        set_drives() and possibly re-select the default disc, so the scan is
+        deferred until that result arrives (see _drives_listed).
+        """
+        if self._busy:
+            return
+        if self._list_drives_in_flight:
+            self._auto_scan_on_choose = True
+            return
+        self._scan()
 
     @Slot()
     def _scan(self) -> None:
-        source = self.source_edit.text().strip()
+        source = self.source_selector.source
         if not source:
-            QMessageBox.warning(self, "Source required", "Enter a MakeMKV source to scan.")
+            QMessageBox.warning(self, "Source required", "Choose or enter a MakeMKV source to scan.")
             return
         self.title_tree.clear()
         self._has_scan = False
-        self.progress_bar.setValue(0)
+        self._suppress_progress = False
+        self._reset_progress()
         self.status_label.setText("Scanning {}…".format(source))
         self._set_busy(True)
         self.scan_requested.emit(source)
@@ -205,7 +264,7 @@ class MainWindow(QMainWindow):
         except ValueError as error:
             QMessageBox.warning(self, "Invalid title name", str(error))
             return
-        self.progress_bar.setValue(0)
+        self._reset_progress()
         self.status_label.setText("Ripping {} selected title(s)…".format(len(selected)))
         self._set_busy(True)
         self.rip_requested.emit(
@@ -227,6 +286,8 @@ class MainWindow(QMainWindow):
 
     @Slot(object)
     def _show_titles(self, titles: List[ScannedTitle]) -> None:
+        # The bar stays where it is (100% after a scan) so the completed state
+        # is visible; it is reset when the next operation starts.
         self.title_tree.clear()
         for title in titles:
             item = QTreeWidgetItem(
@@ -317,11 +378,28 @@ class MainWindow(QMainWindow):
 
     @Slot(object)
     def _show_progress(self, progress: EngineProgress) -> None:
+        if self._suppress_progress:
+            return
         maximum = max(progress.maximum, 1)
         value = max(0, min(1000, int(progress.current * 1000 / maximum)))
+        self.progress_bar.setFormat("%p%")
         self.progress_bar.setValue(value)
         label = progress.current_name or progress.total_name or "MakeMKV"
         self.status_label.setText("{} — {}%".format(label, value // 10))
+
+    def _init_progress_bar(self) -> None:
+        """Start idle: the bar stays in the layout at 0% with no text, so the
+        window never looks like a job already finished and its size never
+        jumps when a job starts or ends."""
+        self.progress_bar.setRange(0, 1000)
+        self.progress_bar.setValue(0)
+        self.progress_bar.setFormat("")
+
+    def _reset_progress(self) -> None:
+        """Stop any leftover animation and clear the bar for the next job."""
+        self.progress_bar.setRange(0, 1000)
+        self.progress_bar.setValue(0)
+        self.progress_bar.setFormat("")
 
     def _selected_title_numbers(self) -> List[int]:
         selected: List[int] = []
@@ -397,7 +475,7 @@ class MainWindow(QMainWindow):
     def _set_busy(self, busy: bool) -> None:
         self._busy = busy
         self.scan_button.setEnabled(not busy)
-        self.source_edit.setEnabled(not busy)
+        self.source_selector.set_enabled(not busy)
         self.output_edit.setEnabled(not busy)
         self.browse_button.setEnabled(not busy)
         self.title_tree.setEnabled(not busy)

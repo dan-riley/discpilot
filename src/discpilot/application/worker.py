@@ -5,7 +5,7 @@ from typing import Dict, List, Optional, Tuple
 
 from PySide6.QtCore import QObject, Signal, Slot
 
-from discpilot.engine.adapter import EngineAdapter
+from discpilot.engine.adapter import DiscDrive, EngineAdapter
 
 
 @dataclass(frozen=True)
@@ -19,6 +19,7 @@ class RipRequest:
 
 
 class EngineWorker(QObject):
+    drives_listed = Signal(object)
     scan_completed = Signal(object)
     rip_completed = Signal(object)
     operation_failed = Signal(str)
@@ -30,6 +31,19 @@ class EngineWorker(QObject):
     def __init__(self) -> None:
         super().__init__()
         self._adapter: Optional[EngineAdapter] = None
+
+    @Slot()
+    def list_drives(self) -> None:
+        try:
+            if self._adapter is None:
+                self._adapter = EngineAdapter(
+                    on_message=self.message_received.emit,
+                    on_progress=self.progress_changed.emit,
+                )
+            drives = self._adapter.list_drives()
+            self.drives_listed.emit(drives)
+        except Exception as error:
+            self.operation_failed.emit(str(error))
 
     @Slot(str)
     def scan(self, source: str) -> None:

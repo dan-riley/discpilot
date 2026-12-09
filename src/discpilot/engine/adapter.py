@@ -51,6 +51,15 @@ class EngineProgress:
     total_name: str
 
 
+@dataclass(frozen=True)
+class DiscDrive:
+    """One drive reported by the engine during a drive scan."""
+
+    number: int
+    description: str
+    has_disc: bool
+
+
 class _EngineTitle(Protocol):
     number: int
     name: str
@@ -72,7 +81,20 @@ class _EngineTrack(Protocol):
     def info(self, attribute: int) -> str: ...
 
 
+@dataclass(frozen=True)
+class _SessionDrive:
+    """One drive as reported by the engine session's list_drives()."""
+
+    number: int
+    description: str
+    state: int
+    has_disc: bool
+    disk_type: Optional[int]
+
+
 class _EngineSession(Protocol):
+    def list_drives(self) -> List[_SessionDrive]: ...
+
     def open(self, source: str) -> Dict[int, _EngineTitle]: ...
 
     def rip(
@@ -123,6 +145,24 @@ class EngineAdapter:
         self._on_message = on_message
         self._on_progress = on_progress
         self._session: Optional[_EngineSession] = None
+
+    def list_drives(self) -> List[DiscDrive]:
+        """Scan the engine for available drives, reporting which hold a disc."""
+        if self._session is None:
+            self._session = self._session_factory(
+                on_message=self._engine_message,
+                on_progress=self._engine_progress,
+            )
+        drives = []
+        for drive in self._session.list_drives():
+            drives.append(
+                DiscDrive(
+                    number=drive.number,
+                    description=drive.description or "Drive {}".format(drive.number),
+                    has_disc=bool(drive.has_disc),
+                )
+            )
+        return drives
 
     def scan(self, source: str) -> List[ScannedTitle]:
         self.close()
