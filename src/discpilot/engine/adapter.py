@@ -5,7 +5,85 @@ from typing import Callable, Dict, List, Optional, Protocol, Tuple
 
 
 ATTR_TYPE = 1
+ATTR_NAME = 2
+ATTR_CODEC_SHORT = 6
+ATTR_LANGUAGE = 4
 ATTR_TREE_INFO = 30
+# apdefs.h AP_ItemAttributeId: 22 is ap_iaStreamFlags, a bitmask whose
+# AP_AVStreamFlag_* values the stock GUI uses to nest and annotate tracks.
+ATTR_STREAM_FLAGS = 22
+# Details the stock GUI shows in its track info pane (viteminfo.cpp
+# AppendCommonAttributes); we surface the same ones for our info panel.
+ATTR_CODEC_ID = 5
+ATTR_CODEC_LONG = 7
+ATTR_BITRATE = 13
+ATTR_AUDIO_CHANNELS = 14
+ATTR_AUDIO_SAMPLE_RATE = 17
+ATTR_AUDIO_SAMPLE_SIZE = 18
+ATTR_VIDEO_SIZE = 19
+ATTR_VIDEO_ASPECT_RATIO = 20
+ATTR_VIDEO_FRAME_RATE = 21
+ATTR_MKV_FLAGS_TEXT = 39
+ATTR_AUDIO_CHANNEL_LAYOUT = 40
+ATTR_OUTPUT_CONVERSION = 42
+
+# (attribute, label) pairs in the order the stock info pane shows them.
+# Empty values are skipped by the info panel.
+TRACK_DETAIL_ATTRIBUTES = (
+    (ATTR_TYPE, "Type"),
+    (ATTR_STREAM_FLAGS, "Flags"),
+    (ATTR_NAME, "Name"),
+    (ATTR_LANGUAGE, "Language"),
+    (ATTR_CODEC_LONG, "Codec"),
+    (ATTR_AUDIO_CHANNELS, "Channels"),
+    (ATTR_AUDIO_CHANNEL_LAYOUT, "Channel layout"),
+    (ATTR_AUDIO_SAMPLE_RATE, "Sample rate"),
+    (ATTR_AUDIO_SAMPLE_SIZE, "Sample size"),
+    (ATTR_BITRATE, "Bitrate"),
+    (ATTR_VIDEO_SIZE, "Resolution"),
+    (ATTR_VIDEO_ASPECT_RATIO, "Aspect ratio"),
+    (ATTR_VIDEO_FRAME_RATE, "Frame rate"),
+    (ATTR_MKV_FLAGS_TEXT, "MKV flags"),
+    (ATTR_OUTPUT_CONVERSION, "Conversion"),
+)
+
+# apdefs.h AP_AVStreamFlag_* values used for the track tree.
+FLAG_CORE_AUDIO = 256
+FLAG_SECONDARY_AUDIO = 512
+FLAG_HAS_CORE_AUDIO = 1024
+FLAG_DERIVED_STREAM = 2048
+FLAG_FORCED_SUBTITLES = 4096
+FLAG_PROFILE_SECONDARY_STREAM = 16384
+
+# Flag annotations the stock GUI shows for a track (viteminfo.cpp); we use the
+# same words so the UI matches what users see in MakeMKV.
+FLAG_LABELS = (
+    (FLAG_CORE_AUDIO, "Core audio"),
+    (FLAG_SECONDARY_AUDIO, "Secondary audio"),
+    (FLAG_FORCED_SUBTITLES, "Forced"),
+)
+
+
+def track_label(codec: str, language: str) -> str:
+    """Describe a track the way the engine's TreeInfo does, minus the Name.
+
+    The engine composes TreeInfo as "<codec short> <Name> <language>" (for
+    example "DTS-HD MA DTS-HD MA 7.1 English"), which duplicates the track's
+    Name column in the UI. This keeps the same shape but leaves the Name slot
+    empty, so the label reads "DTS-HD MA English" instead.
+    """
+    parts = [part for part in (codec, language) if part]
+    return " ".join(parts)
+
+
+def track_type(kind: str, flags: int) -> str:
+    """The track's Type cell: its kind plus any stock-GUI flag annotations."""
+    notes = [label for bit, label in FLAG_LABELS if flags & bit]
+    if not kind:
+        return ", ".join(notes)
+    if not notes:
+        return kind
+    return "{} ({})".format(kind, ", ".join(notes))
 
 
 def filename_from_title_name(name: str) -> str:
@@ -26,6 +104,15 @@ class ScannedTrack:
     name: str
     selected: bool
     tree_info: str
+    label: str
+    type: str
+    stream_flags: int
+    # Index into the title's track list of the track this one nests under,
+    # or None for a top-level track. Derived streams (a DTS core inside a
+    # DTS-HD track) nest under their parent like the stock GUI does.
+    parent: Optional[int] = None
+    # (label, value) pairs for the info panel, in stock-GUI order; the UI skips empty values.
+    details: Tuple[Tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -128,6 +215,72 @@ class _EngineProgress(Protocol):
 SessionFactory = Callable[..., _EngineSession]
 
 
+def _stream_flags(track: "_EngineTrack") -> int:
+    """The engine's ap_iaStreamFlags bitmask for a track, as an integer."""
+    raw = track.info(ATTR_STREAM_FLAGS)
+    try:
+        return int(raw)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _track_details(track: "_EngineTrack", flags: int) -> Tuple[Tuple[str, str], ...]:
+    """The (label, value) pairs for the info panel, in stock-GUI order.
+
+    The flags row uses the same annotation words as the Type column so the
+    panel and the tree agree. Empty values are dropped by the UI.
+    """
+    details: List[Tuple[str, str]] = []
+    for attribute, label in TRACK_DETAIL_ATTRIBUTES:
+        if attribute == ATTR_STREAM_FLAGS:
+            value = ", ".join(
+                text for bit, text in FLAG_LABELS if flags & bit
+            )
+        else:
+            value = track.info(attribute)
+        if value:
+            details.append((label, value))
+    return tuple(details)
+
+
+def _scanned_tracks(tracks: Dict[int, "_EngineTrack"]) -> List[ScannedTrack]:
+    """Normalize engine tracks, nesting derived streams under their parent.
+
+    This mirrors the stock GUI (makemkv-oss uisync.cpp): a track carrying
+    AP_AVStreamFlag_DerivedStream (a DTS core embedded in a DTS-HD track, for
+    example) becomes a child of the previous track that has core audio, and a
+    ProfileSecondaryStream nests under the previous track as well. Other
+    tracks are top-level.
+    """
+    result: List[ScannedTrack] = []
+    parent_index: Optional[int] = None
+    for number, track in tracks.items():
+        flags = _stream_flags(track)
+        kind = track.info(ATTR_TYPE)
+        parent: Optional[int] = None
+        if flags & (FLAG_DERIVED_STREAM | FLAG_PROFILE_SECONDARY_STREAM):
+            parent = parent_index
+        result.append(
+            ScannedTrack(
+                number=number,
+                kind=kind,
+                name=track.name,
+                selected=track.selected,
+                tree_info=track.info(ATTR_TREE_INFO),
+                label=track_label(track.info(ATTR_CODEC_SHORT), track.info(ATTR_LANGUAGE)),
+                type=track_type(kind, flags),
+                stream_flags=flags,
+                parent=parent,
+                details=_track_details(track, flags),
+            )
+        )
+        if not (flags & FLAG_DERIVED_STREAM):
+            # The stock GUI only re-parents derived streams; a profile
+            # secondary stream does not become a parent of later tracks.
+            parent_index = len(result) - 1
+    return result
+
+
 class EngineAdapter:
     """Owns the engine session and keeps its item handles out of the UI."""
 
@@ -183,16 +336,7 @@ class EngineAdapter:
                     output_name=title.output_name,
                     selected=title.selected,
                     tree_info=title.info(ATTR_TREE_INFO),
-                    tracks=[
-                        ScannedTrack(
-                            number=number,
-                            kind=track.info(ATTR_TYPE),
-                            name=track.name,
-                            selected=track.selected,
-                            tree_info=track.info(ATTR_TREE_INFO),
-                        )
-                        for number, track in title.tracks.items()
-                    ],
+                    tracks=_scanned_tracks(title.tracks),
                 )
                 for title in titles.values()
             ]

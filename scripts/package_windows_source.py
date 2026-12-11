@@ -15,6 +15,7 @@ EXCLUDED_DIRECTORIES = {
     ".ruff_cache",
     ".tox",
     ".venv",
+    ".vscode",
     "__pycache__",
     "build",
     "dist",

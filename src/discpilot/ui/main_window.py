@@ -1,13 +1,31 @@
 """Main review-and-rip window."""
 
 from pathlib import Path
-from typing import Dict, List, Tuple
+from typing import Dict, List, Optional, Tuple
 
-from PySide6.QtCore import Qt, QThread, Signal, Slot
-from PySide6.QtGui import QCloseEvent
+from PySide6.QtCore import (
+    QEvent,
+    QObject,
+    QPoint,
+    QRect,
+    QRectF,
+    Qt,
+    QThread,
+    QTimer,
+    Signal,
+    Slot,
+)
+from PySide6.QtGui import (
+    QCloseEvent,
+    QColor,
+    QCursor,
+    QFont,
+    QPainter,
+)
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QFileDialog,
+    QGroupBox,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -16,6 +34,7 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QProgressBar,
     QPushButton,
+    QSplitter,
     QStyledItemDelegate,
     QTreeWidget,
     QTreeWidgetItem,
@@ -31,13 +50,393 @@ from discpilot.engine.adapter import (
     filename_from_title_name,
 )
 from discpilot.ui.source_selector import SourceSelector
+from discpilot.ui.icons import CHECKBOX_SIZE, kind_icon, paint_checkbox
 
 
-class _NameColumnDelegate(QStyledItemDelegate):
+class _NameEditor(QLineEdit):
+    """The Name editor for track rows; spans columns 1-4 by re-applying its geometry after view is positioned."""
+
+    def __init__(self, item: "QTreeWidgetItem", tree: "QTreeWidget", parent=None) -> None:
+        super().__init__(parent)
+        self._item = item
+        self._tree = tree
+        # The view initializes editors from the index's model data; re-apply the Name text
+        # after the event loop settles so the framework's initialization cannot win.
+        self.setText(item.text(1))
+        QTimer.singleShot(0, lambda: self.setText(item.text(1)))
+
+    def showEvent(self, event):
+        """The view positions widget editors to the index's cell rect (column 1 only, ~150px).
+        Re-apply the full Name band width once the event loop settles."""
+        super().showEvent(event)
+        QTimer.singleShot(0, self._apply_band_geometry)
+
+    def _apply_band_geometry(self) -> None:
+        """Span the editor across the row's Name band: column 1's left edge to the row's right
+        edge, matching where the Name paints."""
+        row_rect = self._tree.visualItemRect(self._item)
+        if not row_rect.isValid():
+            return
+        name_left = band_left(self._tree, row_rect)
+        self.setGeometry(
+            QRect(name_left, row_rect.y(), row_rect.right() - name_left, row_rect.height())
+        )
+
+    def focusOutEvent(self, event):
+        self._commit()
+        super().focusOutEvent(event)
+
+    def keyPressEvent(self, event):
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            self._commit()
+        super().keyPressEvent(event)
+
+    def _commit(self) -> None:
+        """Write the typed text to the item's Name. itemChanged still fires, so the details panel and
+        rip plan follow the new Name."""
+        if self.text() == self._item.text(1):
+            return
+        self._item.setText(1, self.text())
+
+
+# Uniform row colors: selection, alternating rows, and hover. Painted by the delegate for every cell so
+# title rows, track rows, and the gray mandatory row all share the exact same palette per state.
+_TEXT_COLOR = QColor("#202124")
+_SELECTED_COLOR = QColor("#3daee9")
+_ALTERNATE_COLOR = QColor("#f2f3f4")
+_HOVER_COLOR = QColor("#e8eef5")
+_BASE_COLOR = QColor("#ffffff")
+# Set the baseline for the first column
+_DEFAULT_COLUMN0_WIDTH = 250
+
+
+def band_left(tree: "QTreeWidget", row_rect) -> int:
+    """The x where the track rows' Name band starts: column 1's left edge in viewport space.
+    Falls back to row left plus column 0's width before the header has been laid out."""
+    header = tree.header()
+    if header is not None and header.sectionPosition(1) >= 0:
+        return header.sectionPosition(1)
+    return row_rect.left() + _DEFAULT_COLUMN0_WIDTH
+
+
+def _display_row(tree, item):
+    """The item's position in the tree's flat visual order: the number of visible rows above it. The
+    alternating shade follows this, so striping continues across expanded track groups instead of
+    restarting when titles resume (the flat model row ignores hidden children)."""
+
+    def visible_order():
+        """Yield every visible item in display order, depth-first."""
+
+        def walk(node):
+            yield node
+            if tree.isExpanded(tree.indexFromItem(node, 0)):
+                for index in range(node.childCount()):
+                    yield from walk(node.child(index))
+
+        for index in range(tree.topLevelItemCount()):
+            yield from walk(tree.topLevelItem(index))
+
+    for position, candidate in enumerate(visible_order()):
+        if candidate is item:
+            return position
+    return 0
+
+
+class _ClickTracker(QObject):
+    """Records mouse clicks on the title tree's viewport in viewport coordinates."""
+
+    def __init__(self, window: "MainWindow") -> None:
+        super().__init__(window)
+        self._window = window
+
+    def eventFilter(self, watched, event):
+        if event.type() == QEvent.Type.MouseButtonPress:
+            try:
+                pos = event.position()
+            except AttributeError:
+                pos = event.pos()
+            self._window._last_click_pos = QPoint(int(pos.x()), int(pos.y()))
+        return super().eventFilter(watched, event)
+
+
+class _TitleTreeDelegate(QStyledItemDelegate):
+    """One delegate for the title tree. The editable Name lives in column 0 on title rows and column 1
+    on track rows. Column 0 cells paint themselves — background, checkbox, icon, text — so the
+    mandatory video track's row can omit the checkbox entirely."""
+
+    def __init__(self, tree: "QTreeWidget") -> None:
+        super().__init__(tree)
+        self._tree = tree
+
+    def setModelData(self, editor, model, index):
+        # The _NameEditor writes the track's Name directly on commit; the framework's default path
+        # would write the typed text to the label instead.
+        if isinstance(editor, _NameEditor):
+            return
+        super().setModelData(editor, model, index)
+
     def createEditor(self, parent, option, index):
-        if index.column() != 1:
+        item = self._tree.itemFromIndex(index)
+        if item is None:
             return None
-        return super().createEditor(parent, option, index)
+        if item.parent() is not None:
+            # Track rows keep their Name in column 1; the default editor would bind to the composed
+            # label in column 0, so a dedicated editor shows and writes the Name directly.
+            editor = _NameEditor(item, self._tree, parent)
+            editor.installEventFilter(self)
+            return editor
+        if index.column() != self._name_column(item):
+            return None
+        editor = super().createEditor(parent, option, index)
+        if editor is not None:
+            editor.installEventFilter(self)
+            # QTreeWidget defaults the editor geometry to the item's widget position (column 0); place
+            # it over this cell instead, or the Name editor appears shifted left of the painted text.
+            cell_rect = self._tree.visualRect(index)
+            if cell_rect.isValid():
+                editor.setGeometry(
+                    QRect(
+                        cell_rect.x(),
+                        cell_rect.y(),
+                        max(cell_rect.width(), editor.width()),
+                        cell_rect.height(),
+                    )
+                )
+        return editor
+
+    @staticmethod
+    def _name_column(item: "QTreeWidgetItem") -> int:
+        """The column holding the editable Name: column 0 on title rows, column 1 on track rows."""
+        return 1 if item.parent() is not None else 0
+
+    def eventFilter(self, watched, event):
+        """Up/Down in the Name editor move between editable rows, like Tab."""
+        if event.type() != QEvent.Type.KeyPress or event.key() not in (Qt.Key.Key_Up, Qt.Key.Key_Down):
+            return super().eventFilter(watched, event)
+        current = self._tree.currentItem()
+        if current is None:
+            return super().eventFilter(watched, event)
+        neighbour = self._next_editable_item(current, event.key() == Qt.Key.Key_Down)
+        if neighbour is None:
+            return super().eventFilter(watched, event)
+        # Commit the in-progress edit, then edit the neighbour's Name. closeEditor's hint enum is not
+        # exposed by PySide6, but the current-item change below removes the old editor anyway.
+        self._tree.commitData(watched)
+        self._tree.setCurrentItem(neighbour, self._name_column(neighbour))
+        self._tree.editItem(neighbour, self._name_column(neighbour))
+        return True
+
+    def _next_editable_item(self, item: "QTreeWidgetItem", down: bool) -> Optional["QTreeWidgetItem"]:
+        """The next editable row below/above the given item among the tree's visible rows."""
+        rows = self._visible_editable_rows()
+        for position, row in enumerate(rows):
+            if row is item:
+                target = position + 1 if down else position - 1
+                if 0 <= target < len(rows):
+                    return rows[target]
+        return None
+
+    def _visible_editable_rows(self):
+        """Every visible row with an editable Name, in display order."""
+        result = []
+
+        def walk(item, visible):
+            editable = bool(item.flags() & Qt.ItemFlag.ItemIsEditable)
+            if visible and editable:
+                result.append(item)
+            child_visible = visible and item.isExpanded()
+            for index in range(item.childCount()):
+                walk(item.child(index), child_visible)
+
+        for index in range(self._tree.topLevelItemCount()):
+            top = self._tree.topLevelItem(index)
+            if top is not None:
+                walk(top, True)
+        return result
+
+    def sizeHint(self, option, index):
+        hint = super().sizeHint(option, index)
+        if index.column() == 0:
+            hint.setWidth(max(hint.width(), 260))
+        return hint
+
+    def _name_cell_rect(self, item: "QTreeWidgetItem"):
+        """The item's full row rect."""
+        return self._tree.visualItemRect(item)
+
+    def _name_hit_rect(self, item: "QTreeWidgetItem"):
+        """The row region a click may hit to start editing the Name. Title rows: column 0 after the
+        checkbox and icon, ending at column 0's right edge (columns 1-4 clicks only select).
+        Track rows: the whole columns 1-4 Name band. Coordinates are in viewport space."""
+        rect = self._name_cell_rect(item)
+        if not rect.isValid():
+            return QRect()
+        if item.parent() is None:
+            cell = self._tree.visualRect(self._tree.indexFromItem(item, 0))
+            if cell.isValid():
+                text_left = cell.left() + 6 + CHECKBOX_SIZE + 6
+                return QRect(text_left, rect.top(), cell.right() - text_left, rect.height())
+            return rect
+        name_left = band_left(self._tree, rect)
+        return QRect(name_left + 4, rect.top(), rect.right() - name_left - 4, rect.height())
+
+    def _row_is_selected(self, item: "QTreeWidgetItem") -> bool:
+        index = self._tree.indexFromItem(item, 0)
+        if not index.isValid():
+            return False
+        # A child row counts as selected only while its parent branch is expanded; a top-level row has no
+        # valid parent index and isRowSelected(row, invalid) still answers correctly for it.
+        parent = index.parent()
+        if parent.isValid() and not self._tree.isExpanded(parent):
+            return False
+        return bool(self._tree.selectionModel().isRowSelected(index.row(), parent))
+
+    def _row_background_color(self, item):
+        """The row's background color for the current state: selection, hover, alternating, or base."""
+        row_rect = self._tree.visualItemRect(item)
+        if self._row_is_selected(item):
+            return _SELECTED_COLOR
+        if self._tree.underMouse():
+            local = self._tree.viewport().mapFromGlobal(QCursor.pos())
+            if row_rect.contains(local):
+                return _HOVER_COLOR
+        # Alternate by flat display position, not the model row: the model row ignores hidden children,
+        # so stripe parity would restart after an expanded track group instead of continuing across it.
+        return _ALTERNATE_COLOR if _display_row(self._tree, item) % 2 == 1 else _BASE_COLOR
+
+    def _paint_row_background(self, painter, option, item):
+        """Paint the row background over the cell the view is painting. The view clips each cell's
+        paint to that cell's own rect, so each cell fills its own slice with the same color; filling
+        the whole row rect from every cell would leak past the row's painted region."""
+        color = self._row_background_color(item)
+        rect = option.rect
+        if rect.isNull() or not rect.isValid():
+            rect = self._tree.visualItemRect(item)
+        painter.fillRect(rect, color)
+
+    def paint(self, painter, option, index):
+        item = self._tree.itemFromIndex(index)
+        if item is None:
+            super().paint(painter, option, index)
+            return
+        mandatory = bool(item.data(0, _MANDATORY_VIDEO_ROLE))
+        if item.parent() is not None and index.column() != 0:
+            # Track rows' columns 1-4: no per-column data; the row's Name (column-1 text) paints as ONE
+            # continuous string starting at column 1's left edge. Every cell must draw the FULL string at
+            # that same band anchor and let the view's per-cell clip show its slice; anchoring per-cell
+            # would restart the string in every column and duplicate it.
+            self._paint_row_background(painter, option, item)
+            name = item.text(1)
+            if not name:
+                return
+            row_rect = self._tree.visualItemRect(item)
+            anchor = band_left(self._tree, row_rect)
+            painter.save()
+            painter.setRenderHint(QPainter.RenderHint.TextAntialiasing)
+            painter.setPen(_TEXT_COLOR)
+            painter.setFont(option.font)
+            painter.setClipRect(option.rect)
+            painter.drawText(
+                QRectF(anchor + 4, row_rect.top(), row_rect.right() - anchor - 4, row_rect.height()),
+                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                name,
+            )
+            painter.restore()
+            return
+        if item.parent() is not None:
+            # Track rows' column 0: shared row background, then checkbox, kind icon, and composed label.
+            self._paint_row_background(painter, option, item)
+            rect = self._tree.visualRect(index)
+            painter.save()
+            painter.setRenderHint(QPainter.RenderHint.TextAntialiasing)
+            painter.setPen(_TEXT_COLOR)
+            painter.setFont(option.font)
+            checkbox_rect, text_left = self._paint_leading(painter, rect, item)
+            label = item.text(0)
+            painter.drawText(
+                QRectF(text_left, rect.top(), rect.right() - text_left, rect.height()),
+                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                label,
+            )
+            painter.restore()
+            if not mandatory:
+                paint_checkbox(
+                    painter,
+                    checkbox_rect,
+                    item.checkState(0),
+                    bool(item.flags() & Qt.ItemFlag.ItemIsEnabled),
+                )
+            return
+        if index.column() != 0:
+            # Title rows: columns 1-4 hold the source/chapters/duration/size texts; paint them in the
+            # uniform text color on the shared row background.
+            self._paint_row_background(painter, option, item)
+            painter.save()
+            painter.setRenderHint(QPainter.RenderHint.TextAntialiasing)
+            painter.setPen(_TEXT_COLOR)
+            painter.setFont(option.font)
+            rect = self._tree.visualRect(index)
+            painter.drawText(
+                QRectF(rect.adjusted(4, 0, -4, 0)),
+                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                item.text(index.column()),
+            )
+            painter.restore()
+            return
+        # Title rows' column 0: shared row background, then the cell's checkbox, icon, and Name. Never take
+        # the rect from the style option: initStyleOption can hand back a null/zero rect (and a style that
+        # blanks the text); visualRect is the view's own per-cell geometry and is always valid here.
+        self._paint_row_background(painter, option, item)
+        rect = self._tree.visualRect(index)
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.TextAntialiasing)
+        checkbox_rect, text_left = self._paint_leading(painter, rect, item)
+        painter.setPen(_TEXT_COLOR)
+        painter.setFont(option.font)
+        painter.drawText(
+            QRectF(text_left, rect.top(), rect.right() - text_left, rect.height()),
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+            item.text(0),
+        )
+        painter.restore()
+        if not mandatory:
+            paint_checkbox(
+                painter,
+                checkbox_rect,
+                item.checkState(0),
+                bool(item.flags() & Qt.ItemFlag.ItemIsEnabled),
+            )
+
+    @staticmethod
+    def _paint_leading(painter: QPainter, rect: QRect, item: "QTreeWidgetItem"):
+        """Paint a row's checkbox slot and kind icon; returns (checkbox_rect, text_left) for the caller's
+        label/Name text. The caller owns painter save/restore."""
+        checkbox_rect = QRectF(rect.left() + 6, rect.center().y() - CHECKBOX_SIZE / 2,
+                               CHECKBOX_SIZE, CHECKBOX_SIZE)
+        text_left = checkbox_rect.right() + 6
+        icon = item.icon(0)
+        if not icon.isNull():
+            icon_rect = QRect(int(text_left), int(rect.center().y()) - 8, 16, 16)
+            icon.paint(painter, icon_rect)
+            text_left = icon_rect.right() + 6
+        return checkbox_rect, text_left
+
+
+# Item-data roles for the details panel: tracks stash their (label, value)
+# detail pairs and title rows stash their (field, value) facts on column 0.
+_DETAILS_ROLE = Qt.ItemDataRole.UserRole + 2
+# The mandatory (main) video track is always ripped; its row shows no checkbox
+_MANDATORY_VIDEO_ROLE = Qt.ItemDataRole.UserRole + 3
+
+
+def _all_descendants(item: QTreeWidgetItem):
+    """Every descendant of a tree item, depth-first (nested tracks count)."""
+    for index in range(item.childCount()):
+        child = item.child(index)
+        if child is None:
+            continue
+        yield child
+        yield from _all_descendants(child)
 
 
 class MainWindow(QMainWindow):
@@ -57,6 +456,8 @@ class MainWindow(QMainWindow):
         self._auto_scan_on_choose = False
         self._list_drives_in_flight = False
         self._suppress_progress = auto_scan_drives
+        # Last click position in title-tree viewport coordinates; the click-to-edit hit test reads it
+        self._last_click_pos = QPoint()
         self._build_ui()
         self._start_worker()
         self._update_actions()
@@ -93,27 +494,46 @@ class MainWindow(QMainWindow):
         layout.addLayout(output_row)
 
         self.title_tree = QTreeWidget()
-        self.title_tree.setColumnCount(7)
-        self.title_tree.setHeaderLabels(
-            [
-                "Title / track",
-                "Name",
-                "Duration",
-                "Size",
-                "Chapters",
-                "Source",
-                "Output filename",
-            ]
-        )
-        self.title_tree.setAlternatingRowColors(True)
-        self.title_tree.setItemDelegate(_NameColumnDelegate(self.title_tree))
-        self.title_tree.setEditTriggers(
-            QAbstractItemView.EditTrigger.EditKeyPressed
-            | QAbstractItemView.EditTrigger.DoubleClicked
-        )
+        # Source and output filename live in the Details panel, not the tree.
+        self.title_tree.setColumnCount(5)
+        self.title_tree.setHeaderLabels(["Name", "Track / detail", "Chapters", "Duration", "Size"])
+        # The delegate paints every row background itself with uniform colors; keep the tree's
+        # alternating rows off so the style does not layer a second shade underneath.
+        self.title_tree.setAlternatingRowColors(False)
+        self._title_delegate = _TitleTreeDelegate(self.title_tree)
+        self.title_tree.setItemDelegate(self._title_delegate)
+        # Re-assert the checked state if a click still lands on the mandatory video row's indicator area.
+        self.title_tree.itemClicked.connect(self._guard_mandatory_video)
+        self.title_tree.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.title_tree.itemChanged.connect(self._item_changed)
         self.title_tree.itemClicked.connect(self._edit_name_on_click)
-        layout.addWidget(self.title_tree, 1)
+        self.title_tree.currentItemChanged.connect(self._update_details_panel)
+        # Record every click's viewport position so the click-to-edit hit test can tell a Name click from
+        # a checkbox/blank click; the global cursor does not move for synthesized clicks.
+        self.title_tree.viewport().installEventFilter(_ClickTracker(self))
+        # The details panel shows everything about the selected title or track that does not fit in the
+        # tree's one-line rows.
+        self.details_view = QTreeWidget()
+        self.details_view.setColumnCount(2)
+        # No header: the right-aligned bold field names make the Field/Value layout obvious on their own.
+        self.details_view.setHeaderHidden(True)
+        self.details_view.setRootIsDecorated(False)
+        self.details_view.setAlternatingRowColors(True)
+        self.details_view.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.details_view.setUniformRowHeights(True)
+        details_group = QGroupBox("Details")
+        group_layout = QVBoxLayout(details_group)
+        group_layout.setContentsMargins(8, 8, 8, 8)
+        group_layout.addWidget(self.details_view)
+
+        tree_splitter = QSplitter(Qt.Orientation.Horizontal)
+        tree_splitter.addWidget(self.title_tree)
+        tree_splitter.addWidget(details_group)
+        tree_splitter.setStretchFactor(0, 3)
+        tree_splitter.setStretchFactor(1, 1)
+        tree_splitter.setCollapsible(0, False)
+        tree_splitter.setSizes([820, 300])
+        layout.addWidget(tree_splitter, 1)
 
         action_row = QHBoxLayout()
         self.select_all_button = QPushButton("Select all")
@@ -190,13 +610,11 @@ class MainWindow(QMainWindow):
         self.source_selector.set_drives(drives)
         source_after = self.source_selector.source
         if not drives:
-            self.status_label.setText(
-                "No disc drives detected; use Browse to open an ISO or file."
-            )
+            self.status_label.setText("No disc drives detected; use Browse to open an ISO or file.")
         if self._busy:
             return
-        # Scan when the user picked a source while the drive scan was running,
-        # or when set_drives() selected the default disc for them.
+        # Scan when the user picked a source while the drive scan was running, or when set_drives()
+        # selected the default disc for them.
         if source_after and source_after != source_before:
             self._scan()
         elif self._auto_scan_on_choose and source_after:
@@ -210,12 +628,9 @@ class MainWindow(QMainWindow):
 
     @Slot(str)
     def _source_chosen(self, source: str) -> None:
-        """A drive or file was picked through Browse: scan it right away.
-
-        While the startup drive scan is still running its result would call
-        set_drives() and possibly re-select the default disc, so the scan is
-        deferred until that result arrives (see _drives_listed).
-        """
+        """A drive or file was picked through Browse: scan it right away. While the startup drive scan is
+        still running its result would call set_drives() and possibly re-select the default disc, so the
+        scan is deferred until that result arrives (see _drives_listed)."""
         if self._busy:
             return
         if self._list_drives_in_flight:
@@ -286,73 +701,170 @@ class MainWindow(QMainWindow):
 
     @Slot(object)
     def _show_titles(self, titles: List[ScannedTitle]) -> None:
-        # The bar stays where it is (100% after a scan) so the completed state
-        # is visible; it is reset when the next operation starts.
         self.title_tree.clear()
         for title in titles:
             item = QTreeWidgetItem(
                 [
-                    title.tree_info or "Title {}".format(title.number),
                     title.name,
+                    title.source,
+                    title.chapters,
                     title.duration,
                     title.size,
-                    title.chapters,
-                    title.source,
-                    title.output_name,
                 ]
             )
             item.setData(0, Qt.ItemDataRole.UserRole, title.number)
-            item.setData(1, Qt.ItemDataRole.UserRole, title.name)
-            item.setData(6, Qt.ItemDataRole.UserRole, title.output_name)
+            item.setData(0, Qt.ItemDataRole.UserRole + 4, title.name)
+            item.setData(4, Qt.ItemDataRole.UserRole, title.size)
+            item.setData(
+                0,
+                _DETAILS_ROLE,
+                (
+                    ("Duration", title.duration),
+                    ("Size", title.size),
+                    ("Chapters", title.chapters),
+                    ("Source", title.source),
+                    ("Output filename", title.output_name),
+                ),
+            )
             item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsEditable)
             item.setCheckState(0, Qt.CheckState.Checked if title.selected else Qt.CheckState.Unchecked)
             item.setToolTip(
-                1,
+                0,
                 "This name is written as the title metadata; DiscPilot also derives an output filename from it.",
             )
-            item.setToolTip(
-                6,
-                "The filename is derived from the title name; characters invalid in filenames are replaced with hyphens.",
-            )
-            for track in title.tracks:
+            # Track rows nest like the stock GUI: a derived stream (a DTS core inside a DTS-HD track, for
+            # example) becomes a child of its parent track instead of a sibling.
+            track_items: Dict[int, QTreeWidgetItem] = {}
+            seen_video = False
+            for position, track in enumerate(title.tracks):
                 track_item = QTreeWidgetItem(
                     [
-                        track.tree_info
+                        track.label
                         or "{} track {}".format(track.kind or "Track", track.number + 1),
                         track.name,
                         "",
                         "",
                         "",
-                        "",
-                        "",
                     ]
                 )
+                # The track's columns 2-4 stay empty; the delegate paints the Name across them.
+                track_item.setToolTip(1, track.name)
                 track_item.setData(0, Qt.ItemDataRole.UserRole, title.number)
                 track_item.setData(0, Qt.ItemDataRole.UserRole + 1, track.number)
-                track_item.setData(1, Qt.ItemDataRole.UserRole, track.name)
+                track_item.setData(0, Qt.ItemDataRole.UserRole + 4, track.name)
+                track_item.setData(0, _DETAILS_ROLE, track.details)
+                if track.kind:
+                    track_item.setIcon(0, kind_icon(track.kind))
+                    track_item.setToolTip(0, track.type or track.kind)
                 track_item.setFlags(
                     track_item.flags()
                     | Qt.ItemFlag.ItemIsUserCheckable
                     | Qt.ItemFlag.ItemIsEditable
                 )
-                track_item.setCheckState(0, Qt.CheckState.Checked if track.selected else Qt.CheckState.Unchecked)
-                item.addChild(track_item)
+                # MakeMKV will not rip without a video track, so the first video track's checkbox is
+                # fixed checked; secondary video tracks (3D, for example) keep the normal toggle.
+                is_primary_video = track.kind == "Video" and not seen_video
+                if track.kind == "Video":
+                    seen_video = True
+                if is_primary_video:
+                    track_item.setData(0, _MANDATORY_VIDEO_ROLE, True)
+                    # No checkbox at all: the track is always in the rip. The delegate paints the row's
+                    # text in a fixed color so it never reads as disabled/blanked by the style.
+                    track_item.setToolTip(
+                        0,
+                        (track_item.toolTip(0) + " — " if track_item.toolTip(0) else "")
+                        + "The main video track is always included.",
+                    )
+                    track_item.setFlags(track_item.flags() & ~Qt.ItemFlag.ItemIsUserCheckable)
+                track_item.setCheckState(
+                    0,
+                    Qt.CheckState.Checked
+                    if track.selected or is_primary_video
+                    else Qt.CheckState.Unchecked,
+                )
+                parent = track_items.get(track.parent) if track.parent is not None else None
+                if parent is not None:
+                    parent.addChild(track_item)
+                else:
+                    item.addChild(track_item)
+                track_items[position] = track_item
             self.title_tree.addTopLevelItem(item)
-        self.title_tree.resizeColumnToContents(0)
-        self.title_tree.resizeColumnToContents(1)
-        self.title_tree.resizeColumnToContents(6)
+            # Titles always start collapsed on every scan (one row per title, like the stock GUI);
+            # expansion is never remembered across rescans, and nested tracks start collapsed too —
+            # the user expands them to see the nesting.
+            item.setExpanded(False)
+        # Column 0 is the wide primary-text column; column 1 is the secondary Name column and stays
+        # narrow (long track Names paint across the row's remaining columns). Chapters/Duration/Size
+        # hold short values, so size them tightly to their headers.
+        self.title_tree.setColumnWidth(0, _DEFAULT_COLUMN0_WIDTH)
+        self.title_tree.setColumnWidth(1, 150)
+        self.title_tree.setColumnWidth(2, 78)
+        self.title_tree.setColumnWidth(3, 92)
+        self.title_tree.setColumnWidth(4, 82)
         if self.title_tree.topLevelItemCount():
             first_item = self.title_tree.topLevelItem(0)
             if first_item is not None:
-                self.title_tree.setCurrentItem(first_item, 1)
+                self.title_tree.setCurrentItem(first_item, 0)
                 self.title_tree.setFocus(Qt.FocusReason.OtherFocusReason)
         self._has_scan = True
         self.status_label.setText(
-            "Scan complete. {} title(s) found; review selection before ripping.".format(
-                len(titles)
-            )
+            "Scan complete. {} title(s) found; review selection before ripping.".format(len(titles))
         )
         self._update_actions()
+
+    def _details_for(self, item: QTreeWidgetItem) -> Tuple[Tuple[str, str], ...]:
+        """The item's detail pairs, led by the live Name so edits show up immediately, with the derived
+        output filename kept current."""
+        pairs = item.data(0, _DETAILS_ROLE)
+        if item.data(0, Qt.ItemDataRole.UserRole + 1) is not None:
+            # Track rows: the live Name leads, replacing any stashed Name fact so an edit shows up
+            # immediately and only once.
+            rest = tuple(
+                (field, item.text(1)) if field == "Name" else (field, value)
+                for field, value in pairs
+                if field != "Name"
+            )
+            return (("Name", item.text(1)), *rest)
+        if not pairs:
+            return ()
+        live_output = self._derived_output_name(item)
+        updated = [("Name", item.text(0))]
+        updated.extend(
+            (field, live_output if field == "Output filename" and live_output else value)
+            for field, value in pairs
+        )
+        return tuple(updated)
+
+    @staticmethod
+    def _derived_output_name(item: QTreeWidgetItem) -> str:
+        """The output filename the current title name derives to, or "" when
+        the name is unchanged or invalid."""
+        try:
+            return filename_from_title_name(item.text(0))
+        except ValueError:
+            return ""
+
+    @Slot(QTreeWidgetItem, QTreeWidgetItem)
+    def _update_details_panel(
+        self, current: Optional[QTreeWidgetItem], _previous: Optional[QTreeWidgetItem]
+    ) -> None:
+        """Show the selected title's or track's facts in the Details panel."""
+        self.details_view.clear()
+        if current is None:
+            return
+        pairs = self._details_for(current)
+        if not pairs:
+            return
+        bold = QFont()
+        bold.setBold(True)
+        for field, value in pairs:
+            if not value:
+                continue
+            row = QTreeWidgetItem(self.details_view, [field, value])
+            row.setFont(0, bold)
+            row.setTextAlignment(0, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        self.details_view.resizeColumnToContents(0)
+        self.details_view.resizeColumnToContents(1)
 
     @Slot(object)
     def _rip_succeeded(self, paths: List[str]) -> None:
@@ -388,12 +900,9 @@ class MainWindow(QMainWindow):
         self.status_label.setText("{} — {}%".format(label, value // 10))
 
     def _init_progress_bar(self) -> None:
-        """Start idle: the bar stays in the layout at 0% with no text, so the
-        window never looks like a job already finished and its size never
-        jumps when a job starts or ends."""
-        self.progress_bar.setRange(0, 1000)
-        self.progress_bar.setValue(0)
-        self.progress_bar.setFormat("")
+        """Start idle: the bar stays in the layout at 0% with no text, so the window never looks like a
+        job already finished and its size never jumps when a job starts or ends."""
+        self._reset_progress()
 
     def _reset_progress(self) -> None:
         """Stop any leftover animation and clear the bar for the next job."""
@@ -428,41 +937,50 @@ class MainWindow(QMainWindow):
             title_number = int(item.data(0, Qt.ItemDataRole.UserRole))
             if title_number not in selected:
                 continue
-            if item.text(1) != item.data(1, Qt.ItemDataRole.UserRole):
-                title_names[title_number] = item.text(1)
-                output_names[title_number] = filename_from_title_name(item.text(1))
-            for child_index in range(item.childCount()):
-                child = item.child(child_index)
-                if child is None:
+            if item.text(0) != item.data(0, Qt.ItemDataRole.UserRole + 4):
+                title_names[title_number] = item.text(0)
+                output_names[title_number] = filename_from_title_name(item.text(0))
+            for child in _all_descendants(item):
+                track_number = child.data(0, Qt.ItemDataRole.UserRole + 1)
+                if track_number is None:
                     continue
-                track_number = int(child.data(0, Qt.ItemDataRole.UserRole + 1))
-                key = (title_number, track_number)
+                key = (title_number, int(track_number))
                 track_selections[key] = child.checkState(0) == Qt.CheckState.Checked
-                if child.text(1) != child.data(1, Qt.ItemDataRole.UserRole):
+                if child.text(1) != child.data(0, Qt.ItemDataRole.UserRole + 4):
                     track_names[key] = child.text(1)
         return track_selections, title_names, track_names, output_names
 
     def _item_changed(self, item: QTreeWidgetItem, column: int) -> None:
-        if column == 1 and item.parent() is None:
-            if item.text(1) == item.data(1, Qt.ItemDataRole.UserRole):
-                output_name = item.data(6, Qt.ItemDataRole.UserRole)
-            else:
+        if column == 0 and item.parent() is None:
+            if item.text(0) != item.data(0, Qt.ItemDataRole.UserRole + 4):
+                # The Details panel recomputes the derived filename on refresh; warn here when the name
+                # cannot produce one.
                 try:
-                    output_name = filename_from_title_name(item.text(1))
+                    filename_from_title_name(item.text(0))
                 except ValueError:
-                    output_name = "(invalid title name)"
-                    item.setToolTip(6, "Enter a non-empty title name to generate a filename.")
+                    item.setToolTip(0, "Enter a non-empty title name to generate a filename.")
                 else:
                     item.setToolTip(
-                        6,
-                        "The filename is derived from the title name; characters invalid in filenames are replaced with hyphens.",
+                        0,
+                        "This name is written as the title metadata; DiscPilot also derives an output filename from it.",
                     )
-            item.setText(6, str(output_name))
+        if item is self.title_tree.currentItem():
+            # Facts shown in the panel can change with a rename.
+            self._update_details_panel(item, item)
         self._update_actions()
 
+    def _guard_mandatory_video(self, item: QTreeWidgetItem, column: int) -> None:
+        """The mandatory video track has no checkbox; clicking where one would be must not toggle it."""
+        if item.data(0, _MANDATORY_VIDEO_ROLE):
+            item.setCheckState(0, Qt.CheckState.Checked)
+
     def _edit_name_on_click(self, item: QTreeWidgetItem, column: int) -> None:
-        if column == 1:
-            self.title_tree.editItem(item, column)
+        # Only the Name area starts an edit: a click on the checkbox, branch arrow, or elsewhere on the
+        # row must only select/toggle. The hit test uses the painted Name rect (column 0's Name on title
+        # rows, the column 1-4 band on track rows) against the click position the tracker recorded.
+        name_rect = self._title_delegate._name_hit_rect(item)
+        if name_rect.isValid() and name_rect.contains(self._last_click_pos):
+            self.title_tree.editItem(item, self._title_delegate._name_column(item))
 
     def _set_all_selected(self, selected: bool) -> None:
         state = Qt.CheckState.Checked if selected else Qt.CheckState.Unchecked

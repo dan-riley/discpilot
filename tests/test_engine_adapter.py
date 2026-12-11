@@ -1,6 +1,12 @@
 import unittest
 
-from discpilot.engine.adapter import DiscDrive, EngineAdapter, filename_from_title_name
+from discpilot.engine.adapter import (
+    DiscDrive,
+    EngineAdapter,
+    filename_from_title_name,
+    track_label,
+    track_type,
+)
 
 
 class FakeTitle:
@@ -24,12 +30,18 @@ class FakeTrack:
     selected = False
     name = "English"
 
+    def __init__(self, kind="Audio", codec="DTS-HD MA", language="English", flags="0"):
+        self._values = {
+            1: kind,
+            2: "English",
+            4: language,
+            6: codec,
+            22: flags,
+            30: "English (DTS-HD MA 5.1)",
+        }
+
     def info(self, attribute):
-        if attribute == 1:
-            return "Audio"
-        if attribute == 30:
-            return "English (DTS-HD MA 5.1)"
-        return ""
+        return self._values.get(attribute, "")
 
 
 class FakeMessage:
@@ -76,6 +88,10 @@ class FakeSession:
         if source == "fail":
             raise ValueError("scan failed")
         self.source = source
+        if getattr(self, "tracks", None) is not None:
+            title = FakeTitle()
+            title.tracks = self.tracks
+            return {3: title}
         return {3: FakeTitle()}
 
     def rip(
@@ -102,9 +118,12 @@ class EngineAdapterTests(unittest.TestCase):
         self.sessions = []
         self.messages = []
         self.progress = []
+        self.queued_tracks = None
 
         def create_session(**callbacks):
             session = FakeSession(**callbacks)
+            if self.queued_tracks is not None:
+                session.tracks = self.queued_tracks
             self.sessions.append(session)
             return session
 
@@ -147,8 +166,41 @@ class EngineAdapterTests(unittest.TestCase):
         self.assertEqual(titles[0].tracks[0].kind, "Audio")
         self.assertEqual(titles[0].tracks[0].name, "English")
         self.assertEqual(titles[0].tracks[0].tree_info, "English (DTS-HD MA 5.1)")
+        self.assertEqual(titles[0].tracks[0].label, "DTS-HD MA English")
+        self.assertEqual(titles[0].tracks[0].type, "Audio")
         self.assertEqual(titles[0].tree_info, "Title summary")
         self.assertFalse(titles[0].tracks[0].selected)
+
+    def test_track_label_mirrors_tree_info_without_the_name(self):
+        # The engine's TreeInfo is "<codec short> <Name> <language>"; the
+        # label keeps that shape but omits the Name and the kind so the UI's
+        # Name column is not duplicated and the kind gets its own column.
+        self.assertEqual(track_label("DTS-HD MA", "English"), "DTS-HD MA English")
+        self.assertEqual(track_label("PGS", ""), "PGS")
+        self.assertEqual(track_label("", ""), "")
+        self.assertEqual(track_label("", "English"), "English")
+
+    def test_track_type_annotates_stock_gui_flags(self):
+        self.assertEqual(track_type("Audio", 0), "Audio")
+        self.assertEqual(track_type("Subtitles", 4096), "Subtitles (Forced)")
+        self.assertEqual(track_type("Audio", 256), "Audio (Core audio)")
+        self.assertEqual(track_type("", 4096), "Forced")
+
+    def test_derived_audio_stream_nests_under_its_parent(self):
+        # A DTS core embedded in a DTS-HD track arrives as a separate track
+        # with the DerivedStream flag (2048); the stock GUI nests it under the
+        # track that has core audio instead of showing it as a sibling.
+        self.queued_tracks = {
+            0: FakeTrack(kind="Video", codec="MpegH", language=""),
+            1: FakeTrack(kind="Audio", codec="DTS-HD MA", flags="1024"),
+            2: FakeTrack(kind="Audio", codec="DTS", flags="2304"),
+            3: FakeTrack(kind="Subtitles", codec="PGS", language="English", flags="0"),
+        }
+        titles = self.adapter.scan("disc:0")
+        tracks = titles[0].tracks
+        self.assertEqual([track.parent for track in tracks], [None, None, 1, None])
+        self.assertEqual(tracks[2].label, "DTS English")
+        self.assertEqual(tracks[2].type, "Audio (Core audio)")
 
     def test_rip_uses_selected_title_numbers_and_output_folder(self):
         self.adapter.scan("disc:0")

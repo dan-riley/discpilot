@@ -110,8 +110,7 @@ src/discpilot/
     __init__.py
     main.py
     application/
-        workflow.py
-        state.py
+        worker.py           # QThread worker for engine calls
     domain/
         disc.py
         analysis.py
@@ -120,27 +119,28 @@ src/discpilot/
         naming.py
         rip_plan.py
     engine/
-        adapter.py
-        capabilities.py
+        adapter.py          # EngineAdapter + ScannedTitle/ScannedTrack models
     metadata/
         models.py
         dvdcompare.py       # only if selected after evaluation
     persistence/
         settings.py
     ui/
-        main_window.py
-        title_tree.py
-        properties_panel.py
-        progress_panel.py
-        dialogs.py
+        main_window.py      # MainWindow + title tree delegate/editors
+        source_selector.py  # drive/file source picker
+        icons.py      # kind icons and checkbox drawing helpers
 makemkvcon-guiserver/
-    # Separate Git repository; its library module is bundled with DiscPilot.
+    # Separate Git repository (submodule); its library module is bundled.
 tests/
-    unit/
-    integration/
-    fixtures/
+    test_engine_adapter.py
+    test_main_window_tree.py
+    test_source_selector.py
+    test_worker_rip_request.py
 assets/
 docs/
+scripts/
+    build_windows.ps1
+    package_windows_source.py
 ```
 
 The app's engine adapter is the only layer that should know
@@ -166,8 +166,11 @@ Use a splitter layout:
 
 - **Title tree:** titles with expandable tracks; selection checkboxes; duration,
   size, chapters, and useful track summaries.
-- **Properties panel:** selected item's MakeMKV properties, editable fields
-  supported by the engine, and a reset/revert affordance where available.
+- **Details panel:** the selected title's or track's facts as field/value
+  pairs, mirroring the stock GUI's info pane (source, output filename,
+  codec/channels/sample-rate/resolution/aspect/frame-rate, MKV flags,
+  conversion). The tree's Source and output-filename facts live here, not in
+  the tree columns.
 - **Naming review:** suggested name, proposed output filename, classification,
   selection recommendation, match confidence/reason, and manual override.
 - **Output and actions:** destination folder, available profile controls, and
@@ -177,6 +180,49 @@ Use a splitter layout:
 
 Do not make status depend on color alone. Keep the original engine-provided
 title and track facts visible when a name suggestion is present.
+
+### Title tree implementation notes
+
+The title tree is a `QTreeWidget` with one shared `QStyledItemDelegate` that
+paints every row itself; the notes below are deliberate design decisions made
+while matching the stock GUI's behavior.
+
+- **No native column spans.** `setFirstColumnSpanned` makes QTreeView paint
+  rows flat (dropping branch indentation), draws no branch arrows (nested
+  tracks become unreachable when collapsed), and reports every click as
+  column 0. Long track Names therefore paint across columns 1-4 manually:
+  each of those cells draws the full Name string anchored at the band's left
+  edge (the header's column-1 section position) and the view's per-cell clip
+  reduces each to its slice, so the clipped slices compose into one
+  uninterrupted string. Track rows' column 0 paints only the checkbox, kind
+  icon, and composed label — never the Name — so it is never duplicated.
+- **Hierarchy matches the stock GUI** (`uisync.cpp`): tracks nest under
+  titles; derived streams (a DTS core inside a DTS-HD track, profile
+  secondary streams) nest one level deeper under their parent track, with
+  QTreeView's own branch arrows and indentation. Every scan starts with
+  everything collapsed — titles and nested tracks alike — regardless of
+  what the user had expanded before; the user expands branches manually
+  (expansion is never remembered across scans, unlike the stock GUI).
+- **Click-to-edit only in the Name area.** Edit triggers are off; a click
+  handler hit-tests the recorded press position against the painted Name
+  rect (title rows: column 0 after the checkbox and icon, ending at column
+  0's right edge; track rows: the columns 1-4 band). Clicks on the checkbox,
+  branch arrow, label, or other columns only select/highlight the row.
+  Up/Down while an editor is open commits it and edits the next visible
+  editable row. Track Names edit through a dedicated editor that writes
+  column 1 directly (the framework would otherwise commit the composed
+  label) and that re-applies its geometry after the view positions it, so it
+  spans the full Name band instead of only column 1.
+- **Custom row painting.** Row backgrounds (selection/hover/alternating/base,
+  uniform across all columns), checkboxes, and kind icons are painted by the
+  delegate (`ui/icons.py` holds the icon and checkbox drawing) because
+  the platform style resolves different colors per cell and its checkbox
+  indicator cannot be hidden for the mandatory video track's row.
+- **Mandatory video track.** The main video track is always ripped; its row
+  shows no checkbox and clicks where one would be are re-asserted as checked.
+- **Uniform row heights and alternating stripes** follow the flat visual row
+  order, so striping continues across expanded track groups instead of
+  restarting when titles resume.
 
 ### Rip state
 

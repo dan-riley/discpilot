@@ -10,15 +10,22 @@ MakeMKV GUI (yet). It is not affiliated with or endorsed by MakeMKV.
 
 ## What it does
 
-- Scans a MakeMKV source and displays title facts plus expandable audio/subtitle tracks.
-- Lets you edit title and track names and review MakeMKV's default title/track selections.
-- Automatically names titles from dvdcompare and other data.
-- Lets you review and select titles before ripping.
+- Scans a MakeMKV source (physical drive, `iso:`, or `file:`) and displays the
+  title tree the way the stock MakeMKV GUI does: titles collapse to one row,
+  tracks expand under them, and derived streams (DTS cores, forced subtitles)
+  nest one level deeper. Every scan starts with everything collapsed.
+- Shows track facts inline (kind icon, codec/language label, type annotations
+  like "Core audio" and "Forced") plus a Details panel with the stock info
+  pane's fields for the selected title or track.
+- Single-click the Name area of a title or track row to rename it; the rip
+  plan picks the edits up, and title names also derive the output filename.
+- Select or deselect titles and individual tracks (the mandatory main video
+  track is always included); select all / select none.
 - Rips selected titles together to a chosen output folder.
 - Shows MakeMKV messages and progress, and lets you request cancellation.
 
-Drive discovery, automatic naming suggestions, and other advanced controls
-are not implemented yet.
+Automatic naming suggestions from dvdcompare and other data, and other
+advanced controls, are not implemented yet.
 
 ## Run the portable Windows release
 
