@@ -127,16 +127,51 @@ DiscPilot with `git clone --recurse-submodules`, or run
 
 ## Credits
 
-DiscPilot is based on MakeMKV open-source GUI in makemkv-oss (https://makemkv.com).
-Functionality for automatic title naming was inspired by and uses ideas from
-ShelfRip (https://github.com/Shelfrip/ShelfRip) and riplex (https://github.com/AnyCredit5518/riplex).
+DiscPilot is based on the MakeMKV open-source GUI in makemkv-oss (https://makemkv.com).
+
+### Code Adapted From
+
+Automatic title naming functionality in DiscPilot is adapted from the following
+projects:
+
+- **ShelfRip** (https://github.com/Shelfrip/ShelfRip)
+  - Copyright (c) 2026 the Shelfrip authors
+  - Licensed under MIT License
+  - Adapted: disc label parsing, multi-server naming conventions, and title
+    classification heuristics
+
+- **Riplex** (https://github.com/AnyCredit5518/riplex)
+  - Copyright (c) 2026 AnyCredit5518
+  - Licensed under MIT License
+  - Adapted: runtime-based matching algorithms, TMDb/DVDCompare integration
+    patterns, and modular architecture
+
+For full license texts, copyright lines, and per-file attribution, see
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+### Engine and Submodule
+
+DiscPilot drives MakeMKV through the bundled `makemkvcon-guiserver` submodule,
+which builds on protocol research from
+[MakeMKVKit](https://github.com/project-smd/MakeMKVKit) (Apache-2.0). The
+submodule ships its own `LICENSE` and `THIRD_PARTY_NOTICES.md`, which are
+included in the portable package.
+
+MakeMKV itself is a product of GuinpinSoft inc, distributed under a
+proprietary EULA (some of its source components are under open-source
+licenses). It is not included in DiscPilot; users must install it separately
+and agree to its own license. DiscPilot contains no code from MakeMKV.
+
+This product uses the TMDb API but is not endorsed or certified by TMDb.
 
 Developed with the assistance of Claude Sonnet 5.5 and Qwen 3.8/4.0.
 
 ## License
 
 DiscPilot's original materials are licensed under the MIT License; see
-[LICENSE](LICENSE). The guiserver license and Qt for Python licensing
-information are included or referenced in the portable package. MakeMKV is
-not bundled. Review third-party license terms and notices before
-redistributing a combined application.
+[LICENSE](LICENSE).
+
+Third-party licenses and attribution information are documented in
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). MakeMKV is not bundled.
+Review third-party license terms and notices before redistributing a combined
+application.
