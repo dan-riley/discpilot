@@ -1,14 +1,20 @@
 """Turn the engine's formatted strings into values that can be compared.
 
 MakeMKV reports several title facts as display strings rather than numbers: duration arrives as "0:50:25" and
-size as "11.9 GB". Matching a disc against a catalogue needs exact numbers, so this module parses them.
+size as "11.9 GB". Matching a disc against a catalogue needs exact numbers, so this module parses them, and
+it holds the facts model (DiscFacts/TitleFacts/TrackFacts) that the parsed values feed into.
 
-Nothing here knows about the engine or Qt; these are plain functions over strings, which keeps them testable
+Nothing here imports the engine or Qt at runtime: the parsing helpers are plain functions over strings, and
+the facts builder only reads the app's own scan models (engine/adapter.py), so everything stays testable
 without a disc or a session.
 """
 
 import re
-from typing import Optional
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, List, Optional, Sequence, Tuple
+
+if TYPE_CHECKING:
+    from .engine.adapter import ScannedTitle, ScannedTrack
 
 # MakeMKV reports durations as H:MM:SS. Longer playlists can exceed a day, and other tools write that as D.H:MM:SS
 # (the dot separates the day count from the hours) or D:H:MM:SS, so accept those shapes too rather than assuming one.
@@ -115,3 +121,147 @@ def label_key(label: Optional[str], keep_number: bool = False) -> str:
     if not keep_number:
         upper = _TRAILING_NUMBER_RE.sub("", upper)
     return re.sub(r"\s+", " ", upper).strip()
+
+
+# -- the facts model ------------------------------------------------------------
+# The comparable shape of one scan, per docs/naming-integration.md. The engine's own values stay on the
+# adapter's ScannedTitle/ScannedTrack for diagnostics; these are the normalized side that matching,
+# classification, and naming consume.
+
+
+@dataclass(frozen=True)
+class TrackFacts:
+    """One track, in comparable form."""
+
+    number: int
+    kind: str
+    language: str = ""
+    codec: str = ""
+    # Channel count for audio tracks; None when the engine reported nothing parseable.
+    channels: Optional[int] = None
+    # The DirectorsComments/AlternateDirectorsComments stream flags; the engine reports these per track.
+    commentary: bool = False
+
+
+@dataclass(frozen=True)
+class VideoFacts:
+    """The title's video track. An empty string means the engine reported nothing for that field."""
+
+    codec: str = ""
+    resolution: str = ""
+    aspect_ratio: str = ""
+    frame_rate: str = ""
+
+
+@dataclass(frozen=True)
+class TitleFacts:
+    """One title of one scan.
+
+    scan_local_key is this scan's identity for the title ("scan_id:title number"); the bare MakeMKV number is
+    never a durable identity because numbering changes across scans and source types. duration_seconds,
+    size_bytes and chapter_count are None when the engine reported nothing parseable — unknown, not zero.
+
+    source_file is ap_iaSourceFileName: the playlist name for disc sources (what Riplex calls the playlist).
+    segment_map travels with it even when sparsely populated, because TheDiscDB pairs titles on exactly
+    these two fields, and they are the difference between exact identity and runtime guessing.
+    """
+
+    scan_local_key: str
+    make_mkv_number: int
+    original_name: str
+    duration_seconds: Optional[int]
+    size_bytes: Optional[int]
+    chapter_count: Optional[int]
+    source_file: str
+    segment_map: str
+    video: Optional[VideoFacts]
+    audio_tracks: Tuple[TrackFacts, ...]
+    subtitle_tracks: Tuple[TrackFacts, ...]
+
+
+@dataclass(frozen=True)
+class DiscFacts:
+    """One scan, normalized: what matching and classification start from.
+
+    scan_id is the caller's per-scan identity; together with the title number it forms the scan-local key
+    (docs/architecture.md). disc_label and disc_type describe the disc for disc sources and stay empty
+    otherwise or when the engine did not report them.
+    """
+
+    scan_id: str
+    source_kind: str
+    disc_label: str
+    disc_type: str
+    titles: Tuple[TitleFacts, ...]
+
+
+def _track_facts(track: "ScannedTrack") -> TrackFacts:
+    return TrackFacts(
+        number=track.number,
+        kind=track.kind,
+        language=track.language,
+        codec=track.codec,
+        channels=track.channels,
+        commentary=track.commentary,
+    )
+
+
+def title_facts(title: "ScannedTitle", scan_id: str) -> TitleFacts:
+    """Normalize one scanned title into the facts the pipeline consumes.
+
+    The numerics are already parsed on ScannedTitle; this reshapes them and splits the tracks by kind.
+    The engine reports "Video"/"Audio"/"Subtitles" ("Subtitle" is accepted as an alias); a track of any
+    other kind is left out of the facts, though it remains on ScannedTitle.tracks.
+    """
+    video: Optional[VideoFacts] = None
+    audio: List[TrackFacts] = []
+    subtitles: List[TrackFacts] = []
+    for track in title.tracks:
+        kind = track.kind.strip().casefold()
+        if kind == "video":
+            if video is None:
+                video = VideoFacts(
+                    codec=track.codec,
+                    resolution=track.resolution,
+                    aspect_ratio=track.aspect_ratio,
+                    frame_rate=track.frame_rate,
+                )
+        elif kind == "audio":
+            audio.append(_track_facts(track))
+        elif kind.startswith("subtitle"):
+            subtitles.append(_track_facts(track))
+    return TitleFacts(
+        scan_local_key="{}:{}".format(scan_id, title.number),
+        make_mkv_number=title.number,
+        original_name=title.name,
+        duration_seconds=title.duration_seconds,
+        size_bytes=title.size_bytes,
+        chapter_count=title.chapter_count,
+        source_file=title.source,
+        segment_map=title.segment_map,
+        video=video,
+        audio_tracks=tuple(audio),
+        subtitle_tracks=tuple(subtitles),
+    )
+
+
+def disc_facts(
+    scan_id: str,
+    source_kind: str,
+    titles: Sequence["ScannedTitle"],
+    disc_label: str = "",
+    disc_type: str = "",
+) -> DiscFacts:
+    """Normalize a whole scan.
+
+    scan_id is the caller's per-scan identity (a uuid, say); source_kind is the kind of the source string
+    ("disc", "iso", "file", "dev"). disc_label and disc_type come from the drive report for the disc that
+    is loaded, and stay empty for file sources.
+    """
+    return DiscFacts(
+        scan_id=scan_id,
+        source_kind=source_kind,
+        disc_label=disc_label,
+        disc_type=disc_type,
+        titles=tuple(title_facts(title, scan_id) for title in titles),
+    )

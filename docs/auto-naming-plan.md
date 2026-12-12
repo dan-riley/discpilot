@@ -2,9 +2,9 @@
 
 Status: implementation plan for `docs/roadmap.md` Phase 3, detailing the pipeline in
 `docs/naming-integration.md`. ShelfRip and Riplex are design references only, never
-runtime dependencies. As of 2026-12-12 the comparable-facts parsing helpers (Approach 1)
-are committed; the facts model, the adapter numerics, and everything after have not
-started.
+runtime dependencies. As of 2026-12-12 Approach 1 (comparable facts) is built end to
+end — parsing helpers, the facts model, and the adapter numerics; everything after
+Approach 1 has not started.
 
 ## Context
 
@@ -137,7 +137,7 @@ src/discpilot/
 
 ## Approach
 
-### 1. Comparable facts (`discinfo.py`) — built, uncommitted
+### 1. Comparable facts (`discinfo.py`) — built
 
 `ScannedTitle` / `ScannedTrack` in `engine/adapter.py` currently keep `duration`,
 `size` and `chapters` as **formatted strings** (`"1:23:45"`, `"4.2 GB"`), which cannot
@@ -152,11 +152,17 @@ segment_map, video facts, audio_tracks[], subtitle_tracks[]}`; structured `Track
 even when sparsely populated — TheDiscDB pairs on `sourceFile`/`segmentMap`, and they
 are the difference between exact identity and runtime guessing.
 
+Implemented 2026-12-12 with two naming decisions: `playlist` is `ap_iaSourceFileName`,
+the same attribute the adapter already carries as `source_file` (Riplex calls it the
+playlist), so `TitleFacts` keeps one field for it rather than two holding one value;
+and "video facts" is a small `VideoFacts{codec, resolution, aspect_ratio, frame_rate}`,
+with `TitleFacts.video` None when the title has no video track.
+
 Also parse the disc volume label into a title candidate. ShelfRip's `label_key()`
 (`discdb.py:225-234`) is a good reference: upper-case, split on `_-.`, strip
 `D/DISC/DISK/DVD/VOL/CD <n>`, and strip a trailing bare disc number *unless* the match
 is a film — so `THE_SANTA_CLAUSE_2` is not mistaken for disc 2 of `THE_SANTA_CLAUSE`.
-Implemented already as `label_key()` in the working `discinfo.py`.
+Implemented already as `label_key()` in `discinfo.py`.
 
 ### 2. Catalogue layer (`catalogue/`)
 
@@ -279,9 +285,10 @@ All network work runs on the existing `EngineWorker` QThread so the UI never blo
 
 New: `fingerprint.py`, `classify.py`, `naming.py`, `review.py`, and `catalogue/`
 (`base.py`, `dvdcompare.py`, `thediscdb.py`, `tmdb.py`, `cache.py`), plus
-`tests/fixtures/*.json`. Built, uncommitted: `discinfo.py`, `tests/test_discinfo.py`.
+`tests/fixtures/*.json`. `discinfo.py` and `tests/test_discinfo.py` hold the Approach 1
+work: helpers committed, facts model + builder awaiting commit.
 
-Modified: `engine/adapter.py` (parsed numerics — partially done via `discinfo.py`),
+Modified: `engine/adapter.py` (parsed numerics + structured track facts),
 `application/worker.py` (catalogue + analysis slots on the existing QThread),
 `ui/main_window.py` (review panel), `pyproject.toml` (new packages, possibly
 `httpx`/`beautifulsoup4` and the Python floor), `THIRD_PARTY_NOTICES.md` (attribution
@@ -325,10 +332,11 @@ functions.
 1. **Ask AnyCredit5518 about licensing `dvdcompare-scraper`** — a gate on one module,
    not on the rest. Send it early; keep going regardless of the reply. (Re-checked
    PyPI 2026-12-11: still unlicensed at 0.1.20.)
-2. Comparable facts + label parsing — **partially committed 2026-12-12**: the parsing
-   helpers `discinfo.py` (`parse_duration_seconds`, `parse_size_bytes`, `label_key`) +
-   `test_discinfo.py` are in. Still open from Approach 1: the `DiscFacts`/`TitleFacts`/
-   `TrackFacts` model and the parsed numerics on `engine/adapter.py`.
+2. Comparable facts + label parsing — **complete**: the parsing helpers
+   (`parse_duration_seconds`, `parse_size_bytes`, `label_key`) + `test_discinfo.py`
+   committed 2026-12-12; the `DiscFacts`/`TitleFacts`/`TrackFacts`/`VideoFacts` model
+   with its builder and the parsed numerics on `engine/adapter.py` built 2026-12-12,
+   awaiting a commit.
 3. Catalogue interface + DVDCompare integration, with the license answer folded in.
 4. Classification and selection recommendations.
 5. TheDiscDB client + fingerprint, as the precision layer.

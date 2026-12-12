@@ -3,12 +3,18 @@
 from dataclasses import dataclass
 from typing import Callable, Dict, List, Optional, Protocol, Tuple
 
+from discpilot.discinfo import parse_duration_seconds, parse_size_bytes
+
 
 ATTR_TYPE = 1
 ATTR_NAME = 2
 ATTR_CODEC_SHORT = 6
 ATTR_LANGUAGE = 4
 ATTR_TREE_INFO = 30
+# apdefs.h: 11 is ap_iaDiskSizeBytes (exact bytes; preferred over the human-readable size),
+# 26 is ap_iaSegmentsMap, which TheDiscDB pairs titles on together with the source file.
+ATTR_DISK_SIZE_BYTES = 11
+ATTR_SEGMENTS_MAP = 26
 # apdefs.h AP_ItemAttributeId: 22 is ap_iaStreamFlags, a bitmask whose
 # AP_AVStreamFlag_* values the stock GUI uses to nest and annotate tracks.
 ATTR_STREAM_FLAGS = 22
@@ -54,6 +60,10 @@ FLAG_HAS_CORE_AUDIO = 1024
 FLAG_DERIVED_STREAM = 2048
 FLAG_FORCED_SUBTITLES = 4096
 FLAG_PROFILE_SECONDARY_STREAM = 16384
+# The commentary flags, for the facts model (discinfo.TrackFacts); the stock GUI shows
+# these in its info pane, not as tree annotations, so they stay out of FLAG_LABELS.
+FLAG_DIRECTORS_COMMENTS = 1
+FLAG_ALTERNATE_DIRECTORS_COMMENTS = 2
 
 # Flag annotations the stock GUI shows for a track (viteminfo.cpp); we use the
 # same words so the UI matches what users see in MakeMKV.
@@ -113,6 +123,16 @@ class ScannedTrack:
     parent: Optional[int] = None
     # (label, value) pairs for the info panel, in stock-GUI order; the UI skips empty values.
     details: Tuple[Tuple[str, str], ...] = ()
+    # Structured counterparts of the detail rows, for the naming pipeline's facts model;
+    # `details` keeps the engine's own strings for diagnostics.
+    language: str = ""
+    codec: str = ""
+    channels: Optional[int] = None
+    commentary: bool = False
+    # Video-track only, like the facts they feed (discinfo.VideoFacts).
+    resolution: str = ""
+    aspect_ratio: str = ""
+    frame_rate: str = ""
 
 
 @dataclass(frozen=True)
@@ -127,6 +147,15 @@ class ScannedTitle:
     selected: bool
     tracks: List[ScannedTrack]
     tree_info: str
+    # Parsed numerics alongside the engine's display strings, which stay for
+    # diagnostics; matching and hashing use these. None means the engine
+    # reported nothing parseable, not zero.
+    duration_seconds: Optional[int] = None
+    size_bytes: Optional[int] = None
+    chapter_count: Optional[int] = None
+    # ap_iaSegmentsMap verbatim, carried even when sparsely populated:
+    # TheDiscDB pairs titles on the source file and the segment map.
+    segment_map: str = ""
 
 
 @dataclass(frozen=True)
@@ -224,6 +253,23 @@ def _stream_flags(track: "_EngineTrack") -> int:
         return 0
 
 
+def _count(text: str) -> Optional[int]:
+    """A numeric engine field (chapters, audio channels) as an int; None if not one."""
+    try:
+        return int(text.strip())
+    except (TypeError, ValueError):
+        return None
+
+
+def _size_bytes(title: "_EngineTitle") -> Optional[int]:
+    """Exact bytes from ap_iaDiskSizeBytes when the engine reports them, else the
+    parsed human-readable size string. None only when neither yields a number."""
+    exact = _count(title.info(ATTR_DISK_SIZE_BYTES))
+    if exact is not None:
+        return exact
+    return parse_size_bytes(title.size)
+
+
 def _track_details(track: "_EngineTrack", flags: int) -> Tuple[Tuple[str, str], ...]:
     """The (label, value) pairs for the info panel, in stock-GUI order.
 
@@ -272,6 +318,13 @@ def _scanned_tracks(tracks: Dict[int, "_EngineTrack"]) -> List[ScannedTrack]:
                 stream_flags=flags,
                 parent=parent,
                 details=_track_details(track, flags),
+                language=track.info(ATTR_LANGUAGE),
+                codec=track.info(ATTR_CODEC_SHORT),
+                channels=_count(track.info(ATTR_AUDIO_CHANNELS)),
+                commentary=bool(flags & (FLAG_DIRECTORS_COMMENTS | FLAG_ALTERNATE_DIRECTORS_COMMENTS)),
+                resolution=track.info(ATTR_VIDEO_SIZE),
+                aspect_ratio=track.info(ATTR_VIDEO_ASPECT_RATIO),
+                frame_rate=track.info(ATTR_VIDEO_FRAME_RATE),
             )
         )
         if not (flags & FLAG_DERIVED_STREAM):
@@ -337,6 +390,10 @@ class EngineAdapter:
                     selected=title.selected,
                     tree_info=title.info(ATTR_TREE_INFO),
                     tracks=_scanned_tracks(title.tracks),
+                    duration_seconds=parse_duration_seconds(title.duration),
+                    size_bytes=_size_bytes(title),
+                    chapter_count=_count(title.chapters),
+                    segment_map=title.info(ATTR_SEGMENTS_MAP),
                 )
                 for title in titles.values()
             ]

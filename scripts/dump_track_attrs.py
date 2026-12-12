@@ -75,6 +75,20 @@ def dump_track(number, track):
             print("    %-20s %r" % (ATTR_NAMES[attribute], value))
 
 
+def dump_title(number, title):
+    """Every non-empty title attribute — chapters, duration, size, exact size bytes,
+    source file, segments count/map: the facts model's title-level inputs."""
+    print("title %d:" % number)
+    for attribute in sorted(ATTR_NAMES):
+        try:
+            value = title.info(attribute)
+        except Exception as error:  # an attribute the engine rejects for titles
+            print("    %-20s <error: %s>" % (ATTR_NAMES[attribute], error))
+            continue
+        if value:
+            print("    %-20s %r" % (ATTR_NAMES[attribute], value))
+
+
 def main(argv):
     if len(argv) != 2:
         print(__doc__)
@@ -86,6 +100,7 @@ def main(argv):
         for number, title in titles.items():
             print("title %d: name=%r source=%r output=%r"
                   % (number, title.name, title.source_file, title.output_name))
+            dump_title(number, title)
             for track_number, track in title.tracks.items():
                 dump_track(track_number, track)
     return 0

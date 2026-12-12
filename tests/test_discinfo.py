@@ -1,6 +1,35 @@
 import unittest
 
-from discpilot.discinfo import label_key, parse_duration_seconds, parse_size_bytes
+from discpilot.discinfo import (
+    VideoFacts,
+    disc_facts,
+    label_key,
+    parse_duration_seconds,
+    parse_size_bytes,
+    title_facts,
+)
+from discpilot.engine.adapter import ScannedTitle, ScannedTrack
+
+
+def _track(number, kind, *, language="", codec="", channels=None, commentary=False,
+           resolution="", aspect_ratio="", frame_rate=""):
+    return ScannedTrack(
+        number=number, kind=kind, name="", selected=True, tree_info="", label="",
+        type=kind, stream_flags=0, language=language, codec=codec, channels=channels,
+        commentary=commentary, resolution=resolution, aspect_ratio=aspect_ratio,
+        frame_rate=frame_rate,
+    )
+
+
+def _title(number=3, **overrides):
+    kwargs = dict(
+        name="Title 3", duration="1:23:45", size="4.2 GB", chapters="12",
+        source="00003.mpls", output_name="title.mkv", selected=True,
+        tracks=[], tree_info="Title 3", duration_seconds=5025,
+        size_bytes=4_200_000_000, chapter_count=12, segment_map="",
+    )
+    kwargs.update(overrides)
+    return ScannedTitle(number=number, **kwargs)
 
 
 class ParseDurationTests(unittest.TestCase):
@@ -88,6 +117,93 @@ class LabelKeyTests(unittest.TestCase):
         self.assertEqual(
             label_key("SHOW_S1_D1"), label_key("SHOW_S1_D2"),
         )
+
+
+class TitleFactsTests(unittest.TestCase):
+    def test_facts_carry_parsed_numerics_and_scan_local_identity(self):
+        facts = title_facts(_title(), "scan-1")
+
+        # The bare MakeMKV number is never the identity: numbering changes across scans.
+        self.assertEqual(facts.scan_local_key, "scan-1:3")
+        self.assertEqual(facts.make_mkv_number, 3)
+        self.assertEqual(facts.original_name, "Title 3")
+        self.assertEqual(facts.duration_seconds, 5025)
+        self.assertEqual(facts.size_bytes, 4_200_000_000)
+        self.assertEqual(facts.chapter_count, 12)
+
+    def test_source_file_and_segment_map_are_carried(self):
+        # TheDiscDB pairs titles on exactly these two fields.
+        facts = title_facts(_title(source="00800.mpls", segment_map="0-65535"), "scan-1")
+
+        self.assertEqual(facts.source_file, "00800.mpls")
+        self.assertEqual(facts.segment_map, "0-65535")
+
+    def test_tracks_are_split_by_kind(self):
+        title = _title(tracks=[
+            _track(0, "Video", codec="HEVC", resolution="1920x1080",
+                   aspect_ratio="16:9", frame_rate="23.976"),
+            _track(1, "Audio", language="English", codec="DTS-HD MA", channels=6),
+            _track(2, "Audio", language="English", codec="DTS", channels=6),
+            _track(3, "Subtitles", language="English", codec="PGS"),
+        ])
+
+        facts = title_facts(title, "scan-1")
+
+        self.assertEqual(
+            facts.video,
+            VideoFacts(codec="HEVC", resolution="1920x1080", aspect_ratio="16:9", frame_rate="23.976"),
+        )
+        # The DTS core nested under the DTS-HD track stays visible: classification needs to see it.
+        self.assertEqual(len(facts.audio_tracks), 2)
+        self.assertEqual(facts.audio_tracks[0].channels, 6)
+        self.assertEqual(len(facts.subtitle_tracks), 1)
+        self.assertEqual(facts.subtitle_tracks[0].language, "English")
+
+    def test_title_without_a_video_track_has_no_video_facts(self):
+        facts = title_facts(_title(tracks=[_track(0, "Audio")]), "scan-1")
+
+        self.assertIsNone(facts.video)
+
+    def test_unknown_kinds_stay_out_of_the_facts(self):
+        facts = title_facts(_title(tracks=[_track(0, "Collection")]), "scan-1")
+
+        self.assertIsNone(facts.video)
+        self.assertEqual(facts.audio_tracks, ())
+        self.assertEqual(facts.subtitle_tracks, ())
+
+    def test_singular_subtitle_spelling_matches(self):
+        facts = title_facts(_title(tracks=[_track(0, "Subtitle", language="English")]), "scan-1")
+
+        self.assertEqual(len(facts.subtitle_tracks), 1)
+
+    def test_commentary_is_carried(self):
+        facts = title_facts(_title(tracks=[_track(0, "Audio", commentary=True)]), "scan-1")
+
+        self.assertTrue(facts.audio_tracks[0].commentary)
+
+
+class DiscFactsTests(unittest.TestCase):
+    def test_disc_facts_groups_titles_under_the_scan_identity(self):
+        facts = disc_facts(
+            scan_id="scan-1",
+            source_kind="disc",
+            titles=[_title(0), _title(1)],
+            disc_label="FROZEN_PLANET_II_D2",
+            disc_type="Blu-ray",
+        )
+
+        self.assertEqual(facts.scan_id, "scan-1")
+        self.assertEqual(facts.source_kind, "disc")
+        self.assertEqual(facts.disc_label, "FROZEN_PLANET_II_D2")
+        self.assertEqual(facts.disc_type, "Blu-ray")
+        self.assertEqual([t.make_mkv_number for t in facts.titles], [0, 1])
+        self.assertEqual([t.scan_local_key for t in facts.titles], ["scan-1:0", "scan-1:1"])
+
+    def test_file_source_has_no_disc_label_or_type(self):
+        facts = disc_facts("scan-1", "file", [_title()])
+
+        self.assertEqual(facts.disc_label, "")
+        self.assertEqual(facts.disc_type, "")
 
 
 if __name__ == "__main__":

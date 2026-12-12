@@ -12,30 +12,34 @@ from discpilot.engine.adapter import (
 class FakeTitle:
     number = 3
     name = "Original title"
-    duration = "1:23:45"
-    size = "4.2 GB"
-    chapters = "12"
-    source_file = "00003.mpls"
     output_name = "title.mkv"
     selected = True
 
-    def __init__(self):
+    def __init__(self, duration="1:23:45", size="4.2 GB", chapters="12",
+                 source_file="00003.mpls", attributes=None):
+        self.duration = duration
+        self.size = size
+        self.chapters = chapters
+        self.source_file = source_file
         self.tracks = {0: FakeTrack()}
+        self._values = dict(attributes or {})
+        self._values[30] = "Title summary"
 
     def info(self, attribute):
-        return "Title summary" if attribute == 30 else ""
+        return self._values.get(attribute, "")
 
 
 class FakeTrack:
     selected = False
     name = "English"
 
-    def __init__(self, kind="Audio", codec="DTS-HD MA", language="English", flags="0"):
+    def __init__(self, kind="Audio", codec="DTS-HD MA", language="English", flags="0", channels="6"):
         self._values = {
             1: kind,
             2: "English",
             4: language,
             6: codec,
+            14: channels,
             22: flags,
             30: "English (DTS-HD MA 5.1)",
         }
@@ -77,6 +81,7 @@ class FakeSession:
         self.on_progress = on_progress
         self.closed = False
         self.rip_args = None
+        self.title_kwargs = {}
 
     def list_drives(self):
         return [
@@ -89,10 +94,10 @@ class FakeSession:
             raise ValueError("scan failed")
         self.source = source
         if getattr(self, "tracks", None) is not None:
-            title = FakeTitle()
+            title = FakeTitle(**self.title_kwargs)
             title.tracks = self.tracks
             return {3: title}
-        return {3: FakeTitle()}
+        return {3: FakeTitle(**self.title_kwargs)}
 
     def rip(
         self,
@@ -119,11 +124,13 @@ class EngineAdapterTests(unittest.TestCase):
         self.messages = []
         self.progress = []
         self.queued_tracks = None
+        self.title_kwargs = {}
 
         def create_session(**callbacks):
             session = FakeSession(**callbacks)
             if self.queued_tracks is not None:
                 session.tracks = self.queued_tracks
+            session.title_kwargs = self.title_kwargs
             self.sessions.append(session)
             return session
 
@@ -170,6 +177,57 @@ class EngineAdapterTests(unittest.TestCase):
         self.assertEqual(titles[0].tracks[0].type, "Audio")
         self.assertEqual(titles[0].tree_info, "Title summary")
         self.assertFalse(titles[0].tracks[0].selected)
+
+    def test_scan_parses_numeric_facts_alongside_engine_strings(self):
+        titles = self.adapter.scan("disc:0")
+
+        title = titles[0]
+        # The engine strings stay for diagnostics; the parsed numerics are for matching.
+        self.assertEqual(title.duration, "1:23:45")
+        self.assertEqual(title.size, "4.2 GB")
+        self.assertEqual(title.duration_seconds, 5025)
+        self.assertEqual(title.size_bytes, 4_200_000_000)
+        self.assertEqual(title.chapter_count, 12)
+        self.assertEqual(title.segment_map, "")
+
+    def test_scan_prefers_exact_disk_size_bytes_and_carries_segment_map(self):
+        # ap_iaDiskSizeBytes (11) is exact bytes; the human-readable string is only the fallback.
+        self.title_kwargs = {"attributes": {11: "12868485120", 26: "0-3, 7"}}
+
+        titles = self.adapter.scan("disc:0")
+
+        self.assertEqual(titles[0].size_bytes, 12_868_485_120)
+        self.assertEqual(titles[0].segment_map, "0-3, 7")
+
+    def test_unparseable_chapters_stay_unknown_rather_than_zero(self):
+        self.title_kwargs = {"chapters": "n/a"}
+
+        titles = self.adapter.scan("disc:0")
+
+        self.assertIsNone(titles[0].chapter_count)
+
+    def test_scan_exposes_structured_track_facts(self):
+        titles = self.adapter.scan("disc:0")
+
+        track = titles[0].tracks[0]
+        self.assertEqual(track.language, "English")
+        self.assertEqual(track.codec, "DTS-HD MA")
+        self.assertEqual(track.channels, 6)
+        self.assertFalse(track.commentary)
+
+    def test_commentary_stream_flags_mark_the_track(self):
+        self.queued_tracks = {
+            0: FakeTrack(flags="1"),     # DirectorsComments
+            1: FakeTrack(flags="2"),     # AlternateDirectorsComments
+            2: FakeTrack(flags="1024"),  # HasCoreAudio: not commentary
+        }
+
+        titles = self.adapter.scan("disc:0")
+        tracks = titles[0].tracks
+
+        self.assertTrue(tracks[0].commentary)
+        self.assertTrue(tracks[1].commentary)
+        self.assertFalse(tracks[2].commentary)
 
     def test_track_label_mirrors_tree_info_without_the_name(self):
         # The engine's TreeInfo is "<codec short> <Name> <language>"; the
