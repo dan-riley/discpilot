@@ -237,6 +237,48 @@ which evidence carried the match. Mirror the catalogue library's
 `runtime_seconds`, `is_play_all`, `pointer_fid`) rather than inventing separate
 episode/extra types.
 
+**Sequencing — identification before guessing.** The main-feature, version, and
+multi-movie calls are duration heuristics and a placeholder: on ambiguous discs they
+misfire — a special-features disc with no main feature gets its longest title (say a 4.5h
+play-all of its own appendices) claimed as the main feature, as seen on real bonus discs.
+Disc identification (### 2) is the real fix: once we know the disc we know what to
+*expect* to find, and classification matches against those expectations instead of
+guessing. So land the catalogue before investing further in main-feature/version
+guessing, and have classification consume catalogue expectations when a disc matches,
+falling back to these heuristics for discs we cannot place. The structural facts —
+clutter, duplicate, play-all — are reliable from the scan alone and need no identification.
+
+**Current scope — main feature only.** The classifier identifies the main feature and marks
+everything else extra; when several feature-length versions compete, none is picked — choosing a
+cut is a guess until identification says which should be on the disc. Duplicate and play-all
+detection return with playlist↔video matching; name-based rules wait for authored names. The
+thresholds above remain the design for when the other categories return.
+
+**The disc can name itself.** On an example disc, the engine reports attribute 49
+(`ap_iaComment`) as `FPL_MainFeature` for the main feature — the same string that lives in the
+disc's `BDMV/JAR/03000/bluray_project.bin`. The Name field (attr 2) is just the disc label, and
+the output filename (attr 27, `Title-FPL_MainFeature_t00.mkv`) is something MakeMKV
+*generates* from that comment, so the source signal is attr 49, not the generated filename. When
+a disc carries it, that is identification from the disc itself and beats any duration heuristic.
+The adapter does not read attr 49 yet, and one disc is not a pattern — more examples are needed
+before classifier logic is built on it. (Scanning this rip at the default 30s minimum length
+makes engine 1.18.4 loop on its 116-second title 00001; these attributes came from a
+`--minlength=3600` scan that skips it.)
+
+**Selection is a preference, not a verdict.** The keep/skip/review recommendations are a starting
+point for the review UI, not final decisions, and a few of them are really user preferences:
+
+- **Play All is not a skip.** On many discs the play-all is what we want to keep rather than each
+  individual feature. Which to auto-select (the play-all vs. the individual features) should be a
+  preference; regardless, we match and name everything — the play-all and all of its pieces — so
+  nothing is lost whichever way the user decides.
+- **Which cut to prefer.** A setting for whether to prefer theatrical, extended, or director's, or
+  to select all. DiscPilot should not silently drop a cut the user wants.
+- **Classification precedence is open.** v1 checked categories in a fixed order
+  (duplicate → clutter → play-all → main/alternate → extra) and took the first match. Whether that
+  order — or first-match-wins at all — is the right model is not settled; revisit it once the
+  catalogue gives us real expectations to match against instead of duration heuristics.
+
 ### 4. Naming (`naming.py`)
 
 Presets for **Jellyfin**, **Kodi**, **Plex**, plus a **custom template**; Jellyfin and

@@ -135,6 +135,8 @@ class TrackFacts:
 
     number: int
     kind: str
+    # The engine's track Name cell; commentary tracks are often identifiable by it alone.
+    name: str = ""
     language: str = ""
     codec: str = ""
     # Channel count for audio tracks; None when the engine reported nothing parseable.
@@ -161,9 +163,9 @@ class TitleFacts:
     never a durable identity because numbering changes across scans and source types. duration_seconds,
     size_bytes and chapter_count are None when the engine reported nothing parseable — unknown, not zero.
 
-    source_file is ap_iaSourceFileName: the playlist name for disc sources (what Riplex calls the playlist).
-    segment_map travels with it even when sparsely populated, because TheDiscDB pairs titles on exactly
-    these two fields, and they are the difference between exact identity and runtime guessing.
+    source_file is ap_iaSourceFileName: the playlist name for disc sources. segment_map travels with it
+    even when sparsely populated, because TheDiscDB pairs titles on exactly these two fields,
+    and they are the difference between exact identity and runtime guessing.
     """
 
     scan_local_key: str
@@ -199,6 +201,7 @@ def _track_facts(track: "ScannedTrack") -> TrackFacts:
     return TrackFacts(
         number=track.number,
         kind=track.kind,
+        name=track.name,
         language=track.language,
         codec=track.codec,
         channels=track.channels,

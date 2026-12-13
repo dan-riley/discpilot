@@ -11,10 +11,10 @@ from discpilot.discinfo import (
 from discpilot.engine.adapter import ScannedTitle, ScannedTrack
 
 
-def _track(number, kind, *, language="", codec="", channels=None, commentary=False,
+def _track(number, kind, *, name="", language="", codec="", channels=None, commentary=False,
            resolution="", aspect_ratio="", frame_rate=""):
     return ScannedTrack(
-        number=number, kind=kind, name="", selected=True, tree_info="", label="",
+        number=number, kind=kind, name=name, selected=True, tree_info="", label="",
         type=kind, stream_flags=0, language=language, codec=codec, channels=channels,
         commentary=commentary, resolution=resolution, aspect_ratio=aspect_ratio,
         frame_rate=frame_rate,
@@ -180,6 +180,12 @@ class TitleFactsTests(unittest.TestCase):
         facts = title_facts(_title(tracks=[_track(0, "Audio", commentary=True)]), "scan-1")
 
         self.assertTrue(facts.audio_tracks[0].commentary)
+
+    def test_track_name_is_carried(self):
+        # Classification reads track names to spot commentary tracks the engine's flags miss.
+        facts = title_facts(_title(tracks=[_track(1, "Audio", name="English Commentary")]), "scan-1")
+
+        self.assertEqual(facts.audio_tracks[0].name, "English Commentary")
 
 
 class DiscFactsTests(unittest.TestCase):
