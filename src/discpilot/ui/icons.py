@@ -96,15 +96,16 @@ CHECKBOX_SIZE = 14
 
 def paint_checkbox(
     painter: QPainter, rect: QRectF, state: Qt.CheckState, enabled: bool) -> None:
-    """Draw a checkbox"""
+    """Draw a checkbox: the classic light look — white base, gray border, dark mark — to sit on the
+    tree's light rows."""
     painter.save()
     painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-    border = QColor("#7a7f85") if enabled else QColor("#5a5f64")
+    border = QColor("#7a7f85") if enabled else QColor("#b0b5ba")
     painter.setPen(QPen(border, 1.2))
-    painter.setBrush(QColor("#20242a") if enabled else QColor("#2a2e33"))
+    painter.setBrush(QColor("#ffffff") if enabled else QColor("#f2f3f4"))
     painter.drawRoundedRect(rect.adjusted(0.5, 0.5, -0.5, -0.5), 3, 3)
     if state == Qt.CheckState.Checked:
-        painter.setPen(QPen(QColor("#dfe3e8") if enabled else QColor("#6a6f74"), 1.8))
+        painter.setPen(QPen(QColor("#202124") if enabled else QColor("#a0a5aa"), 1.8))
         painter.setBrush(Qt.BrushStyle.NoBrush)
         left = rect.left() + rect.width() * 0.22
         top = rect.top() + rect.height() * 0.52
