@@ -15,6 +15,12 @@ ATTR_TREE_INFO = 30
 # 26 is ap_iaSegmentsMap, which TheDiscDB pairs titles on together with the source file.
 ATTR_DISK_SIZE_BYTES = 11
 ATTR_SEGMENTS_MAP = 26
+# apdefs.h AP_ItemAttributeId: 49 is ap_iaComment, a name the disc's own tooling authors for a
+# title; FPL_MainFeature marks the main feature. Empty when the disc authors none.
+ATTR_COMMENT = 49
+# The comment marking the main feature. That title keeps the disc's name; every other comment
+# becomes the title's working name until catalog matching overwrites it.
+MAIN_FEATURE_COMMENT = "FPL_MainFeature"
 # apdefs.h AP_ItemAttributeId: 22 is ap_iaStreamFlags, a bitmask whose
 # AP_AVStreamFlag_* values the stock GUI uses to nest and annotate tracks.
 ATTR_STREAM_FLAGS = 22
@@ -96,6 +102,15 @@ def track_type(kind: str, flags: int) -> str:
     return "{} ({})".format(kind, ", ".join(notes))
 
 
+def title_display_name(engine_name: str, comment: str) -> str:
+    """The title's working name: the comment the disc authors for it, except for the main
+    feature, which keeps the disc's own name. Catalog matching overwrites these later; until
+    then a comment beats a name that is just the disc label repeated."""
+    if not comment or comment == MAIN_FEATURE_COMMENT:
+        return engine_name
+    return comment
+
+
 def filename_from_title_name(name: str) -> str:
     """Create a filesystem-safe MKV filename while preserving the metadata name."""
     invalid = '<>:"/\\|?*'
@@ -156,6 +171,9 @@ class ScannedTitle:
     # ap_iaSegmentsMap verbatim, carried even when sparsely populated:
     # TheDiscDB pairs titles on the source file and the segment map.
     segment_map: str = ""
+    # ap_iaComment verbatim ("" when the disc authors none), for the details pane;
+    # `name` is the working name derived from it via title_display_name.
+    comment: str = ""
 
 
 @dataclass(frozen=True)
@@ -381,7 +399,7 @@ class EngineAdapter:
             return [
                 ScannedTitle(
                     number=title.number,
-                    name=title.name,
+                    name=title_display_name(title.name, title.info(ATTR_COMMENT)),
                     duration=title.duration,
                     size=title.size,
                     chapters=title.chapters,
@@ -394,6 +412,7 @@ class EngineAdapter:
                     size_bytes=_size_bytes(title),
                     chapter_count=_count(title.chapters),
                     segment_map=title.info(ATTR_SEGMENTS_MAP),
+                    comment=title.info(ATTR_COMMENT),
                 )
                 for title in titles.values()
             ]

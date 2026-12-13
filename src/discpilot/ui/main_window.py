@@ -723,6 +723,8 @@ class MainWindow(QMainWindow):
                     ("Size", title.size),
                     ("Chapters", title.chapters),
                     ("Source", title.source),
+                    ("Segments", title.segment_map),
+                    ("Comment", title.comment),
                     ("Output filename", title.output_name),
                 ),
             )

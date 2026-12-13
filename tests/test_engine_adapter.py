@@ -199,6 +199,31 @@ class EngineAdapterTests(unittest.TestCase):
         self.assertEqual(titles[0].size_bytes, 12_868_485_120)
         self.assertEqual(titles[0].segment_map, "0-3, 7")
 
+    def test_scan_uses_the_discs_own_comment_as_the_title_name(self):
+        # A disc that authors names in ap_iaComment (49): the special's working name is
+        # the comment, and the comment itself stays on the title for the details pane.
+        self.title_kwargs = {"attributes": {49: "SF_07_FakeSpecial"}}
+
+        titles = self.adapter.scan("disc:0")
+
+        self.assertEqual(titles[0].name, "SF_07_FakeSpecial")
+        self.assertEqual(titles[0].comment, "SF_07_FakeSpecial")
+
+    def test_main_feature_and_uncommented_titles_keep_the_engine_name(self):
+        self.title_kwargs = {"attributes": {49: "FPL_MainFeature"}}
+
+        titles = self.adapter.scan("disc:0")
+
+        self.assertEqual(titles[0].name, "Original title")
+        self.assertEqual(titles[0].comment, "FPL_MainFeature")
+
+        # A disc that authors no comment (or a title the comment does not cover) keeps
+        # the engine's name; the comment stays empty for the details pane.
+        self.title_kwargs = {}
+        titles = self.adapter.scan("disc:0")
+        self.assertEqual(titles[0].name, "Original title")
+        self.assertEqual(titles[0].comment, "")
+
     def test_unparseable_chapters_stay_unknown_rather_than_zero(self):
         self.title_kwargs = {"chapters": "n/a"}
 

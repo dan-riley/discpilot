@@ -81,6 +81,12 @@ Track facts should be structured (type, language, codec, channels, commentary
 when known), rather than represented only as a formatted string. Keep original
 engine values alongside normalized values for diagnostics and future matching.
 
+`original_name` is the title's working name. When the disc authors one, it is the
+title's comment (ap_iaComment) — except for the main feature, which keeps the
+disc's name. Catalog matching overwrites working names later; until then a
+comment beats a name that is just the disc label repeated, especially when no
+match is found.
+
 ### 2. Retrieve optional catalog data
 
 Catalog access is optional and separate from naming rules. A data-source

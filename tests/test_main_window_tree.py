@@ -380,5 +380,80 @@ class MainWindowTreeTests(unittest.TestCase):
             window.close()
 
 
+    def test_details_panel_shows_segments_and_comment_above_output_filename(self):
+        # The segment map (what an aggregating title is composed of) and the disc's own
+        # comment show in the details pane just above the output filename; a title with
+        # neither shows no rows for them.
+        app = QApplication.instance() or QApplication([])
+        window = MainWindow(auto_scan_drives=False)
+        try:
+            window.show()
+            window._show_titles(
+                [
+                    ScannedTitle(
+                        number=1,
+                        name="Fake special",
+                        duration="0:30",
+                        size="120 MB",
+                        chapters="1",
+                        source="00501.mpls",
+                        output_name="Fake special.mkv",
+                        selected=True,
+                        tracks=[],
+                        tree_info="Title 1: Fake special",
+                        segment_map="12,13,14",
+                        comment="SF_07_FakeSpecial",
+                    ),
+                    ScannedTitle(
+                        number=2,
+                        name="Fake movie",
+                        duration="1:30:00",
+                        size="20 GB",
+                        chapters="8",
+                        source="00502.mpls",
+                        output_name="Fake movie.mkv",
+                        selected=True,
+                        tracks=[],
+                        tree_info="Title 2: Fake movie",
+                    ),
+                ]
+            )
+            app.processEvents()
+
+            def panel_pairs():
+                return [
+                    (row.text(0), row.text(1))
+                    for row in (
+                        window.details_view.topLevelItem(i)
+                        for i in range(window.details_view.topLevelItemCount())
+                    )
+                ]
+
+            # _show_titles selects the first title; the live Name leads the panel.
+            self.assertEqual(
+                panel_pairs(),
+                [
+                    ("Name", "Fake special"),
+                    ("Duration", "0:30"),
+                    ("Size", "120 MB"),
+                    ("Chapters", "1"),
+                    ("Source", "00501.mpls"),
+                    ("Segments", "12,13,14"),
+                    ("Comment", "SF_07_FakeSpecial"),
+                    ("Output filename", "Fake special.mkv"),
+                ],
+            )
+            window.title_tree.setCurrentItem(window.title_tree.topLevelItem(1))
+            app.processEvents()
+            fields = [field for field, _ in panel_pairs()]
+            self.assertNotIn("Comment", fields)
+            self.assertNotIn("Segments", fields)
+        finally:
+            window._thread.quit()
+            self.assertTrue(window._thread.wait(2000))
+            window._allow_close = True
+            window.close()
+
+
 if __name__ == "__main__":
     unittest.main()

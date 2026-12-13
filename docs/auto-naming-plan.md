@@ -334,10 +334,17 @@ disc's `BDMV/JAR/03000/bluray_project.bin`. The Name field (attr 2) is just the 
 the output filename (attr 27, `Title-FPL_MainFeature_t00.mkv`) is something MakeMKV
 *generates* from that comment, so the source signal is attr 49, not the generated filename. When
 a disc carries it, that is identification from the disc itself and beats any duration heuristic.
-The adapter does not read attr 49 yet, and one disc is not a pattern — more examples are needed
-before classifier logic is built on it. (Scanning this rip at the default 30s minimum length
+The adapter reads attr 49 (2026-12-13): a title's working name is the comment unless it marks the
+main feature, and the details pane shows it. Building *classification* on it still waits for more
+examples — one disc is not a pattern. (Scanning this rip at the default 30s minimum length
 makes engine 1.18.4 loop on its 116-second title 00001; these attributes came from a
-`--minlength=3600` scan that skips it.)
+`--minlength=3600` scan that skips it.) Update 2026-12-13, scan-verified on the Vanilla Sky combo rips (folder sources via
+guiserver's `file:`): the Blu-ray's 28 playlist titles all carry authored comments —
+`FPL_MainFeature` (on title 6, not first), `SF_XX_*` specials, one `SUS_BKG` — while its
+5 raw `.m2ts` titles carry none; the 4K disc carries none at all (3 titles, main feature
+00100.mpls). So attr 49 is disc-dependent corroboration, never a given, and `SF_` does not
+imply extra: the Blu-ray has an `SF_02_AltEnding`. The two rips are the standing test case
+for identification work.
 
 **Selection is a preference, not a verdict.** The keep/skip/review recommendations are a starting
 point for the review UI, not final decisions, and a few of them are really user preferences:
@@ -345,7 +352,9 @@ point for the review UI, not final decisions, and a few of them are really user 
 - **Play All is not a skip.** On many discs the play-all is what we want to keep rather than each
   individual feature. Which to auto-select (the play-all vs. the individual features) should be a
   preference; regardless, we match and name everything — the play-all and all of its pieces — so
-  nothing is lost whichever way the user decides.
+  nothing is lost whichever way the user decides. An aggregating title's segment map shows what it
+  is composed of (the stock GUI surfaces the same, and our details pane now shows segment maps);
+  the play-all ↔ piece linkage is visible through the map, but surfacing the linkage is a later idea.
 - **Which cut to prefer.** A setting for whether to prefer theatrical, extended, or director's, or
   to select all. DiscPilot should not silently drop a cut the user wants.
 - **Classification precedence is open.** v1 checked categories in a fixed order
@@ -468,7 +477,9 @@ functions.
    `fingerprint.py` (the MD5-over-file-sizes content hash for BDMV/STREAM and VIDEO_TS,
    plus the DVD legacy hash), `catalog/thediscdb.py` (GraphQL fingerprint + title-size
    lookup, title pairing, and the size-hit trust gate), and the
-   `scripts/thediscdb_lookup.py` checkpoint.
+   `scripts/thediscdb_lookup.py` checkpoint. The checkpoint was exercised 2026-12-13 against
+   the Vanilla Sky 4K + Blu-ray combo folder rips on Linux: both content hashes matched
+   TheDiscDB, and both discs resolved to the same 2-disc release.
 6. Naming rules + the three layout presets.
 7. Review UI, wired so nothing reaches the rip plan unaccepted.
 8. Real-disc validation and the coverage measurement.
