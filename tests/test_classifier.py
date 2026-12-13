@@ -72,7 +72,7 @@ class VersionTests(unittest.TestCase):
         self.assertEqual(by_key["scan-1:1"].selection_recommendation, REVIEW)
 
     def test_several_feature_length_versions_all_go_to_review(self):
-        # The classifier will not choose between cuts before catalogue identification says what
+        # The classifier will not choose between cuts before catalog identification says what
         # should be on the disc; both stay main-feature candidates for the user to decide.
         by_key = _assessments([
             _title(0, "Movie", duration=7200, source="00800.mpls"),
@@ -87,7 +87,7 @@ class VersionTests(unittest.TestCase):
             self.assertIn("awaits identification", " ".join(assessment.evidence))
 
     def test_episode_like_disc_gets_no_main_feature(self):
-        # Eight same-length titles read as episodes; episode detection arrives with the catalogue
+        # Eight same-length titles read as episodes; episode detection arrives with the catalog
         # work, so the honest fallback is extra-for-review rather than a bogus main feature.
         episodes = [
             _title(i, "Episode {:d}".format(i + 1), duration=2640, source="{:05d}.mpls".format(400 + i))

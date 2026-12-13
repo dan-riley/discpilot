@@ -1,7 +1,7 @@
 """Turn the engine's formatted strings into values that can be compared.
 
 MakeMKV reports several title facts as display strings rather than numbers: duration arrives as "0:50:25" and
-size as "11.9 GB". Matching a disc against a catalogue needs exact numbers, so this module parses them, and
+size as "11.9 GB". Matching a disc against a catalog needs exact numbers, so this module parses them, and
 it holds the facts model (DiscFacts/TitleFacts/TrackFacts) that the parsed values feed into.
 
 Nothing here imports the engine or Qt at runtime: the parsing helpers are plain functions over strings, and

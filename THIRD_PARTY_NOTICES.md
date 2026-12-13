@@ -169,7 +169,18 @@ This product uses the TMDb API but is not endorsed or certified by TMDb.
 
 **Website:** https://www.dvdcompare.net/
 
-DiscPilot may retrieve disc-specific content (extras, bonus features, edition information) from DVDCompare.
+DiscPilot retrieves disc-specific content (extras, bonus features, edition information) from DVDCompare.
+
+### dvdcompare-scraper (runtime dependency)
+
+DiscPilot talks to DVDCompare through `dvdcompare-scraper`
+(https://github.com/AnyCredit5518/dvdcompare-scraper), an unmodified PyPI runtime
+dependency. The package publishes no license file (re-checked 2026-12-13 at
+v0.1.20); DiscPilot depends on it under the usage guidance in its README
+("Please use responsibly and respect their servers") and its role as the client
+powering Riplex's disc lookup. No library source is vendored or copied into
+DiscPilot; DiscPilot's own code matches the retrieved data to MakeMKV titles.
+The dependency brings in `httpx` and `beautifulsoup4`.
 
 ### Usage Notes
 
@@ -196,7 +207,8 @@ PyPI under LGPL-3.0.
 |---------|---------|-----------|
 | httpx | MIT License | Copyright (c) 2019, Encode OSS Ltd. |
 | cachetools | MIT License | Copyright (c) 2014-2022 Thomas Kemmer |
+| beautifulsoup4 | MIT License | Copyright (c) Leonard Richardson |
 
 ---
 
-**Last Updated:** 2026-12-11
+**Last Updated:** 2026-12-13

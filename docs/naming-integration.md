@@ -10,7 +10,7 @@ matching titles to known releases or episodes, recommending title selection,
 and generating names and output paths. ShelfRip and Riplex are references for
 useful behaviors and algorithms, not APIs that the GUI will call to set names.
 
-An optional external library or service may supply catalogue data. For example,
+An optional external library or service may supply catalog data. For example,
 the `dvdcompare-scraper` dependency used by Riplex is a candidate to evaluate
 for retrieving disc/release descriptions. That would be a **data source** only:
 the GUI's own code would match that data to MakeMKV titles and decide what to
@@ -27,7 +27,7 @@ MakeMKV scan
     v
 Normalize disc and title facts
     |
-    +---- optional catalogue lookup (e.g. DVDCompare data)
+    +---- optional catalog lookup (e.g. DVDCompare data)
     |
     v
 Release / episode matching
@@ -46,7 +46,7 @@ Final RipPlan -> engine adapter -> one selected-title rip job
 ```
 
 Keep the steps independently testable, but do not build a generic plugin
-framework before there are multiple actual catalogue integrations. The initial
+framework before there are multiple actual catalog integrations. The initial
 implementation can use direct internal functions and one concrete data-source
 adapter if that source is selected.
 
@@ -81,9 +81,9 @@ Track facts should be structured (type, language, codec, channels, commentary
 when known), rather than represented only as a formatted string. Keep original
 engine values alongside normalized values for diagnostics and future matching.
 
-### 2. Retrieve optional catalogue data
+### 2. Retrieve optional catalog data
 
-Catalogue access is optional and separate from naming rules. A data-source
+Catalog access is optional and separate from naming rules. A data-source
 adapter, if needed, should return structured release/disc entries and explicit
 errors. It should not mutate MakeMKV state or make the final selection.
 
@@ -96,13 +96,13 @@ Before choosing `dvdcompare-scraper`, evaluate:
 
 If no source is configured or a lookup fails, preserve the original MakeMKV
 facts and keep manual naming usable. Report lookup failures clearly; do not
-silently treat missing catalogue data as a confident match.
+silently treat missing catalog data as a confident match.
 
 ### 3. Match and classify titles
 
 The GUI's own matcher should use the strongest available evidence first:
 
-1. Disc identity plus a catalogue-specific title/segment identity.
+1. Disc identity plus a catalog-specific title/segment identity.
 2. Playlist, source-file, or segment-map match.
 3. A combination of track signature, duration, size, chapters, and video facts.
 4. Runtime-only fallback, marked ambiguous and requiring review.
@@ -195,7 +195,7 @@ error. Do not show the proposal as though it was applied successfully.
 ## Tests and reference projects
 
 Test the internal rules without network access using small, committed disc and
-title fixtures. Include ambiguous matches, absent catalogue data, alternate
+title fixtures. Include ambiguous matches, absent catalog data, alternate
 cuts, episode/extra classification, and filename collisions. Add source-adapter
 tests separately if an external metadata library is chosen.
 

@@ -9,9 +9,10 @@ description = "A review-first desktop front end for MakeMKV"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE", "makemkvcon-guiserver/LICENSE"]
-requires-python = ">=3.9"
+requires-python = ">=3.11"
 dependencies = [
     "PySide6-Essentials>=6.6",
+    "dvdcompare-scraper>=0.1.20",
 ]
 
 [project.scripts]
@@ -21,6 +22,7 @@ discpilot = "discpilot.main:main"
 packages = [
     "discpilot",
     "discpilot.application",
+    "discpilot.catalog",
     "discpilot.engine",
     "discpilot.ui",
     "makemkvcon_guiserver",
@@ -29,3 +31,8 @@ package-dir = {"" = "src", "makemkvcon_guiserver" = "makemkvcon-guiserver/makemk
 
 [tool.mypy]
 mypy_path = "$MYPY_CONFIG_FILE_DIR/src,$MYPY_CONFIG_FILE_DIR/makemkvcon-guiserver"
+
+# dvdcompare-scraper ships no py.typed marker, so its modules are untyped to mypy.
+[[tool.mypy.overrides]]
+module = "dvdcompare.*"
+ignore_missing_imports = true

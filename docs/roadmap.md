@@ -10,7 +10,7 @@ Status: proposed sequence. This is a set of gates, not a schedule.
 | UI | Python + PySide6; current prototype uses Qt Widgets | Compare a designed Widgets/QML prototype and a clean Windows package before committing to the UI approach |
 | Engine | External MakeMKV install; separate `makemkvcon-guiserver` package | Exact MakeMKV versions to support |
 | Scan/rip behavior | One scan, user review, selected titles saved together | Whether file/ISO sources are MVP or later |
-| Naming | First-party analysis, matching, selection, and naming rules | Which catalogue data sources and output conventions to support |
+| Naming | First-party analysis, matching, selection, and naming rules | Which catalog data sources and output conventions to support |
 | Multi-drive | One active disc/session in the first release | Whether queued multi-drive support is a launch requirement |
 | Product name | DiscPilot | Check name/trademark availability before public release; do not imply MakeMKV endorsement |
 | Project license | MIT for original GUI and `makemkvcon-guiserver` code | Confirm third-party notices and obligations for each release |
@@ -45,7 +45,7 @@ launch ready:
    the currently tested 1.18.3 only if it is intended to remain supported.
 3. Make an evidence-backed capability table from stock behavior to
    `makemkvcon-guiserver` API to real-engine test.
-4. Specify the integrated naming workflow and decide which external catalogue
+4. Specify the integrated naming workflow and decide which external catalog
    source, if any, is needed. Evaluate its API, data coverage, dependencies, and
    license obligations separately from the GUI's own naming logic.
 5. Compare a visually designed Qt Widgets screen with a Qt Quick/QML prototype,
@@ -108,7 +108,7 @@ titles ripped together without restarting the scan.
 1. Implement the GUI's own normalized disc/title models, analysis, matching,
    classification, selection recommendations, and naming rules.
 2. Add an optional metadata-source integration if the desired workflows need
-   catalogue data. Evaluate the `dvdcompare-scraper` library used by Riplex as
+   catalog data. Evaluate the `dvdcompare-scraper` library used by Riplex as
    one candidate; do not depend on Riplex itself.
 3. Show original name, proposed name and filename, classification,
    recommendation, and match evidence before ripping.
@@ -118,7 +118,7 @@ titles ripped together without restarting the scan.
 
 **Exit:** an uncertain match or unavailable data source cannot silently produce
 a misleading accepted name or selection; manual naming remains usable without
-external catalogue access.
+external catalog access.
 
 ## Phase 4: expert feature parity
 
@@ -155,7 +155,7 @@ tested and documented.
 - Which naming results matter most: movies, episodic discs, extras, or all?
 - Which output conventions and media server(s) should the built-in rules
   support?
-- Is an external catalogue required? If so, is `dvdcompare-scraper` a suitable
+- Is an external catalog required? If so, is `dvdcompare-scraper` a suitable
   dependency, or should the first release use another source/manual input?
 - Is review-before-rip always required, or may a later explicit setting enable
   automatic action for high-confidence matches?

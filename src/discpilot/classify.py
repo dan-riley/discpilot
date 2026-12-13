@@ -35,7 +35,7 @@ EPISODE_CLUSTER_TOLERANCE = 0.05
 
 @dataclass(frozen=True)
 class MatchCandidate:
-    """One match of a title against a catalogue or fingerprint.
+    """One match of a title against a catalog or fingerprint.
 
     Produced by the matching layer (docs/auto-naming-plan.md item 5), not by classification:
     `source` is one of "thediscdb", "fingerprint", "dvdcompare", "runtime", and `label` names
@@ -137,7 +137,7 @@ def _assess(index: int, title: TitleFacts, ctx: _Context) -> TitleAssessment:
         if ctx.episode_like:
             evidence.append(
                 "episode-like disc: a run of same-length titles; "
-                "episode detection arrives with the catalogue work"
+                "episode detection arrives with the catalog work"
             )
     return TitleAssessment(
         scan_local_key=title.scan_local_key,

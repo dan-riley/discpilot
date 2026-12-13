@@ -8,3 +8,4 @@ dependencies:
   - pytest
   - pip:
       - pyinstaller>=6.10
+      - dvdcompare-scraper>=0.1.20

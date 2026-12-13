@@ -1,0 +1,302 @@
+"""Tests for the DVDCompare adapter: mapping, cache, pacing, error translation.
+
+The library's own suite covers its parser; these tests stand in for `dvdcompare.scraper` with
+scripted fakes (patched on the module the adapter reads at call time), plus one end-to-end search
+through httpx.MockTransport to prove the client-factory wiring.
+"""
+
+import time
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+import httpx
+
+from dvdcompare import models as library_models
+
+from discpilot.catalog import dvdcompare as catalog_module
+from discpilot.catalog.base import CatalogMiss, CatalogUnavailable, SearchResult
+from discpilot.catalog.cache import FileCache
+
+_SEARCH_HTML = """<html><body>
+<a href="film.php?fid=900002">Example Film (Blu-ray)  (2023)</a>
+<a href="film.php?fid=900001">Example Film (Blu-ray 4K)  (2023)</a>
+</body></html>"""
+
+
+def _library_film(film_id=900001):
+    """A library FilmComparison with the nested shapes the mapping and cache must survive."""
+    return library_models.FilmComparison(
+        title="Example Film",
+        year=2023,
+        format="Blu-ray 4K",
+        director="Jane Doe",
+        imdb_url="https://www.imdb.com/title/tt0000000/",
+        imdb_id="tt0000000",
+        film_id=film_id,
+        releases=[
+            library_models.Release(
+                name="Blu-ray 4K ALL America - Example Studios",
+                year=2023,
+                discs=[
+                    library_models.Disc(
+                        number=1,
+                        format="Blu-ray 4K",
+                        is_film=True,
+                        title="Example Film",
+                        features=[
+                            library_models.Feature(title="Example Film", runtime_seconds=7200),
+                            library_models.Feature(
+                                title="Featurettes",
+                                is_play_all=True,
+                                runtime_seconds=1800,
+                                children=[
+                                    library_models.Feature(
+                                        title="Making Of", runtime_seconds=1200, feature_type="featurette"
+                                    ),
+                                    library_models.Feature(
+                                        title="Deleted Scenes", runtime_seconds=600, feature_type="deleted scene"
+                                    ),
+                                ],
+                            ),
+                            library_models.Feature(title="Bonus disc pointer", pointer_fid=12345),
+                        ],
+                    ),
+                ],
+            ),
+        ],
+    )
+
+
+class _ScriptedLibrary:
+    """Stands in for dvdcompare.scraper: records calls, returns canned models or raises."""
+
+    def __init__(self, search_results=(), film=None):
+        self.search_results = list(search_results)
+        self.film = film if film is not None else _library_film()
+        self.searches = []
+        self.films = []
+
+    async def search(self, query, *, client=None):
+        self.searches.append(query)
+        return list(self.search_results)
+
+    async def get_film(self, film_id, *, client=None, referer=None, resolve_pointers=False):
+        self.films.append((film_id, resolve_pointers))
+        return self.film
+
+
+class AdapterTestCase(unittest.TestCase):
+    def setUp(self):
+        # Pacing state is process-wide; start each test with a clean slate.
+        self._saved_last_request_at = catalog_module._last_request_at
+        catalog_module._last_request_at = None
+        self.addCleanup(self._restore_pacing)
+        self._tmp = TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+
+    def _restore_pacing(self):
+        catalog_module._last_request_at = self._saved_last_request_at
+
+    def _adapter(self, script=None, **kwargs):
+        kwargs.setdefault("min_interval_seconds", 0)
+        adapter = catalog_module.DvdCompareCatalog(**kwargs)
+        patches = [
+            patch.object(catalog_module._library, "search", script.search),
+            patch.object(catalog_module._library, "get_film", script.get_film),
+        ]
+        for p in patches:
+            p.start()
+            self.addCleanup(p.stop)
+        return adapter
+
+
+class SearchTests(AdapterTestCase):
+    def test_search_maps_results(self):
+        script = _ScriptedLibrary(
+            search_results=[
+                library_models.SearchResult(
+                    title="Example Film (Blu-ray 4K)  (2023)",
+                    url="https://www.dvdcompare.net/comparisons/film.php?fid=900001",
+                    film_id=900001,
+                    year=2023,
+                    disc_format="Blu-ray 4K",
+                ),
+            ]
+        )
+        adapter = self._adapter(script)
+        results = adapter.search("Example Film")
+        self.assertEqual(
+            results,
+            (
+                SearchResult(
+                    title="Example Film (Blu-ray 4K)  (2023)",
+                    url="https://www.dvdcompare.net/comparisons/film.php?fid=900001",
+                    film_id=900001,
+                    year=2023,
+                    disc_format="Blu-ray 4K",
+                ),
+            ),
+        )
+
+    def test_search_with_no_results_returns_empty(self):
+        adapter = self._adapter(_ScriptedLibrary())
+        self.assertEqual(adapter.search("Nonexistent Movie"), ())
+
+    def test_search_http_error_is_unavailable(self):
+        script = _ScriptedLibrary()
+
+        async def fail(query, **kwargs):
+            raise _http_status_error(403)
+
+        adapter = self._adapter(script)
+        with patch.object(catalog_module._library, "search", fail):
+            with self.assertRaises(CatalogUnavailable):
+                adapter.search("Example Film")
+
+    def test_search_network_error_is_unavailable(self):
+        script = _ScriptedLibrary()
+
+        async def fail(query, **kwargs):
+            raise httpx.ConnectError("down", request=httpx.Request("POST", "https://www.dvdcompare.net"))
+
+        adapter = self._adapter(script)
+        with patch.object(catalog_module._library, "search", fail):
+            with self.assertRaises(CatalogUnavailable):
+                adapter.search("Example Film")
+
+
+class GetFilmTests(AdapterTestCase):
+    def test_get_film_maps_the_nested_model(self):
+        adapter = self._adapter(_ScriptedLibrary())
+        film = adapter.get_film(900001)
+        self.assertEqual(film.title, "Example Film")
+        self.assertEqual(film.year, 2023)
+        self.assertEqual(film.imdb_id, "tt0000000")
+        disc = film.releases[0].discs[0]
+        self.assertTrue(disc.is_film)
+        main, featurettes, pointer = disc.features
+        self.assertEqual(main.runtime_seconds, 7200)
+        self.assertTrue(featurettes.is_play_all)
+        self.assertEqual([child.title for child in featurettes.children], ["Making Of", "Deleted Scenes"])
+        self.assertEqual(pointer.pointer_fid, 12345)
+
+    def test_get_film_404_is_a_miss(self):
+        script = _ScriptedLibrary()
+
+        async def fail(film_id, **kwargs):
+            raise _http_status_error(404)
+
+        adapter = self._adapter(script)
+        with patch.object(catalog_module._library, "get_film", fail):
+            with self.assertRaises(CatalogMiss):
+                adapter.get_film(999999)
+
+    def test_get_film_http_error_is_unavailable(self):
+        script = _ScriptedLibrary()
+
+        async def fail(film_id, **kwargs):
+            raise _http_status_error(403)
+
+        adapter = self._adapter(script)
+        with patch.object(catalog_module._library, "get_film", fail):
+            with self.assertRaises(CatalogUnavailable):
+                adapter.get_film(900001)
+
+    def test_resolve_pointers_reaches_the_library(self):
+        script = _ScriptedLibrary()
+        adapter = self._adapter(script)
+        adapter.get_film(900001)
+        adapter.get_film(900001, resolve_pointers=False)
+        self.assertEqual(script.films, [(900001, True), (900001, False)])
+
+
+class CacheTests(AdapterTestCase):
+    def test_fetched_film_is_served_from_cache(self):
+        script = _ScriptedLibrary()
+        cache = FileCache(Path(self._tmp.name))
+        adapter = catalog_module.DvdCompareCatalog(cache=cache, min_interval_seconds=0)
+        with patch.object(catalog_module._library, "get_film", script.get_film):
+            first = adapter.get_film(900001)
+            second = adapter.get_film(900001)
+        self.assertEqual(len(script.films), 1)
+        self.assertEqual(first, second)
+        # The nested shapes survived the JSON round trip.
+        featurettes = first.releases[0].discs[0].features[1]
+        self.assertTrue(featurettes.is_play_all)
+        self.assertEqual(featurettes.children[0].title, "Making Of")
+        self.assertEqual(first.releases[0].discs[0].features[2].pointer_fid, 12345)
+
+    def test_without_a_cache_every_call_fetches(self):
+        script = _ScriptedLibrary()
+        adapter = self._adapter(script)
+        adapter.get_film(900001)
+        adapter.get_film(900001)
+        self.assertEqual(len(script.films), 2)
+
+    def test_corrupt_cache_entry_is_refetched(self):
+        script = _ScriptedLibrary()
+        cache = FileCache(Path(self._tmp.name))
+        adapter = catalog_module.DvdCompareCatalog(cache=cache, min_interval_seconds=0)
+        key = cache.hash_key("film|900001")
+        entry = cache.root / catalog_module.FILM_CACHE_NAMESPACE / (key + ".json")
+        entry.parent.mkdir(parents=True, exist_ok=True)
+        entry.write_text('{"title": ')  # truncated JSON
+        with patch.object(catalog_module._library, "get_film", script.get_film):
+            film = adapter.get_film(900001)
+        self.assertEqual(film.title, "Example Film")
+        self.assertEqual(len(script.films), 1)
+
+
+class PacingTests(AdapterTestCase):
+    def test_consecutive_calls_are_spaced(self):
+        script = _ScriptedLibrary()
+        adapter = catalog_module.DvdCompareCatalog(min_interval_seconds=0.25)
+        with patch.object(catalog_module._library, "search", script.search):
+            start = time.monotonic()
+            adapter.search("one")
+            adapter.search("two")
+            elapsed = time.monotonic() - start
+        self.assertGreaterEqual(elapsed, 0.25)
+
+
+class TransportWiringTests(AdapterTestCase):
+    """One end-to-end search through the real library code path, over a mock transport."""
+
+    def test_search_posts_to_the_search_endpoint_and_parses(self):
+        seen = []
+        created = []
+
+        def handle(request):
+            seen.append(request)
+            return httpx.Response(
+                200, request=request, headers={"Content-Type": "text/html; charset=utf-8"}, text=_SEARCH_HTML
+            )
+
+        def factory():
+            client = httpx.AsyncClient(transport=httpx.MockTransport(handle))
+            created.append(client)
+            return client
+
+        adapter = catalog_module.DvdCompareCatalog(client_factory=factory, min_interval_seconds=0)
+        results = adapter.search("Example")
+
+        self.assertEqual([result.film_id for result in results], [900002, 900001])
+        self.assertEqual(results[1].disc_format, "Blu-ray 4K")
+        self.assertEqual(results[1].year, 2023)
+        self.assertEqual(len(seen), 1)
+        self.assertEqual(seen[0].method, "POST")
+        self.assertEqual(seen[0].url.path, "/comparisons/search.php")
+        self.assertIn(b"param=Example", seen[0].content)
+        self.assertTrue(created[0].is_closed)
+
+
+def _http_status_error(status):
+    request = httpx.Request("GET", "https://www.dvdcompare.net/comparisons/film.php?fid=1")
+    response = httpx.Response(status, request=request)
+    return httpx.HTTPStatusError("HTTP {}".format(status), request=request, response=response)
+
+
+if __name__ == "__main__":
+    unittest.main()

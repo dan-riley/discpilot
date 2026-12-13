@@ -22,7 +22,7 @@ workflow. It should:
   recommendations, naming rules, and review as first-party GUI functionality.
 - Use ShelfRip and Riplex as design references, not runtime dependencies or
   services that set titles in the GUI. A metadata library or service may be
-  integrated separately to supply catalogue data.
+  integrated separately to supply catalog data.
 
 Initial non-goals:
 
@@ -148,7 +148,7 @@ The app's engine adapter is the only layer that should know
 Keep MakeMKV item handles inside the adapter; expose stable, typed values to
 the rest of the app.
 The integrated analysis subsystem consumes those normalized facts and optional
-catalogue data; it should not import ShelfRip or Riplex modules.
+catalog data; it should not import ShelfRip or Riplex modules.
 
 ## Main window and workflows
 

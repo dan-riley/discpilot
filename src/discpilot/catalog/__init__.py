@@ -1,0 +1,1 @@
+"""Catalog sources: disc-content data from outside the scan, in DiscPilot's own shape."""

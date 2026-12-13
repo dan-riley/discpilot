@@ -1,0 +1,112 @@
+"""The data shapes and interface every catalog source presents to the rest of the app.
+
+DVDCompare drives lookups, but the matching layer must not care which source answered: every source
+returns these models and raises these errors, and no source makes the final selection
+(docs/naming-integration.md). The shapes mirror the dvdcompare-scraper data model
+(FilmComparison -> Release -> Disc -> Feature) rather than inventing app-specific episode/extra
+types, and they are frozen copies, so nothing downstream can mutate what a source returned.
+"""
+
+from dataclasses import dataclass
+from typing import Optional, Protocol, Tuple
+
+
+class CatalogError(Exception):
+    """A catalog lookup could not be completed."""
+
+
+class CatalogMiss(CatalogError):
+    """The source answered, and has nothing for what was asked.
+
+    A miss is data, not failure: the disc simply is not in this catalog, and the pipeline falls
+    back to scan-only heuristics.
+    """
+
+
+class CatalogUnavailable(CatalogError):
+    """The source could not be reached, or answered with an error.
+
+    Unavailable is not a miss: report it clearly, and never present the absence of data as a
+    confident match (docs/naming-integration.md).
+    """
+
+
+@dataclass(frozen=True)
+class SearchResult:
+    """One candidate film page from a catalog search."""
+
+    title: str
+    url: str
+    film_id: Optional[int] = None
+    year: Optional[int] = None
+    disc_format: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class Feature:
+    """One piece of content listed on a disc — a film, an extra, or a group heading.
+
+    `children` carries grouped content (play-all collections, episode groups); `pointer_fid` marks
+    a bonus whose real home is a different film page; `is_play_all` marks a group whose runtime is
+    the sum of its children.
+    """
+
+    title: str
+    runtime_seconds: Optional[int] = None
+    feature_type: Optional[str] = None
+    year: Optional[int] = None
+    technical_notes: Optional[str] = None
+    is_play_all: bool = False
+    children: Tuple["Feature", ...] = ()
+    pointer_fid: Optional[int] = None
+    pointer_url: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class Disc:
+    """One disc of a release, with everything the catalog lists on it."""
+
+    number: int
+    format: str
+    is_film: bool = False
+    title: str = ""
+    features: Tuple[Feature, ...] = ()
+    pointer_fid: Optional[int] = None
+    pointer_url: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class Release:
+    """One regional release (e.g. "Blu-ray ALL America - ...") of a film."""
+
+    name: str
+    year: Optional[int] = None
+    discs: Tuple[Disc, ...] = ()
+
+
+@dataclass(frozen=True)
+class FilmComparison:
+    """One film's comparison page: its releases and everything they contain."""
+
+    title: str
+    year: Optional[int] = None
+    format: Optional[str] = None
+    director: Optional[str] = None
+    imdb_url: Optional[str] = None
+    imdb_id: Optional[str] = None
+    film_id: Optional[int] = None
+    releases: Tuple[Release, ...] = ()
+
+
+class CatalogSource(Protocol):
+    """What the matching layer codes against: search for a film, fetch its comparison.
+
+    Implementations are synchronous (DiscPilot's worker is a synchronous QThread) and raise
+    CatalogMiss/CatalogUnavailable rather than returning error values.
+    """
+
+    def search(self, query: str) -> Tuple[SearchResult, ...]:
+        """Candidate film pages for a title; empty when the catalog has nothing."""
+
+    def get_film(self, film_id: int) -> FilmComparison:
+        """One film's full comparison, releases and discs included."""
