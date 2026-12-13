@@ -12,9 +12,10 @@ DiscPilot.
 ### Usage
 
 DiscPilot adapts code from ShelfRip for:
-- Disc label parsing and noise word removal
-- Multi-server naming conventions (Plex, Jellyfin, Emby, Kodi)
-- Title classification heuristics
+- Disc label parsing (`label_key`, from ShelfRip's `discdb.py`)
+- Title classification heuristics (the feature floor and version-window thresholds)
+- Disc content fingerprinting (the MD5-over-file-sizes recipe, from ShelfRip's `discdb.py`)
+- TheDiscDB GraphQL lookup and title pairing (queries and pairing, mirroring ShelfRip's `discdb.py`)
 
 ### License Text
 
@@ -45,9 +46,13 @@ SOFTWARE.
 ### Adapted Files
 
 The following files in DiscPilot contain code adapted from ShelfRip:
-- `src/discpilot/analysis/label_parser.py`
-- `src/discpilot/naming/styles.py`
-- `src/discpilot/analysis/classifier.py`
+- `src/discpilot/discinfo.py` (`label_key`)
+- `src/discpilot/classify.py` (feature-floor and version-window thresholds)
+- `src/discpilot/fingerprint.py` (content-hash recipe)
+- `src/discpilot/catalog/thediscdb.py` (GraphQL queries and title pairing)
+
+The naming layer (multi-server naming conventions, not yet built) will adapt ShelfRip's
+`naming.py`; when it lands, list it here.
 
 ---
 

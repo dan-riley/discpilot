@@ -10,7 +10,7 @@ Status: proposed sequence. This is a set of gates, not a schedule.
 | UI | Python + PySide6; current prototype uses Qt Widgets | Compare a designed Widgets/QML prototype and a clean Windows package before committing to the UI approach |
 | Engine | External MakeMKV install; separate `makemkvcon-guiserver` package | Exact MakeMKV versions to support |
 | Scan/rip behavior | One scan, user review, selected titles saved together | Whether file/ISO sources are MVP or later |
-| Naming | First-party analysis, matching, selection, and naming rules | Which catalog data sources and output conventions to support |
+| Naming | First-party analysis, matching, selection, and naming rules | Decided 2026-12-13 — DVDCompare + TheDiscDB sources, Jellyfin/Kodi/Plex + custom conventions; see `docs/auto-naming-plan.md` |
 | Multi-drive | One active disc/session in the first release | Whether queued multi-drive support is a launch requirement |
 | Product name | DiscPilot | Check name/trademark availability before public release; do not imply MakeMKV endorsement |
 | Project license | MIT for original GUI and `makemkvcon-guiserver` code | Confirm third-party notices and obligations for each release |
@@ -105,6 +105,10 @@ titles ripped together without restarting the scan.
 
 ## Phase 3: integrated disc analysis and naming
 
+Implementation detail lives in `docs/auto-naming-plan.md`; its catalog decision is
+resolved (2026-12-13): DVDCompare via `dvdcompare-scraper` is required, TheDiscDB is an
+opportunistic precision layer, TMDb stays optional.
+
 1. Implement the GUI's own normalized disc/title models, analysis, matching,
    classification, selection recommendations, and naming rules.
 2. Add an optional metadata-source integration if the desired workflows need
@@ -152,15 +156,31 @@ tested and documented.
 
 - Which exact stock-GUI controls are essential for the first release?
 - Which MakeMKV versions and media/source types will be supported initially?
-- Which naming results matter most: movies, episodic discs, extras, or all?
-- Which output conventions and media server(s) should the built-in rules
-  support?
-- Is an external catalog required? If so, is `dvdcompare-scraper` a suitable
-  dependency, or should the first release use another source/manual input?
-- Is review-before-rip always required, or may a later explicit setting enable
-  automatic action for high-confidence matches?
 - Is an installer/portable build expected for the first public release?
 
-The current recommendation is to keep review-before-rip as the default and not
-add automatic ripping until the matching source, confidence policy, and
-failure/recovery behavior have been validated.
+Resolved since this list was written (details and rationale in
+`docs/auto-naming-plan.md`):
+
+- **Naming results that matter most:** movies first, TV episodes second.
+- **Output conventions:** presets for Jellyfin, Kodi, Plex plus a custom template;
+  Jellyfin/Kodi are the primary targets.
+- **External catalog:** required — DVDCompare via `dvdcompare-scraper` (decision
+  2026-12-13), with TheDiscDB as an opportunistic precision layer and TMDb optional
+  later.
+- **Review-before-rip:** propose, never auto-apply; no automatic ripping until the
+  matching source, confidence policy, and failure/recovery behavior have been
+  validated.
+
+## Future scope: choosing and merging catalog sources
+
+Once more than one catalog can answer (DVDCompare, TheDiscDB, TMDb), how they are combined
+becomes a user-facing decision:
+
+- An option to enable/disable each source, all on by default.
+- An option to pin which source carries a match — e.g. prefer a particular DVDCompare
+  disc type/release, or TheDiscDB when it has a fingerprint match.
+- A merged mode that queries all enabled sources and, per title, defaults to the answer
+  the sources agree on most (a majority), while still surfacing the alternatives so the
+  user can override. The review UI is where the default and the alternatives are shown.
+
+How this should look in the UI is still open; design it when the review UI is built.

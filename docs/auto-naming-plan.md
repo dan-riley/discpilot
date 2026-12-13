@@ -3,10 +3,11 @@
 Status: implementation plan for `docs/roadmap.md` Phase 3, detailing the pipeline in
 `docs/naming-integration.md`. ShelfRip and Riplex are design references only, never
 runtime dependencies. As of 2026-12-13 the comparable-facts layer (Approach 1), the
-main-feature classifier, and the DVDCompare catalog layer are built; the licensing
-question that gated the catalog is resolved — DiscPilot depends on
-`dvdcompare-scraper` as a runtime dependency (decision 2026-12-13, see the evaluation
-below). Matching, naming, and the review UI have not started.
+main-feature classifier, the DVDCompare catalog layer, and the disc fingerprint +
+TheDiscDB catalog layer are built; the licensing question that gated the catalog is
+resolved — DiscPilot depends on `dvdcompare-scraper` as a runtime dependency (decision
+2026-12-13, see the evaluation below). Matching, naming, and the review UI have not
+started.
 
 ## Context
 
@@ -137,11 +138,11 @@ layout is flatter:
 ```
 src/discpilot/
     discinfo.py        # normalize MakeMKV scan output into comparable facts  [BUILT]
-    fingerprint.py     # TheDiscDB content hash
+    fingerprint.py     # TheDiscDB content hash  [BUILT]
     catalog/
         base.py        # the internal interface everything codes against  [BUILT]
         dvdcompare.py  # dvdcompare-scraper adapter (decision 2026-12-13)  [BUILT]
-        thediscdb.py   # GraphQL client
+        thediscdb.py   # GraphQL client  [BUILT]
         tmdb.py        # optional enrichment
         cache.py       # shared TTL cache  [BUILT]
     classify.py        # title classification + selection recommendations  [BUILT, main feature only]
@@ -233,6 +234,13 @@ This reads **file metadata only** — sizes are unaffected by AACS encryption, s
 encrypted disc still fingerprints. Verify on Windows that the optical drive is readable
 as a filesystem for `disc:` sources. Where it is not, fall through to the size lookup
 rather than failing.
+
+**Limitation: ISO images.** The fingerprint walks an on-disk folder layout, so it cannot
+fingerprint an un-ripped `.iso` directly — there is no filesystem to traverse. This does
+not affect the rest of the pipeline: MakeMKV reads ISOs natively (`iso:` is verified, see
+`engine-integration.md`), so scanning and matching are unaffected; only the content-hash
+path needs a folder layout or a mounted image. Fingerprinting an ISO would mean mounting
+or parsing the image, deferred for now.
 
 **Cache** (`cache.py`): SHA1-keyed JSON in the app-data cache dir. Riplex's TTLs are a
 sensible starting point — 7 days for TMDb, 30 for DVDCompare — with namespace-version
@@ -394,9 +402,10 @@ All network work runs on the existing `EngineWorker` QThread so the UI never blo
 New: `fingerprint.py`, `naming.py`, `review.py`, and the rest of `catalog/`
 (`thediscdb.py`, `tmdb.py`), plus `tests/fixtures/*.json`. Built so far: `discinfo.py`
 with `tests/test_discinfo.py` (Approach 1), `classify.py` with `tests/test_classifier.py`
-(main-feature scope), and `catalog/base.py`, `catalog/cache.py`,
-`catalog/dvdcompare.py` with `tests/test_catalog_cache.py` and
-`tests/test_catalog_dvdcompare.py`.
+(main-feature scope), `catalog/base.py`, `catalog/cache.py`, and `catalog/dvdcompare.py`
+with `tests/test_catalog_cache.py` and `tests/test_catalog_dvdcompare.py`, `fingerprint.py`
+with `tests/test_fingerprint.py`, and `catalog/thediscdb.py` with
+`tests/test_catalog_thediscdb.py` plus the `scripts/thediscdb_lookup.py` checkpoint.
 
 Modified: `engine/adapter.py` (parsed numerics + structured track facts),
 `application/worker.py` (catalog + analysis slots on the existing QThread),
@@ -452,10 +461,14 @@ functions.
    `CatalogUnavailable` errors, the `CatalogSource` protocol), `catalog/cache.py`
    (SHA1-keyed JSON TTL cache with namespace versions), `catalog/dvdcompare.py`
    (synchronous adapter: per-lookup `asyncio.run()`, 3s pacing, 30-day film cache),
-   and the `scripts/dvdcompare_lookup.py` checkpoint. TheDiscDB and TMDb sources remain.
+   and the `scripts/dvdcompare_lookup.py` checkpoint. TMDb remains.
 4. Classification and selection recommendations — main-feature scope built 2026-12-12
    (`classify.py`, `scripts/classify_disc.py`); the rest waits for catalog matching.
-5. TheDiscDB client + fingerprint, as the precision layer.
+5. TheDiscDB client + fingerprint, as the precision layer — **complete** 2026-12-13:
+   `fingerprint.py` (the MD5-over-file-sizes content hash for BDMV/STREAM and VIDEO_TS,
+   plus the DVD legacy hash), `catalog/thediscdb.py` (GraphQL fingerprint + title-size
+   lookup, title pairing, and the size-hit trust gate), and the
+   `scripts/thediscdb_lookup.py` checkpoint.
 6. Naming rules + the three layout presets.
 7. Review UI, wired so nothing reaches the rip plan unaccepted.
 8. Real-disc validation and the coverage measurement.
@@ -484,6 +497,6 @@ Windows checkpoints per step:
 | 1 facts model + adapter numerics | regression only: scan/rip behaviour must not change | run the app, scan a disc, rip one title |
 | 3 catalog + DVDCompare | yes | `python scripts/dvdcompare_lookup.py "Title"` (or `--id N`) — confirms the site is reachable from DiscPilot's env, requests are paced, and the cache dir is writable; no disc needed |
 | 4 classification | yes, via a diagnostic entry point | `python scripts/classify_disc.py "disc:0"` — scan a real disc, print assessments without the UI |
-| 5 fingerprint + TheDiscDB | yes — fingerprinting is the key path to validate | real disc, plus one disc TheDiscDB does not know |
+| 5 fingerprint + TheDiscDB | yes — fingerprinting is the key path to validate | `python scripts/thediscdb_lookup.py "D:\"` (or `--hash HEX`) against a real disc, plus one disc TheDiscDB does not know — confirms a real disc's content hash reaches TheDiscDB and the cache dir is writable |
 | 6 naming | yes | proposed names per layout preset on a real scan |
 | 7 review UI | yes — the acceptance milestone | full scan → review → rip on Windows/MakeMKV 1.18.4 |
