@@ -7,14 +7,28 @@ decide which match carries (docs/naming-integration.md).
 
 DVDCompare is comprehensive but imprecise: it lists features with runtimes but not the per-title source
 file or segment map a disc actually carries, so pairing here is runtime-based and says so. The
-TheDiscDB fingerprint/size layer (a later step) ranks above this with exact per-title identity; until
-then a DVDCompare match is evidence, not certainty, and its confidence reflects that.
+TheDiscDB fingerprint/size layer ranks above it with exact per-title identity: when the caller hands the
+matcher trusted TheDiscDB candidates (TheDiscDbCatalog.lookup, best-first), a pairing that hits replaces
+the runtime guess for that title and lifts the disc's confidence, while a DVDCompare match with no
+precision layer stays evidence, not certainty.
+
+Sibling cross-fill: DVDCompare pages record runtimes unevenly — a feature has a runtime on one disc or
+regional release of the page and not on a sibling, or is listed only inside a grouped entry
+(docs/auto-naming-plan.md, Approach 3). This applies to any page; a combo pack is one case, not the
+rule. A missing runtime fills from the closest sibling that lists the same feature with one; a grouped
+entry whose title names several features a sibling lists separately splits into those pieces so the
+titles the disc really carries can pair; and a title the release's own listing leaves unresolved —
+nothing close to it, or everything close held by another title — is matched from a sibling feature the
+listing does not already cover by name. The targeted page stays authoritative, a runtime is never
+overwritten, and siblings that disagree leave the feature unfilled and flagged rather than silently
+merged.
 
 The matcher codes against catalog.base.CatalogSource and imports neither classification nor naming, so
 the dependency graph stays acyclic — classification and naming both consume what matching produces.
 """
 
-from dataclasses import dataclass
+import re
+from dataclasses import dataclass, replace
 from typing import Dict, List, Optional, Sequence, Set, Tuple
 
 from .catalog.base import (
@@ -25,6 +39,12 @@ from .catalog.base import (
     FilmComparison,
     Release,
     SearchResult,
+)
+from .catalog.thediscdb import (
+    FOUND_BY_FINGERPRINT,
+    PAIRED_BY_SIZE,
+    TheDiscDbMatch,
+    TitlePairing,
 )
 from .discinfo import DiscFacts, TitleFacts, label_key
 
@@ -47,9 +67,11 @@ CONF_NONE = "none"
 RUNTIME_TIGHT_SECONDS = 5        # near-exact: the same encode
 RUNTIME_CLOSE_SECONDS = 30       # close: the same feature, a different encode
 RUNTIME_TOLERANCE_SECONDS = 120  # the outer bound of "probably the same feature"
-# When the two closest features sit within this many seconds of each other, runtime cannot tell them
-# apart, so the title is left unresolved rather than guessed (docs/naming-integration.md); an exact
-# match with the runner-up strictly further is the one case runtime does separate.
+# When the two closest features still available to a title sit within this many seconds of each other,
+# runtime cannot tell them apart, so the title is left unresolved rather than guessed
+# (docs/naming-integration.md); a feature another title already holds at a closer runtime is not an
+# alternative, and an exact match with the runner-up strictly further is the one case runtime does
+# separate.
 AMBIGUITY_MARGIN_SECONDS = 5
 
 # A candidate page that 404s is skipped, not fatal; try this many before giving up on the search.
@@ -60,6 +82,20 @@ MAX_CANDIDATES = 4
 
 # Release preference: an "America" regional release is the sensible default (docs/auto-naming-plan.md).
 _PREFERRED_RELEASE_WORD = "america"
+
+# A grouped feature's title names a sibling's feature when one title contains the other or shares most
+# of the shorter title's words: "Photo Gallery" and "Optional introduction ..." are the pieces of a
+# grouped "Photo Gallery with Audio Introduction ..." entry, and the overlap bar keeps loose word
+# sharing ("Trailers" vs "Teaser Trailer") from counting as one.
+GROUP_LINK_MIN_OVERLAP = 0.75
+
+# What a TheDiscDB pairing is worth: exact byte size is per-title identity, and duration within ±1s
+# plus a matching playlist/segment map is all but identity. Both outrank every runtime band.
+PRECISION_SIZE_CONFIDENCE = 0.99
+PRECISION_PLAYLIST_CONFIDENCE = 0.9
+
+# Disc confidence, weakest to strongest — a precision hit may lift a DVDCompare result but never lower it.
+_CONFIDENCE_RANK = {CONF_NONE: 0, CONF_LOW: 1, CONF_MEDIUM: 2, CONF_HIGH: 3}
 
 
 # -- the match types -------------------------------------------------------------------------
@@ -87,7 +123,9 @@ class TitleMatch:
     `candidates` holds every catalog feature the runtime is close enough to, best first; `selected`
     is the best one when runtime points at it clearly and None when several features are close enough
     that guessing would be dishonest. `feature` is the catalog feature `selected` names, and
-    `runtime_delta` the seconds between the two runtimes.
+    `runtime_delta` the seconds between the two runtimes. `precision` is the TheDiscDB title row this
+    title paired to exactly, when the precision layer hit — it outranks the runtime pairing, so
+    `selected` carries it when present.
     """
 
     scan_local_key: str
@@ -96,6 +134,7 @@ class TitleMatch:
     feature: Optional[Feature]
     runtime_delta: Optional[int]
     evidence: Tuple[str, ...]
+    precision: Optional[TitlePairing] = None
 
 
 @dataclass(frozen=True)
@@ -103,8 +142,10 @@ class DiscMatch:
     """The disc-level result: which page, release and disc, and a match per title.
 
     `candidates` are the format-ranked film pages the search returned; `film`/`release`/`disc` are
-    the ones chosen to pair against (None when nothing could be fetched). `confidence` summarizes
-    how much the whole pairing is worth, and `evidence` is the human-readable trail for the review UI.
+    the ones chosen to pair against (None when nothing could be fetched). `precision` is the trusted
+    TheDiscDB candidate that carried, when the precision layer hit — it identifies the work and pairs
+    titles exactly, independently of the DVDCompare page. `confidence` summarizes how much the whole
+    pairing is worth, and `evidence` is the human-readable trail for the review UI.
     """
 
     query: str
@@ -115,6 +156,7 @@ class DiscMatch:
     title_matches: Tuple[TitleMatch, ...]
     confidence: str
     evidence: Tuple[str, ...]
+    precision: Optional[TheDiscDbMatch] = None
 
 
 # -- the funnel ---------------------------------------------------------------------------------
@@ -126,14 +168,30 @@ def match_disc(
     *,
     query: Optional[str] = None,
     format_hint: Optional[str] = None,
+    precision: Optional[Sequence[TheDiscDbMatch]] = None,
 ) -> DiscMatch:
     """Place one scanned disc against a catalog and pair its titles to the best release's features.
 
     `query` is the film title to search; it is derived from the disc's label when not given.
-    `format_hint` overrides the disc format inferred from the scan's video resolution. Raises
-    CatalogUnavailable when a source could not be reached — a miss (no results, no page) is a
-    no-match result, not an error.
+    `format_hint` overrides the disc format inferred from the scan's video resolution. `precision`
+    carries trusted TheDiscDB candidates, best-first exactly as TheDiscDbCatalog.lookup returns
+    them; the caller computes them because fingerprinting needs the source's file layout, which
+    DiscFacts does not carry. The best candidate wins when present, and its pairings outrank the
+    runtime pairing wherever they hit. Raises CatalogUnavailable when a source could not be
+    reached — a miss (no results, no page) is a no-match result, not an error.
     """
+    result = _match_via_catalog(disc, catalog, query=query, format_hint=format_hint)
+    return _apply_precision(result, precision)
+
+
+def _match_via_catalog(
+    disc: DiscFacts,
+    catalog: CatalogSource,
+    *,
+    query: Optional[str] = None,
+    format_hint: Optional[str] = None,
+) -> DiscMatch:
+    """The DVDCompare funnel alone: search, narrow by format, fetch a page, pair by runtime."""
     search_query = (query or _derive_query(disc)).strip()
     if not search_query:
         return DiscMatch(
@@ -177,7 +235,7 @@ def match_disc(
         )
 
     release, release_evidence = _select_release(film)
-    matched_disc, title_matches, match_evidence = _match_against_release(disc, release)
+    matched_disc, title_matches, match_evidence = _match_against_release(disc, release, film)
 
     confidence = _disc_confidence(disc_format, film, title_matches)
     return DiscMatch(
@@ -189,6 +247,102 @@ def match_disc(
         title_matches=title_matches,
         confidence=confidence,
         evidence=tuple(fetch_evidence + release_evidence + match_evidence),
+    )
+
+
+# -- the precision layer --------------------------------------------------------------------------------
+
+
+def _apply_precision(result: DiscMatch, precision: Optional[Sequence[TheDiscDbMatch]]) -> DiscMatch:
+    """Prefer the TheDiscDB pairings where they hit, on every outcome of the DVDCompare funnel.
+
+    The best candidate wins (TheDiscDbCatalog.lookup ranks best-first). A pairing that hits replaces
+    the runtime guess for its title — `selected` carries it — and a candidate that pairs every title
+    lifts the disc to high confidence even when the film page paired nothing, which is the point of
+    the layer: exact per-title identity where DVDCompare's pages list no runtimes.
+    """
+    if not precision:
+        return result
+    winner = precision[0]
+    pairings: Dict[str, TitlePairing] = {pairing.scan_local_key: pairing for pairing in winner.pairings}
+    title_matches = tuple(_with_pairing(match, pairings.get(match.scan_local_key)) for match in result.title_matches)
+    paired = sum(1 for match in title_matches if match.precision is not None)
+    evidence = result.evidence + (_precision_evidence(winner, paired, len(title_matches)),)
+    confidence = _strongest_confidence(_precision_confidence(title_matches), result.confidence)
+    return replace(
+        result,
+        precision=winner,
+        title_matches=title_matches,
+        confidence=confidence,
+        evidence=evidence,
+    )
+
+
+def _with_pairing(match: TitleMatch, pairing: Optional[TitlePairing]) -> TitleMatch:
+    """One title's match with a TheDiscDB pairing applied: it becomes the selected evidence, ahead
+    of the runtime candidates, which stay visible for the review UI."""
+    if pairing is None:
+        return match
+    candidate = MatchCandidate(
+        source=SOURCE_THEDISCDB,
+        label=_precision_label(pairing),
+        confidence=_pairing_confidence(pairing),
+    )
+    return replace(
+        match,
+        precision=pairing,
+        candidates=(candidate,) + match.candidates,
+        selected=candidate,
+        evidence=match.evidence + (_pairing_evidence(pairing),),
+    )
+
+
+def _precision_confidence(title_matches: Sequence[TitleMatch]) -> Optional[str]:
+    """The confidence a precision hit earns: high when every title paired exactly, low when some did."""
+    if not title_matches:
+        return None
+    paired = sum(1 for match in title_matches if match.precision is not None)
+    if paired == len(title_matches):
+        return CONF_HIGH
+    if paired:
+        return CONF_LOW
+    return None
+
+
+def _strongest_confidence(candidate: Optional[str], current: str) -> str:
+    """The stronger of two confidence strings; a precision hit may lift, never lower."""
+    if candidate is None:
+        return current
+    return candidate if _CONFIDENCE_RANK[candidate] > _CONFIDENCE_RANK[current] else current
+
+
+def _pairing_confidence(pairing: TitlePairing) -> float:
+    """Exact byte size is identity; duration plus a matching playlist is all but identity."""
+    if pairing.matched_by == PAIRED_BY_SIZE:
+        return PRECISION_SIZE_CONFIDENCE
+    return PRECISION_PLAYLIST_CONFIDENCE
+
+
+def _precision_label(pairing: TitlePairing) -> str:
+    """What a TheDiscDB row is called, for the candidate label: its description, else its item type."""
+    row = pairing.discdb_title
+    if row.description:
+        return row.description
+    if row.item_type:
+        return row.item_type
+    return "TheDiscDB title {:d}".format(row.index)
+
+
+def _pairing_evidence(pairing: TitlePairing) -> str:
+    how = "exact size" if pairing.matched_by == PAIRED_BY_SIZE else "duration and playlist"
+    return "TheDiscDB pairs this title to {:s} by {:s}".format(_precision_label(pairing), how)
+
+
+def _precision_evidence(winner: TheDiscDbMatch, paired: int, total: int) -> str:
+    how = "fingerprint" if winner.found_by == FOUND_BY_FINGERPRINT else "title sizes"
+    year = str(winner.item.year) if winner.item.year is not None else "????"
+    return "TheDiscDB {:s} hit: {:s} ({:s}) — {:d}/{:d} title(s) paired exactly".format(
+        how, winner.item.title, year, paired, total
     )
 
 
@@ -338,12 +492,16 @@ def _select_release(film: FilmComparison) -> Tuple[Optional[Release], Tuple[str,
 
 
 def _match_against_release(
-    disc: DiscFacts, release: Optional[Release]
+    disc: DiscFacts, release: Optional[Release], film: FilmComparison
 ) -> Tuple[Optional[Disc], Tuple[TitleMatch, ...], Tuple[str, ...]]:
     """Pair the scan's titles against the release, on the disc that fits them best.
 
     A release can hold several discs; the scan is one physical disc, so each candidate disc is scored
-    by how many titles it pairs and the winner carries. Ties prefer the release's film disc.
+    by how many titles it pairs and the winner carries — on the disc's own listing, before any
+    rescue. Ties prefer the release's film disc. Each candidate's missing feature runtimes are
+    cross-filled from the page's sibling discs first, so a disc whose page lists a feature
+    without a runtime — or only as a group — can still pair (Approach 3); after the winner is chosen,
+    the titles its listing left unresolved are matched from the sibling features it does not cover.
     """
     if release is None:
         return None, tuple(_unmatched(title) for title in disc.titles), ("no release to match against",)
@@ -351,20 +509,26 @@ def _match_against_release(
         return None, tuple(_unmatched(title) for title in disc.titles), ("the release lists no discs",)
 
     best_score: Optional[Tuple[int, int, bool]] = None
-    best: Tuple[Disc, Tuple[TitleMatch, ...]] = (release.discs[0], tuple(_unmatched(t) for t in disc.titles))
+    best = _Pairing(release.discs[0], tuple(_unmatched(t) for t in disc.titles), (), (), {}, {}, ())
     for candidate in release.discs:
-        features = _flatten_features(candidate.features)
+        siblings = _collect_siblings(film, release, candidate.number)
+        features, notes, crossfill_evidence = _cross_fill(_flatten_features(candidate.features), siblings)
         assigned, deltas = _assign_titles(disc.titles, features)
-        title_matches = _build_title_matches(disc.titles, features, assigned, deltas)
+        title_matches = _build_title_matches(disc.titles, features, assigned, deltas, notes)
         matched = sum(1 for match in title_matches if match.selected is not None or match.candidates)
         total_delta = sum(match.runtime_delta for match in title_matches if match.runtime_delta is not None)
         score = (matched, -total_delta, candidate.is_film)
         if best_score is None or score > best_score:
             best_score = score
-            best = (candidate, title_matches)
+            best = _Pairing(candidate, title_matches, crossfill_evidence, features, deltas, assigned, siblings)
 
-    matched_disc, title_matches = best
-    return matched_disc, title_matches, ("paired against disc {:d} of the release".format(matched_disc.number),)
+    rescued_matches, rescue_evidence = _rescue_unmatched(
+        disc.titles, best.features, best.matches, best.deltas, best.assigned, best.siblings
+    )
+    evidence = ["paired against disc {:d} of the release".format(best.disc.number)]
+    evidence.extend(best.crossfill_evidence)
+    evidence.extend(rescue_evidence)
+    return best.disc, rescued_matches, tuple(evidence)
 
 
 def _flatten_features(features: Sequence[Feature]) -> Tuple[Feature, ...]:
@@ -374,6 +538,287 @@ def _flatten_features(features: Sequence[Feature]) -> Tuple[Feature, ...]:
         flat.append(feature)
         flat.extend(_flatten_features(feature.children))
     return tuple(flat)
+
+
+# -- sibling cross-fill ------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class _Sibling:
+    """One feature of a sibling disc of the page, available to cross-fill a missing runtime from."""
+
+    release_name: str
+    disc_number: int
+    feature: Feature
+
+
+def _feature_identity(title: str) -> str:
+    """The identity a feature is cross-filled under: its title casefolded, parentheticals dropped and
+    whitespace collapsed, so "Mask Test (with optional commentary)" and "Mask Test" are one feature."""
+    text = re.sub(r"\([^)]*\)", " ", title)
+    return re.sub(r"\s+", " ", text.casefold()).strip()
+
+
+def _collect_siblings(film: FilmComparison, release: Release, exclude_disc_number: int) -> Tuple[_Sibling, ...]:
+    """The page's features closest-first: the chosen release's other discs, then its other releases.
+
+    The page was fetched already, so siblings cost no extra requests. The disc being cross-filled is
+    excluded — a feature never fills itself.
+    """
+    same_release: List[_Sibling] = []
+    other_releases: List[_Sibling] = []
+    for candidate_release in film.releases:
+        for candidate in candidate_release.discs:
+            if candidate_release is release and candidate.number == exclude_disc_number:
+                continue
+            bucket = same_release if candidate_release is release else other_releases
+            for feature in _flatten_features(candidate.features):
+                bucket.append(_Sibling(candidate_release.name, candidate.number, feature))
+    return tuple(same_release + other_releases)
+
+
+def _group_parts(feature: Feature, siblings: Sequence[_Sibling]) -> Tuple[Tuple[_Sibling, Feature], ...]:
+    """The pieces of a grouped feature, from the closest sibling disc that names any of them.
+
+    A feature with no runtime can still be a group: its title names several features the sibling
+    release lists separately ("Photo Gallery with Audio Introduction ..." over a sibling's "Photo
+    Gallery" and "Optional introduction ..."). Only siblings with a runtime count — another copy of
+    the group without one fills nothing. The closest sibling that names a piece carries the split;
+    pieces from farther siblings are not mixed in.
+    """
+    linked = [
+        (sibling, sibling.feature)
+        for sibling in siblings
+        if sibling.feature.runtime_seconds is not None and _titles_name_the_same(sibling.feature.title, feature.title)
+    ]
+    if not linked:
+        return ()
+    # Closest means the closest disc, not the closest feature: every piece of the group comes from
+    # the one sibling disc that names any of them.
+    closest = (linked[0][0].release_name, linked[0][0].disc_number)
+    return tuple((sibling, part) for sibling, part in linked if (sibling.release_name, sibling.disc_number) == closest)
+
+
+def _titles_name_the_same(one: str, two: str) -> bool:
+    """Whether two feature titles name the same content, loosely: one contains the other, or most of
+    the shorter one's words appear in the longer. Exact identity is checked before this is called."""
+    a = _feature_identity(one)
+    b = _feature_identity(two)
+    if not a or not b:
+        return False
+    if a in b or b in a:
+        return True
+    words_a = a.split()
+    words_b = b.split()
+    shorter, longer = (words_a, words_b) if len(words_a) <= len(words_b) else (words_b, words_a)
+    shared = sum(1 for word in shorter if word in longer)
+    return shared / len(shorter) >= GROUP_LINK_MIN_OVERLAP
+
+
+def _cross_fill(
+    features: Sequence[Feature], siblings: Sequence[_Sibling]
+) -> Tuple[Tuple[Feature, ...], Dict[int, str], Tuple[str, ...]]:
+    """Give a disc's missing feature runtimes from the siblings that have them.
+
+    Two shapes, in order. A feature a sibling lists under the same name takes that sibling's runtime,
+    filled only when every sibling naming it agrees on one value — siblings that disagree leave it
+    unfilled and are flagged, never averaged or guessed. A feature no sibling names but whose title
+    groups several of theirs ("Photo Gallery with Audio Introduction ..." over a sibling's "Photo
+    Gallery" and "Optional introduction ...") is replaced by those pieces, so the titles the disc
+    really carries can pair. A runtime the page lists itself is never overwritten.
+
+    Returns the enriched features, {feature index: note} for the features that came from a sibling
+    (a filled runtime or a split piece), and the disc-level evidence lines.
+    """
+    by_identity: Dict[str, List[Tuple[_Sibling, int]]] = {}
+    for sibling in siblings:
+        runtime = sibling.feature.runtime_seconds
+        if runtime is None:
+            continue
+        by_identity.setdefault(_feature_identity(sibling.feature.title), []).append((sibling, runtime))
+
+    enriched: List[Feature] = []
+    notes: Dict[int, str] = {}
+    evidence: List[str] = []
+    filled = 0
+    for feature in features:
+        if feature.runtime_seconds is not None:
+            enriched.append(feature)
+            continue
+        naming = by_identity.get(_feature_identity(feature.title), [])
+        runtimes = {runtime for _, runtime in naming}
+        if len(runtimes) == 1:
+            sibling, runtime = naming[0]
+            enriched.append(replace(feature, runtime_seconds=runtime))
+            notes[len(enriched) - 1] = "runtime cross-filled from disc {:d} of '{:s}'".format(
+                sibling.disc_number, sibling.release_name
+            )
+            filled += 1
+        elif len(runtimes) > 1:
+            evidence.append(
+                "siblings disagree on '{:s}': {:s}; left unfilled".format(
+                    feature.title, ", ".join("{:d}s".format(value) for value in sorted(runtimes))
+                )
+            )
+            enriched.append(feature)
+        else:
+            parts = _group_parts(feature, siblings)
+            if parts:
+                for sibling, part in parts:
+                    enriched.append(part)
+                    notes[len(enriched) - 1] = "feature split in from disc {:d} of '{:s}'".format(
+                        sibling.disc_number, sibling.release_name
+                    )
+                evidence.append(
+                    "grouped feature '{:s}' split into {:d} piece(s) from disc {:d} of '{:s}'".format(
+                        feature.title, len(parts), parts[0][0].disc_number, parts[0][0].release_name
+                    )
+                )
+            else:
+                enriched.append(feature)
+    if filled:
+        evidence.insert(0, "{:d} feature runtime(s) cross-filled from sibling discs of the page".format(filled))
+    return tuple(enriched), notes, tuple(evidence)
+
+
+@dataclass(frozen=True)
+class _Pairing:
+    """One candidate disc's pairing result, kept whole so the winner's artifacts can feed the
+    sibling-rescue pass after the disc is chosen."""
+
+    disc: Disc
+    matches: Tuple[TitleMatch, ...]
+    crossfill_evidence: Tuple[str, ...]
+    features: Tuple[Feature, ...]
+    deltas: Dict[int, List[Tuple[int, int]]]
+    assigned: Dict[int, Tuple[int, int]]
+    siblings: Tuple[_Sibling, ...]
+
+
+def _rescue_unmatched(
+    titles: Sequence[TitleFacts],
+    features: Sequence[Feature],
+    matches: Sequence[TitleMatch],
+    deltas: Dict[int, List[Tuple[int, int]]],
+    assigned: Dict[int, Tuple[int, int]],
+    siblings: Sequence[_Sibling],
+) -> Tuple[Tuple[TitleMatch, ...], Tuple[str, ...]]:
+    """Match the titles the release's own listing left unresolved to sibling features of the page.
+
+    A title is rescued when no feature of the chosen disc is free for it — the listing has nothing
+    within tolerance, or everything close is held by another title — and a sibling disc lists a
+    feature within tolerance whose name the listing does not already cover. Candidates are assigned
+    closest-first and one-to-one, so a feature a better-fitting title claims is not offered to a
+    worse one; the same ambiguity margin and runtime bands apply, and every pairing cites the disc
+    and release the feature came from. Returns the enriched matches and the disc-level evidence.
+    """
+    taken = {feature_index for feature_index, _ in assigned.values()}
+    targets = [
+        title_index
+        for title_index in range(len(titles))
+        if title_index not in assigned
+        and all(feature_index in taken for _, feature_index in deltas.get(title_index, []))
+    ]
+    if not targets:
+        return tuple(matches), ()
+
+    pool_ids = {_feature_identity(feature.title) for feature in features}
+    available: List[_Sibling] = [
+        sibling
+        for sibling in siblings
+        if sibling.feature.runtime_seconds is not None
+        and _feature_identity(sibling.feature.title) not in pool_ids
+    ]
+    candidates_by_title: Dict[int, List[Tuple[int, int]]] = {}
+    pairs: List[Tuple[int, int, int]] = []
+    for title_index in targets:
+        duration = titles[title_index].duration_seconds
+        if duration is None:
+            continue
+        candidates: List[Tuple[int, int]] = []
+        for sibling_index, sibling in enumerate(available):
+            runtime = sibling.feature.runtime_seconds
+            if runtime is None:
+                continue
+            delta = abs(duration - runtime)
+            if delta <= RUNTIME_TOLERANCE_SECONDS:
+                candidates.append((delta, sibling_index))
+        candidates.sort()
+        candidates_by_title[title_index] = candidates
+        for delta, sibling_index in candidates:
+            pairs.append((delta, title_index, sibling_index))
+    pairs.sort()
+
+    rescued: Dict[int, int] = {}
+    used: Set[int] = set()
+    for delta, title_index, sibling_index in pairs:
+        if title_index in rescued or sibling_index in used:
+            continue
+        rescued[title_index] = sibling_index
+        used.add(sibling_index)
+
+    enriched = list(matches)
+    paired = 0
+    for title_index, sibling_index in rescued.items():
+        sibling = available[sibling_index]
+        feature = sibling.feature
+        duration = titles[title_index].duration_seconds
+        runtime = feature.runtime_seconds
+        if duration is None or runtime is None:  # candidates require both; the guard is for the type
+            continue
+        title_candidates = candidates_by_title[title_index]
+        delta = abs(duration - runtime)
+        options = tuple(
+            MatchCandidate(
+                source=SOURCE_DVDIGNORE,
+                label=available[other].feature.title,
+                confidence=_runtime_confidence(candidate_delta),
+            )
+            for candidate_delta, other in title_candidates[:MAX_CANDIDATES]
+        )
+        # The same honesty rule as the main pass: runtime cannot separate sibling features that sit
+        # within the margin of each other, so the title is left for review rather than guessed.
+        ambiguous = (
+            len(title_candidates) >= 2
+            and (title_candidates[1][0] - title_candidates[0][0]) <= AMBIGUITY_MARGIN_SECONDS
+            and not (delta == 0 and title_candidates[1][0] > 0)
+        )
+        if ambiguous:
+            enriched[title_index] = replace(
+                matches[title_index],
+                candidates=options,
+                selected=None,
+                feature=None,
+                runtime_delta=delta,
+                evidence=(
+                    "runtime within {:d}s of {:d} sibling feature(s); ambiguous, left for review".format(
+                        RUNTIME_CLOSE_SECONDS, len(title_candidates)
+                    ),
+                ),
+            )
+            continue
+        paired += 1
+        enriched[title_index] = replace(
+            matches[title_index],
+            candidates=options,
+            selected=MatchCandidate(
+                source=SOURCE_DVDIGNORE, label=feature.title, confidence=_runtime_confidence(delta)
+            ),
+            feature=feature,
+            runtime_delta=delta,
+            evidence=(
+                "runtime within {:d}s of {:s}".format(delta, _describe_feature(feature)),
+                "feature not on the chosen disc — from disc {:d} of '{:s}'".format(
+                    sibling.disc_number, sibling.release_name
+                ),
+            ),
+        )
+    evidence: Tuple[str, ...] = ()
+    if paired:
+        evidence = (
+            "{:d} title(s) matched from sibling discs of the page — features the chosen disc does not list".format(paired),
+        )
+    return tuple(enriched), evidence
 
 
 def _assign_titles(
@@ -424,8 +869,15 @@ def _build_title_matches(
     features: Sequence[Feature],
     assigned: Dict[int, Tuple[int, int]],
     deltas_by_title: Dict[int, List[Tuple[int, int]]],
+    notes: Dict[int, str],
 ) -> Tuple[TitleMatch, ...]:
-    """One TitleMatch per title, in title order, from the assignment and the per-title deltas."""
+    """One TitleMatch per title, in title order, from the assignment and the per-title deltas.
+
+    `notes` maps a feature index to the note that the feature came from a sibling disc — a cross-filled
+    runtime or a split piece; a title paired to such a feature carries the note, so the review UI sees
+    the runtime was not the page's own.
+    """
+    taken = {feature_index for feature_index, _ in assigned.values()}
     matches: List[TitleMatch] = []
     for title_index, title in enumerate(titles):
         deltas = deltas_by_title.get(title_index, [])
@@ -456,13 +908,16 @@ def _build_title_matches(
             continue
         feature_index, delta = assigned[title_index]
         feature = features[feature_index]
-        # Runtime cannot separate features that sit within the margin of each other, so the title is
-        # left unresolved rather than guessed (docs/naming-integration.md) — except an exact match
-        # with the runner-up strictly further, which runtime separates cleanly.
+        # A feature another title already holds is not an alternative for this one, so runtime is
+        # weighed only against the features still free — except an exact match with the runner-up
+        # strictly further, which runtime separates cleanly (docs/naming-integration.md).
+        free_deltas = [
+            candidate_delta for candidate_delta, other in deltas if other == feature_index or other not in taken
+        ]
         ambiguous = (
-            len(deltas) >= 2
-            and (deltas[1][0] - deltas[0][0]) <= AMBIGUITY_MARGIN_SECONDS
-            and not (delta == 0 and deltas[1][0] > 0)
+            len(free_deltas) >= 2
+            and (free_deltas[1] - free_deltas[0]) <= AMBIGUITY_MARGIN_SECONDS
+            and not (delta == 0 and free_deltas[1] > 0)
         )
         if ambiguous:
             matches.append(
@@ -474,12 +929,16 @@ def _build_title_matches(
                     runtime_delta=delta,
                     evidence=(
                         "runtime within {:d}s of {:d} features; ambiguous, left for review".format(
-                            RUNTIME_CLOSE_SECONDS, len(deltas)
+                            RUNTIME_CLOSE_SECONDS, len(free_deltas)
                         ),
                     ),
                 )
             )
             continue
+        evidence = ["runtime within {:d}s of {:s}".format(delta, _describe_feature(feature))]
+        note = notes.get(feature_index)
+        if note is not None:
+            evidence.append(note)
         matches.append(
             TitleMatch(
                 scan_local_key=title.scan_local_key,
@@ -489,7 +948,7 @@ def _build_title_matches(
                 ),
                 feature=feature,
                 runtime_delta=delta,
-                evidence=("runtime within {:d}s of {:s}".format(delta, _describe_feature(feature)),),
+                evidence=tuple(evidence),
             )
         )
     return tuple(matches)
@@ -514,11 +973,12 @@ def _runtime_confidence(delta: int) -> float:
 def _disc_confidence(
     disc_format: Optional[str], film: Optional[FilmComparison], title_matches: Sequence[TitleMatch]
 ) -> str:
-    """How much the whole pairing is worth, capped at medium — DVDCompare pairing is runtime-only.
+    """How much the DVDCompare pairing alone is worth, capped at medium — its pairing is runtime-only.
 
-    Exact per-title identity (TheDiscDB) is what would earn high; until that layer lands, a fully
-    paired disc is medium, a partial one low, and an unfetched or unpaired one none. A page whose
-    format differs from the disc's is a weaker signal still, so it caps at low.
+    A fully paired disc is medium, a partial one low, and an unfetched or unpaired one none. A page
+    whose format differs from the disc's is a weaker signal still, so it caps at low. Exact
+    per-title identity is what earns high, and that is the precision layer's job (_apply_precision
+    lifts this result when a TheDiscDB candidate hits).
     """
     if film is None or not title_matches:
         return CONF_NONE

@@ -1,9 +1,10 @@
-"""Tests for the matching funnel: search, format narrowing, release/disc choice, runtime pairing.
+"""Tests for the matching funnel: search, format narrowing, release/disc choice, runtime pairing,
+sibling cross-fill with group splitting and rescue, and the TheDiscDB precision layer.
 
 The matcher codes against catalog.base.CatalogSource, so these tests stand in for the catalog with a
 scripted fake — no network, no httpx. They cover the funnel's decisions (which page, which release,
 which disc) and the honesty of its pairing (runtime bands, ambiguity left unresolved, misses not
-guessed).
+guessed, contested runtimes flagged rather than merged).
 """
 
 import unittest
@@ -16,12 +17,25 @@ from discpilot.catalog.base import (
     Release,
     SearchResult,
 )
+from discpilot.catalog.thediscdb import (
+    DiscDbDisc,
+    DiscDbItem,
+    DiscDbRelease,
+    DiscDbTitle,
+    FOUND_BY_FINGERPRINT,
+    FOUND_BY_TITLE_SIZES,
+    PAIRED_BY_SIZE,
+    TitlePairing,
+    TheDiscDbMatch,
+)
 from builders import make_disc, make_title
 from discpilot.matcher import (
+    CONF_HIGH,
     CONF_LOW,
     CONF_MEDIUM,
     CONF_NONE,
     SOURCE_DVDIGNORE,
+    SOURCE_THEDISCDB,
     match_disc,
 )
 
@@ -273,6 +287,26 @@ class TitlePairingTests(unittest.TestCase):
         self.assertEqual(len(match.candidates), 2)
         self.assertIn("ambiguous", " ".join(match.evidence))
 
+    def test_a_feature_held_by_another_title_is_not_an_ambiguity(self):
+        # The intro title sits 8s from the intro and 6s from a trailer, but the trailer is held by a
+        # title that matches it to the second — the only feature left for this one is the intro.
+        features = [_feature("Test Movie", 7200), _feature("Teaser Trailer", 169), _feature("Audio Intro", 171)]
+        film = _film(releases=[_release(discs=[_disc_entry(features=features)])])
+        catalog = _FakeCatalog([_search_result()], {1: film})
+
+        result = match_disc(
+            make_disc(
+                [make_title(0, "Movie", duration=7200), make_title(1, "Trailer", duration=169),
+                 make_title(2, "Intro", duration=163)]
+            ),
+            catalog,
+        )
+
+        by_key = {match.scan_local_key: match for match in result.title_matches}
+        self.assertEqual(by_key["scan-1:1"].feature.title, "Teaser Trailer")
+        self.assertEqual(by_key["scan-1:2"].feature.title, "Audio Intro")
+        self.assertEqual(by_key["scan-1:2"].runtime_delta, 8)
+
     def test_a_partial_pairing_is_low_confidence(self):
         features = [_feature("Test Movie", 7200)]
         film = _film(releases=[_release(discs=[_disc_entry(features=features)])])
@@ -297,6 +331,471 @@ class DiscSelectionTests(unittest.TestCase):
 
         self.assertEqual(result.disc.number, 2)
         self.assertEqual(result.title_matches[0].feature.title, "Test Movie")
+
+
+class CrossFillTests(unittest.TestCase):
+    def test_a_missing_runtime_is_cross_filled_from_a_sibling_disc(self):
+        # The chosen disc's page lists the featurette without a runtime; the extras disc of the
+        # same release lists it with one, so the title pairs instead of going unmatched.
+        disc_1 = _disc_entry(number=1, features=[_feature("Test Movie", 7200), _feature("Making Of", None)])
+        disc_2 = _disc_entry(number=2, is_film=False, features=[_feature("Making Of", 1200)])
+        film = _film(releases=[_release(discs=[disc_1, disc_2])])
+        catalog = _FakeCatalog([_search_result()], {1: film})
+
+        result = match_disc(
+            make_disc([make_title(0, "Movie", duration=7200), make_title(1, "Making Of", duration=1200)]), catalog
+        )
+
+        by_key = {match.scan_local_key: match for match in result.title_matches}
+        self.assertEqual(result.disc.number, 1)
+        self.assertEqual(by_key["scan-1:1"].feature.title, "Making Of")
+        self.assertIn("cross-filled", " ".join(by_key["scan-1:1"].evidence))
+        self.assertIn("cross-filled from sibling discs", " ".join(result.evidence))
+
+    def test_siblings_that_disagree_leave_the_runtime_unfilled_and_flagged(self):
+        disc_1 = _disc_entry(number=1, features=[_feature("Test Movie", 7200), _feature("Making Of", None)])
+        disc_2 = _disc_entry(number=2, is_film=False, features=[_feature("Making Of", 1200)])
+        disc_3 = _disc_entry(number=3, is_film=False, features=[_feature("Making Of", 1300)])
+        film = _film(releases=[_release(discs=[disc_1, disc_2, disc_3])])
+        catalog = _FakeCatalog([_search_result()], {1: film})
+
+        result = match_disc(
+            make_disc([make_title(0, "Movie", duration=7200), make_title(1, "Making Of", duration=1200)]), catalog
+        )
+
+        by_key = {match.scan_local_key: match for match in result.title_matches}
+        self.assertEqual(result.disc.number, 1)  # the film disc wins the tie on is_film
+        self.assertIsNone(by_key["scan-1:1"].selected)
+        self.assertIn("disagree", " ".join(result.evidence))
+        self.assertIn("1200s", " ".join(result.evidence))
+        self.assertIn("1300s", " ".join(result.evidence))
+
+    def test_the_closest_sibling_is_cited_first(self):
+        # The same release's disc 2 and the other release's disc both list the featurette at 1200s;
+        # the fill note cites the same-release sibling.
+        america = _release(
+            name="Blu-ray ALL America - Test",
+            discs=[
+                _disc_entry(number=1, features=[_feature("Test Movie", 7200), _feature("Making Of", None)]),
+                _disc_entry(number=2, is_film=False, features=[_feature("Making Of", 1200)]),
+            ],
+        )
+        europe = _release(
+            name="Blu-ray ALL Europe - Test",
+            discs=[_disc_entry(number=1, features=[_feature("Making Of", 1200)])],
+        )
+        film = _film(releases=[europe, america])  # Europe listed first; America still preferred
+        catalog = _FakeCatalog([_search_result()], {1: film})
+
+        result = match_disc(
+            make_disc([make_title(0, "Movie", duration=7200), make_title(1, "Making Of", duration=1200)]), catalog
+        )
+
+        by_key = {match.scan_local_key: match for match in result.title_matches}
+        self.assertEqual(result.release.name, "Blu-ray ALL America - Test")
+        evidence = " ".join(by_key["scan-1:1"].evidence)
+        self.assertIn("disc 2 of 'Blu-ray ALL America - Test'", evidence)
+        self.assertNotIn("Europe", evidence)
+
+    def test_parentheticals_do_not_break_feature_identity(self):
+        disc_1 = _disc_entry(
+            number=1,
+            features=[_feature("Mask Test", 6000), _feature("Bonus Mask (with optional commentary)", None)],
+        )
+        disc_2 = _disc_entry(number=2, is_film=False, features=[_feature("Bonus Mask", 900)])
+        film = _film(releases=[_release(discs=[disc_1, disc_2])])
+        catalog = _FakeCatalog([_search_result()], {1: film})
+
+        result = match_disc(
+            make_disc([make_title(0, "Movie", duration=6000), make_title(1, "Bonus", duration=900)]), catalog
+        )
+
+        by_key = {match.scan_local_key: match for match in result.title_matches}
+        self.assertEqual(by_key["scan-1:1"].feature.title, "Bonus Mask (with optional commentary)")
+        self.assertIn("cross-filled", " ".join(by_key["scan-1:1"].evidence))
+
+    def test_an_existing_runtime_is_never_overwritten(self):
+        disc_1 = _disc_entry(number=1, features=[_feature("Test Movie", 7200), _feature("Making Of", 1200)])
+        disc_2 = _disc_entry(number=2, is_film=False, features=[_feature("Making Of", 9999)])
+        film = _film(releases=[_release(discs=[disc_1, disc_2])])
+        catalog = _FakeCatalog([_search_result()], {1: film})
+
+        result = match_disc(
+            make_disc([make_title(0, "Movie", duration=7200), make_title(1, "Making Of", duration=1200)]), catalog
+        )
+
+        by_key = {match.scan_local_key: match for match in result.title_matches}
+        self.assertEqual(result.disc.number, 1)
+        self.assertEqual(by_key["scan-1:1"].feature.runtime_seconds, 1200)
+        self.assertNotIn("cross-filled", " ".join(result.evidence))
+
+    def test_a_grouped_feature_is_split_into_its_siblings_pieces(self):
+        # The chosen disc groups two extras into one entry without a runtime; the same release's
+        # extras disc lists them separately, so the group is replaced by its pieces and both pair.
+        disc_1 = _disc_entry(
+            number=1,
+            features=[_feature("Test Movie", 7200), _feature("Gallery with Intro (3:00 + 5:00)", None)],
+        )
+        disc_2 = _disc_entry(number=2, is_film=False, features=[_feature("Gallery", 300), _feature("Intro", 180)])
+        film = _film(releases=[_release(discs=[disc_1, disc_2])])
+        catalog = _FakeCatalog([_search_result()], {1: film})
+
+        result = match_disc(
+            make_disc(
+                [make_title(0, "Movie", duration=7200), make_title(1, "Gallery", duration=300),
+                 make_title(2, "Intro", duration=180)]
+            ),
+            catalog,
+        )
+
+        by_key = {match.scan_local_key: match for match in result.title_matches}
+        self.assertEqual(result.disc.number, 1)
+        self.assertEqual(by_key["scan-1:1"].feature.title, "Gallery")
+        self.assertEqual(by_key["scan-1:2"].feature.title, "Intro")
+        self.assertIn("split in from disc 2 of 'Blu-ray ALL America - Test'", " ".join(by_key["scan-1:1"].evidence))
+        self.assertIn("split into 2 piece(s) from disc 2", " ".join(result.evidence))
+
+    def test_a_group_split_reaches_across_releases(self):
+        # The chosen disc's group entry names pieces a regional release lists separately; the split
+        # comes from that release, cited even though it is listed after the chosen one.
+        america = _release(
+            name="Blu-ray ALL America - Test",
+            discs=[
+                _disc_entry(
+                    number=1, features=[_feature("Test Movie", 7200), _feature("Photo Gallery with Audio Intro", None)]
+                )
+            ],
+        )
+        europe = _release(
+            name="Blu-ray ALL Europe - Test",
+            discs=[_disc_entry(number=1, features=[_feature("Photo Gallery", 600), _feature("Audio Intro", 171)])],
+        )
+        film = _film(releases=[europe, america])  # Europe listed first; America still preferred
+        catalog = _FakeCatalog([_search_result()], {1: film})
+
+        result = match_disc(
+            make_disc(
+                [make_title(0, "Movie", duration=7200), make_title(1, "Gallery", duration=602),
+                 make_title(2, "Intro", duration=169)]
+            ),
+            catalog,
+        )
+
+        by_key = {match.scan_local_key: match for match in result.title_matches}
+        self.assertEqual(result.release.name, "Blu-ray ALL America - Test")
+        self.assertEqual(by_key["scan-1:1"].feature.title, "Photo Gallery")
+        self.assertIn("split in from disc 1 of 'Blu-ray ALL Europe - Test'", " ".join(by_key["scan-1:2"].evidence))
+        self.assertIn("split into 2 piece(s) from disc 1 of 'Blu-ray ALL Europe - Test'", " ".join(result.evidence))
+
+    def test_a_group_split_ignores_sibling_copies_without_a_runtime(self):
+        # One release carries another copy of the group without a runtime — it names nothing the
+        # split can use; the pieces come from the farther release that lists them with runtimes.
+        europe = _release(
+            name="Blu-ray ALL Europe - Test", discs=[_disc_entry(number=1, features=[_feature("Gallery with Intro", None)])]
+        )
+        japan = _release(
+            name="Blu-ray ALL Japan - Test", discs=[_disc_entry(number=1, features=[_feature("Gallery", 600), _feature("Intro", 180)])]
+        )
+        america = _release(
+            name="Blu-ray ALL America - Test",
+            discs=[_disc_entry(number=1, features=[_feature("Test Movie", 7200), _feature("Gallery with Intro", None)])],
+        )
+        film = _film(releases=[europe, japan, america])
+        catalog = _FakeCatalog([_search_result()], {1: film})
+
+        result = match_disc(
+            make_disc(
+                [make_title(0, "Movie", duration=7200), make_title(1, "Gallery", duration=600),
+                 make_title(2, "Intro", duration=180)]
+            ),
+            catalog,
+        )
+
+        self.assertEqual(result.release.name, "Blu-ray ALL America - Test")
+        self.assertEqual(result.disc.number, 1)
+        self.assertIn("split into 2 piece(s) from disc 1 of 'Blu-ray ALL Japan - Test'", " ".join(result.evidence))
+        self.assertNotIn("Europe", " ".join(result.evidence))
+
+    def test_a_group_whose_pieces_are_not_named_stays_unfilled(self):
+        # A group of trailers is not the same feature as one trailer listed separately: without
+        # stemming, "Trailers" does not name "Unreleased Teaser Trailer", so nothing splits in.
+        disc_1 = _disc_entry(number=1, features=[_feature("Test Movie", 7200), _feature("Trailers", None)])
+        disc_2 = _disc_entry(
+            number=2, is_film=False, features=[_feature("Unreleased Teaser Trailer", 101), _feature("Gag Reel", 300)]
+        )
+        film = _film(releases=[_release(discs=[disc_1, disc_2])])
+        catalog = _FakeCatalog([_search_result()], {1: film})
+
+        result = match_disc(
+            make_disc([make_title(0, "Movie", duration=7200), make_title(1, "Mystery", duration=500)]), catalog
+        )
+
+        by_key = {match.scan_local_key: match for match in result.title_matches}
+        self.assertEqual(result.disc.number, 1)
+        self.assertNotIn("split", " ".join(result.evidence))
+        self.assertIsNone(by_key["scan-1:1"].selected)
+        self.assertEqual(by_key["scan-1:1"].candidates, ())
+
+    def test_an_exact_name_fills_before_a_group_splits(self):
+        # A sibling that lists the group under its own name with a runtime fills it; the pieces the
+        # same sibling lists separately do not split in — the exact name wins.
+        disc_1 = _disc_entry(
+            number=1, features=[_feature("Test Movie", 7200), _feature("Gallery with Intro", None)]
+        )
+        disc_2 = _disc_entry(
+            number=2,
+            is_film=False,
+            features=[_feature("Gallery with Intro", 1200), _feature("Gallery", 300), _feature("Intro", 180)],
+        )
+        film = _film(releases=[_release(discs=[disc_1, disc_2])])
+        catalog = _FakeCatalog([_search_result()], {1: film})
+
+        result = match_disc(
+            make_disc([make_title(0, "Movie", duration=7200), make_title(1, "Gallery", duration=1200)]), catalog
+        )
+
+        by_key = {match.scan_local_key: match for match in result.title_matches}
+        self.assertEqual(by_key["scan-1:1"].feature.title, "Gallery with Intro")
+        self.assertIn("cross-filled", " ".join(by_key["scan-1:1"].evidence))
+        self.assertNotIn("split", " ".join(result.evidence))
+
+
+class SiblingRescueTests(unittest.TestCase):
+    def test_a_title_the_release_lists_nothing_for_is_matched_from_a_sibling(self):
+        # The chosen disc's page lists no gallery entry at all; a sibling release lists the
+        # feature, so the scan's gallery title pairs from there instead of going unmatched.
+        america = _release(
+            name="Blu-ray ALL America - Test",
+            discs=[_disc_entry(number=1, features=[_feature("Test Movie", 7200)])],
+        )
+        europe = _release(
+            name="Blu-ray ALL Europe - Test",
+            discs=[_disc_entry(number=1, features=[_feature("Gallery", 600), _feature("Intro", 171)])],
+        )
+        film = _film(releases=[america, europe])
+        catalog = _FakeCatalog([_search_result()], {1: film})
+
+        result = match_disc(
+            make_disc(
+                [make_title(0, "Movie", duration=7200), make_title(1, "Gallery", duration=602),
+                 make_title(2, "Intro", duration=169)]
+            ),
+            catalog,
+        )
+
+        by_key = {match.scan_local_key: match for match in result.title_matches}
+        self.assertEqual(result.disc.number, 1)
+        self.assertEqual(by_key["scan-1:1"].feature.title, "Gallery")
+        self.assertEqual(by_key["scan-1:1"].runtime_delta, 2)
+        self.assertIn("not on the chosen disc", " ".join(by_key["scan-1:1"].evidence))
+        self.assertIn("disc 1 of 'Blu-ray ALL Europe - Test'", " ".join(by_key["scan-1:1"].evidence))
+        self.assertEqual(by_key["scan-1:2"].feature.title, "Intro")
+        self.assertIn("2 title(s) matched from sibling discs", " ".join(result.evidence))
+
+    def test_a_sibling_feature_goes_to_the_closest_title(self):
+        # Two scan titles sit near one sibling feature; the closer takes it and the other stays
+        # unmatched — a feature is not handed to a worse fit just because it is free.
+        america = _release(
+            name="Blu-ray ALL America - Test",
+            discs=[_disc_entry(number=1, features=[_feature("Test Movie", 7200)])],
+        )
+        europe = _release(
+            name="Blu-ray ALL Europe - Test",
+            discs=[_disc_entry(number=1, features=[_feature("Gallery", 600)])],
+        )
+        film = _film(releases=[america, europe])
+        catalog = _FakeCatalog([_search_result()], {1: film})
+
+        result = match_disc(
+            make_disc(
+                [make_title(0, "Movie", duration=7200), make_title(1, "Gallery Near", duration=600),
+                 make_title(2, "Gallery Further", duration=590)]
+            ),
+            catalog,
+        )
+
+        by_key = {match.scan_local_key: match for match in result.title_matches}
+        self.assertEqual(by_key["scan-1:1"].feature.title, "Gallery")
+        self.assertEqual(by_key["scan-1:1"].runtime_delta, 0)
+        self.assertIsNone(by_key["scan-1:2"].selected)
+        self.assertIn("1 title(s) matched from sibling discs", " ".join(result.evidence))
+
+    def test_a_rescue_skips_a_feature_the_discs_listing_already_covers(self):
+        # The disc lists the gallery itself and another title holds it; a sibling's copy of the
+        # same feature is not offered to the leftover title — the listing already covers the name.
+        america = _release(
+            name="Blu-ray ALL America - Test",
+            discs=[_disc_entry(number=1, features=[_feature("Gallery", 1093)])],
+        )
+        europe = _release(
+            name="Blu-ray ALL Europe - Test",
+            discs=[_disc_entry(number=1, features=[_feature("Gallery", 1093)])],
+        )
+        film = _film(releases=[america, europe])
+        catalog = _FakeCatalog([_search_result()], {1: film})
+
+        result = match_disc(
+            make_disc([make_title(0, "Gallery One", duration=1093), make_title(1, "Gallery Two", duration=1095)]),
+            catalog,
+        )
+
+        by_key = {match.scan_local_key: match for match in result.title_matches}
+        self.assertEqual(by_key["scan-1:0"].feature.title, "Gallery")
+        self.assertEqual(by_key["scan-1:0"].runtime_delta, 0)
+        self.assertIsNone(by_key["scan-1:1"].selected)
+        self.assertIn("paired to another title", " ".join(by_key["scan-1:1"].evidence))
+        self.assertNotIn("matched from sibling", " ".join(result.evidence))
+
+    def test_an_ambiguous_sibling_choice_is_left_for_review(self):
+        # Two sibling features sit within the margin of each other for one title; runtime cannot
+        # separate them, so the title is left unresolved with both options visible.
+        america = _release(
+            name="Blu-ray ALL America - Test",
+            discs=[_disc_entry(number=1, features=[_feature("Test Movie", 7200)])],
+        )
+        europe = _release(
+            name="Blu-ray ALL Europe - Test",
+            discs=[
+                _disc_entry(number=1, features=[_feature("Gallery Part One", 600), _feature("Gallery Part Two", 604)])
+            ],
+        )
+        film = _film(releases=[america, europe])
+        catalog = _FakeCatalog([_search_result()], {1: film})
+
+        result = match_disc(
+            make_disc([make_title(0, "Movie", duration=7200), make_title(1, "Mystery", duration=602)]), catalog
+        )
+
+        match = {m.scan_local_key: m for m in result.title_matches}["scan-1:1"]
+        self.assertIsNone(match.selected)
+        self.assertEqual(len(match.candidates), 2)
+        self.assertIn("ambiguous", " ".join(match.evidence))
+
+
+# -- the precision layer ------------------------------------------------------------------------------
+
+
+def _discdb_title(index=0, description="", item_type="movie", size=None, duration=None):
+    return DiscDbTitle(
+        index=index, source_file="", segment_map="", duration_seconds=duration, size_bytes=size,
+        item_type=item_type, description=description, season=None, episode=None,
+    )
+
+
+def _pairing(key, row=(), matched_by=PAIRED_BY_SIZE):
+    row = row or _discdb_title()
+    return TitlePairing(scan_local_key=key, discdb_title=row, matched_by=matched_by)
+
+
+def _precision_match(pairings, found_by=FOUND_BY_FINGERPRINT, item_title="Test Movie", year=2020):
+    """A trusted TheDiscDbMatch shaped the way TheDiscDbCatalog.lookup returns one."""
+    item = DiscDbItem(
+        title=item_title, year=year, item_type="movie", tmdb_id="123", imdb_id="", tvdb_id="", releases=()
+    )
+    release = DiscDbRelease(title="Test release", slug="test-release", year=year, discs=())
+    disc = DiscDbDisc(name="Disc 1", format="Blu-ray", content_hash="AB12", titles=())
+    return TheDiscDbMatch(
+        item=item, release=release, disc=disc, found_by=found_by, pairings=tuple(pairings),
+        exact_size_hits=sum(1 for p in pairings if p.matched_by == PAIRED_BY_SIZE),
+    )
+
+
+class PrecisionTests(unittest.TestCase):
+    def test_a_fingerprint_hit_that_pairs_every_title_is_high(self):
+        # The page pairs only the short title; the precision layer pairs both titles exactly.
+        film = _film(releases=[_release(discs=[_disc_entry(features=[_feature("Test Movie", 7200)])])])
+        catalog = _FakeCatalog([_search_result()], {1: film})
+        precision = _precision_match(
+            [_pairing("scan-1:0"), _pairing("scan-1:1", _discdb_title(index=1, description="Making Of"))]
+        )
+
+        result = match_disc(
+            make_disc([make_title(0, "Movie", duration=7200), make_title(1, "Extra", duration=600)]),
+            catalog, precision=(precision,),
+        )
+
+        self.assertEqual(result.confidence, CONF_HIGH)
+        self.assertEqual(result.precision, precision)
+        for match in result.title_matches:
+            self.assertIsNotNone(match.precision)
+            self.assertEqual(match.selected.source, SOURCE_THEDISCDB)
+
+    def test_precision_carries_when_the_pages_disc_lists_no_features(self):
+        # The Vanilla Sky 4K case: the format-preferred page's disc 1 carries no features at all,
+        # so DVDCompare pairs nothing and the disc would stay low; the precision layer pairs it all.
+        film = _film(releases=[_release(discs=[_disc_entry(number=1, features=())])])
+        catalog = _FakeCatalog([_search_result()], {1: film})
+        precision = _precision_match([_pairing("scan-1:0")])
+
+        result = match_disc(make_disc([make_title(0, "Movie", duration=7200)]), catalog, precision=(precision,))
+
+        self.assertEqual(result.film.film_id, 1)  # the page is still the chosen one
+        self.assertEqual(result.confidence, CONF_HIGH)
+        self.assertEqual(result.title_matches[0].feature, None)
+        self.assertEqual(result.title_matches[0].selected.source, SOURCE_THEDISCDB)
+
+    def test_precision_upgrades_even_without_a_film_page(self):
+        catalog = _FakeCatalog([], {})  # DVDCompare has nothing for this disc
+        precision = _precision_match([_pairing("scan-1:0")], found_by=FOUND_BY_TITLE_SIZES)
+
+        result = match_disc(make_disc([make_title(0, "Movie", duration=7200)]), catalog, precision=(precision,))
+
+        self.assertIsNone(result.film)
+        self.assertEqual(result.confidence, CONF_HIGH)
+
+    def test_a_partial_precision_hit_lifts_none_to_low(self):
+        # No page pairs anything; the precision layer pairs one of two titles — some exact identity
+        # is worth more than nothing, but not a confident match.
+        catalog = _FakeCatalog([], {})
+        precision = _precision_match([_pairing("scan-1:0")])
+
+        result = match_disc(
+            make_disc([make_title(0, "Movie", duration=7200), make_title(1, "Mystery", duration=60)]),
+            catalog, precision=(precision,),
+        )
+
+        self.assertEqual(result.confidence, CONF_LOW)
+
+    def test_precision_lifts_but_never_lowers_the_dvdcompare_result(self):
+        # DVDCompare pairs both titles (medium); the precision layer pairs one — medium stands.
+        features = [_feature("Test Movie", 7200), _feature("Making Of", 1200)]
+        film = _film(releases=[_release(discs=[_disc_entry(features=features)])])
+        catalog = _FakeCatalog([_search_result()], {1: film})
+        precision = _precision_match([_pairing("scan-1:0")])
+
+        result = match_disc(
+            make_disc([make_title(0, "Movie", duration=7200), make_title(1, "Making Of", duration=1200)]),
+            catalog, precision=(precision,),
+        )
+
+        self.assertEqual(result.confidence, CONF_MEDIUM)
+        by_key = {match.scan_local_key: match for match in result.title_matches}
+        self.assertEqual(by_key["scan-1:0"].selected.source, SOURCE_THEDISCDB)
+        self.assertEqual(by_key["scan-1:1"].selected.source, SOURCE_DVDIGNORE)
+        # The runtime candidates stay visible behind the precision one.
+        self.assertEqual(len(by_key["scan-1:0"].candidates), 2)
+
+    def test_a_precision_hit_with_no_pairings_changes_nothing(self):
+        film = _film(releases=[_release(discs=[_disc_entry(features=[_feature("Test Movie", 7200)])])])
+        catalog = _FakeCatalog([_search_result()], {1: film})
+        precision = _precision_match([])
+
+        result = match_disc(make_disc([make_title(0, "Movie", duration=7200)]), catalog, precision=(precision,))
+
+        self.assertEqual(result.confidence, CONF_MEDIUM)
+        self.assertEqual(result.title_matches[0].selected.source, SOURCE_DVDIGNORE)
+        self.assertIsNone(result.title_matches[0].precision)
+
+    def test_the_best_candidate_wins(self):
+        # lookup ranks best-first; the matcher takes the first and ignores the rest.
+        film = _film(releases=[_release(discs=[_disc_entry(features=[_feature("Test Movie", 7200)])])])
+        catalog = _FakeCatalog([_search_result()], {1: film})
+        best = _precision_match([_pairing("scan-1:0")], item_title="Test Movie")
+        worse = _precision_match([_pairing("scan-1:0")], item_title="Other Movie")
+
+        result = match_disc(make_disc([make_title(0, "Movie", duration=7200)]), catalog, precision=(best, worse))
+
+        self.assertEqual(result.precision.item.title, "Test Movie")
 
 
 class MissHandlingTests(unittest.TestCase):

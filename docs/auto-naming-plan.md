@@ -4,11 +4,15 @@ Status: implementation plan for `docs/roadmap.md` Phase 3, detailing the pipelin
 `docs/naming-integration.md`. ShelfRip and Riplex are design references only, never
 runtime dependencies. As of 2026-12-14 the comparable-facts layer (Approach 1), the
 main-feature classifier, the DVDCompare catalog layer, the disc fingerprint +
-TheDiscDB catalog layer, the naming rules with the three layout presets, and the
-matching funnel (step 7) are built; the licensing question that gated the catalog is
-resolved — DiscPilot depends on `dvdcompare-scraper` as a runtime dependency (decision
-2026-12-13, see the evaluation below). Precision matching, classification v2 and the
-review UI have not started.
+TheDiscDB catalog layer, the naming rules with the three layout presets, the matching
+funnel (step 7), and the precision and sibling cross-fill halves of matching (step 8:
+TheDiscDB pairings outrank the runtime pairing where they hit; a disc's missing
+feature runtimes fill from the page's sibling discs, a grouped entry splits into
+the pieces a sibling lists separately, and a title the release's listing leaves
+unresolved draws from sibling features) are built; the licensing question
+that gated the catalog is resolved — DiscPilot depends on `dvdcompare-scraper` as a
+runtime dependency (decision 2026-12-13, see the evaluation below). Cross-session
+linking, classification v2 and the review UI have not started.
 
 ## Context
 
@@ -319,12 +323,17 @@ narrows the field before the next:
 **Combo discs, and combining data across siblings.** A 4K release often bundles a Blu-ray
 disc. When we meet that Blu-ray disc — which may carry the same features, or be all special
 features — we still want the 4K page and the Blu-ray disc *under that release*, not
-necessarily the standalone Blu-ray page. The bundled disc is often identical to the
-standalone page's, but not always, and runtimes are recorded unevenly: one page may list
-per-feature times and its sibling may not, or two regional releases may share the same extras
-with times on one and not the other. So matching should treat the targeted release/page as
+necessarily the standalone Blu-ray page; that targeting, and the cross-session link below,
+are the combo-specific parts and remain to be built. The data combining around them is
+not combo-specific: any page records runtimes unevenly — one disc may list a feature's
+time and a sibling not, or two regional releases may share the same extras with times on
+one and not the other. So matching should treat the targeted release/page as
 authoritative and cross-fill only missing fields (a null runtime, say) from the closest
-sibling, flagging rather than silently merging where siblings disagree. All of this resolves
+sibling, flagging rather than silently merging where siblings disagree. The targeted listing
+can also be *thinner* than the scan: when it holds nothing a scanned title can pair to, or
+everything close is already held by another title, a sibling disc's feature the listing does
+not cover by name is the next place to look — closest-first, one feature to one title, and
+every pairing citing the disc and release it came from. All of this resolves
 from data the scraper already returns — no scraper change needed.
 
 **Across sessions.** Wanting the 4K page only helps if DiscPilot is actually on it. A
@@ -576,9 +585,9 @@ functions.
    the same day.
 8. **Matching — precision and combos**: prefer the TheDiscDB fingerprint/size pairing
    when it hits (title pairing already lives in `catalog/thediscdb.py`); cross-fill
-   combo-disc siblings from the closest release, flagging disagreements; and link a disc
-   to a film page already ripped in an earlier session. Trails 7 — the funnel works
-   without it. Observed 2026-12-14 (`scripts/match_disc.py` over the Vanilla Sky folder
+   missing fields from the page's sibling discs and releases, flagging disagreements;
+   and link a disc to a film page already ripped in an earlier session. Trails 7 — the
+   funnel works without it. Observed 2026-12-14 (`scripts/match_disc.py` over the Vanilla Sky folder
    rips): none of the three DVDCompare candidate pages lists the main feature as a
    feature — the 4K page's disc 1 carries no features at all, the Blu-ray and generic
    pages list extras only — so on these pages the main feature pairs with nothing by
@@ -589,7 +598,59 @@ functions.
    longest title. The Blu-ray rip also carries
    duplicate MPLS playlists (the same content under both a descriptive and the film's
    name); the one-to-one assignment handles them, and step 9's structural rules should
-   mark them duplicate.
+   mark them duplicate. **The precision half built 2026-12-14** (first chunk of this
+   step): `match_disc` takes `precision`, the trusted TheDiscDB candidates best-first
+   exactly as `TheDiscDbCatalog.lookup` returns them — the caller computes them, because
+   fingerprinting needs the source's file layout and `DiscFacts` does not carry it. The
+   best candidate wins; a pairing that hits becomes the title's selected evidence
+   (`MatchCandidate.source = thediscdb`, ahead of the runtime candidates, which stay
+   visible), and a candidate that pairs every title lifts the disc to high confidence
+   even when the film page paired nothing — the Vanilla Sky 4K case above. A partial hit
+   floors at low; precision may lift a DVDCompare result but never lower it.
+   `scripts/match_disc.py` now runs the TheDiscDB layer alongside the funnel, with
+   fingerprinting as its primary path: a `file:` source carries its own folder and
+   fingerprints it, any other source fingerprints the folder given with `--fingerprint
+   ROOT` (the disc's mount point on Linux, the drive-letter path on Windows — a scan
+   string like "disc:0" does not say where the disc's files live), and only a source
+   with no folder to walk falls back to the title-size probe. A TheDiscDB failure is
+   reported and never sinks the run. Confirmed on a real Windows drive 2026-12-14 by
+   both methods (`--fingerprint "D:\"` and the size-probe fallback). **The sibling
+   cross-fill half built 2026-12-14** (second chunk): when the chosen disc lists a
+   feature without a runtime, the missing runtime fills from the closest sibling on the
+   same page — the chosen release's other discs first, then the page's other releases —
+   all data the scraper already returned, so no extra requests. Feature identity is the
+   normalized title (casefolded, parentheticals dropped), so a feature spelled with a
+   parenthetical on one disc and without it on a sibling is one feature. A feature fills
+   only when every sibling that names it agrees on one runtime; siblings that disagree
+   leave it unfilled and are flagged in the disc's evidence, never averaged or guessed.
+   A runtime the page lists itself is never overwritten, and a title paired to a filled
+   feature carries a note citing the sibling disc and release it came from. **The
+   group-split extension built 2026-12-14** (third chunk): a grouped entry whose title
+   names several features a sibling lists separately — the merged photo-gallery +
+   intro entry on the Vanilla Sky page, say — is replaced by those pieces, so the titles
+   the disc really carries can pair. A sibling names a piece when its title contains the
+   other's or shares at least three quarters of the shorter title's words (no stemming:
+   "Trailers" is not "Teaser Trailer"); only siblings with a runtime count, and the
+   pieces all come from the one closest sibling disc that names any of them, each
+   carrying its citation and the disc's evidence citing the split. The same chunk
+   refined the runtime ambiguity check to weigh only the features still free for a
+   title: a feature another title holds at a closer runtime is not an alternative, so
+   the intro title — 8s from the split-in intro, 6s from a trailer that a Δ0 title
+   already holds — pairs instead of going to review. **The sibling rescue built
+   2026-12-14** (fourth chunk): the likelier shape is the chosen disc's page
+   listing *no entry at all* for a feature a sibling release carries. A title the
+   release's own listing leaves unresolved — nothing within tolerance, or everything
+   close held by another title — is matched from a sibling disc's feature whose name the
+   listing does not already cover, assigned closest-first and one-to-one so a feature a
+   better-fitting title claims is not handed to a worse one, under the same ambiguity
+   margin and runtime bands, each pairing citing its disc and release. The rescue runs
+   after the disc is chosen, so disc selection still scores on each disc's own listing.
+   Verified by stripping the grouped Photo Gallery entry from the cached page and
+   re-running the funnel: the gallery and intro titles pair from the Warner release at
+   the same deltas the split produced, the deleted-scene playlists that would crowd the
+   intro keep no match, and the real page's output is unchanged — its unmatched titles
+   have no runtime-bearing sibling feature the listing does not already cover. The
+   cross-session link and the cross-page fallback remain.
 9. **Classification v2** (`classify.py`): consume the match — extras take their
    `feature_type` category instead of the "Other" fallback, and competing cuts resolve
    against what the disc actually holds — plus the structural rules that need no
@@ -641,7 +702,7 @@ Windows checkpoints per step:
 | 5 fingerprint + TheDiscDB | yes — fingerprinting is the key path to validate | `python scripts/thediscdb_lookup.py "D:\"` (or `--hash HEX`) against a real disc, plus one disc TheDiscDB does not know — confirms a real disc's content hash reaches TheDiscDB and the cache dir is writable |
 | 6 naming | yes | `python scripts/name_disc.py "disc:0"` (or `--style kodi`) — proposed names per layout preset on a real scan; exercised on Linux 2026-12-14 over the Vanilla Sky Blu-ray folder rip |
 | 7 matching funnel | yes | `python scripts/match_disc.py "disc:0"` (optionally a film-title query) — print the candidate pages, chosen release, and per-title pairing + confidence for a real disc; exercised on Linux 2026-12-14 over the Vanilla Sky folder rips; confirmed on Linux and Windows 2026-12-14 |
-| 8 precision + combos | yes | same script over a combo pack — the Vanilla Sky 4K + Blu-ray rips are the standing case |
+| 8 precision + combos | yes | same script over a combo pack — the Vanilla Sky 4K + Blu-ray rips are the standing case; the script also runs the TheDiscDB layer and shows the precision pairing per title: `file:` sources fingerprint themselves, a `disc:` source fingerprints `--fingerprint "D:\"` (or its Linux mount point), and only a source with no folder falls back to title sizes. The precision half confirmed on a real Windows drive 2026-12-14, both methods. The cross-fill and group-split halves need no new command — run the same two and read the evidence. On the Blu-ray rip the merged Photo Gallery + intro entry now splits: the evidence carries "grouped feature 'Photo Gallery with Audio Introduction …' split into 2 piece(s) from disc 1 of the Warner release", the gallery title pairs ~2s off and the intro ~8s off (the feature column shows "Photo Gallery" and "Optional introduction …"), and "Trailers" — no runtime-bearing sibling on the page — stays unfilled with no split cited; everything else matches the precision half. On the 4K rip the page's siblings carry only null-runtime copies of the group, so the run is unchanged from the precision half. The sibling rescue adds no line to either real run — verified 2026-12-14 by stripping the grouped entry from the cached page and re-running: the rescue then pairs the same two titles from the Warner release at the same deltas, and the deleted-scene playlists keep no match |
 | 9 classification v2 | yes | `python scripts/classify_disc.py "disc:0"` — now shows catalog-driven categories, not just main-feature |
 | 10a worker `analyze()` | yes | scan a disc — the message log shows a one-line match/classify summary (no UI surfacing yet) |
 | 10b read-only surfacing | yes | run the app, scan a disc, see classification + proposed names in the details pane |

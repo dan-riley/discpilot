@@ -4,6 +4,7 @@
 Usage:
     python scripts/match_disc.py "disc:0"
     python scripts/match_disc.py "disc:0" "American Pie"
+    python scripts/match_disc.py "disc:0" --fingerprint "D:\"
     python scripts/match_disc.py "file:/path/to/movie/folder" "Movie Name"
 
 This is the checkpoint entry point for the matching work (docs/auto-naming-plan.md): scan a real disc,
@@ -13,6 +14,15 @@ reliable search; without one the query is derived from the disc's label (or, fai
 title's name). Requests to dvdcompare.net are paced at 3+ seconds and film pages are cached, so a run
 on Windows confirms the site is reachable, the funnel narrows to the right page, and runtime pairing
 looks right on a real disc.
+
+The TheDiscDB precision layer runs alongside, and fingerprinting is its primary identification path:
+a 'file:' source carries its own folder and fingerprints it, while any other source fingerprints the
+folder given with --fingerprint ROOT (the disc's mount point on Linux, the drive-letter path on
+Windows) — a scan string like "disc:0" does not say where the disc's files live. With no folder to
+walk, or a folder without a fingerprintable layout, the lookup falls back to the title-size probe,
+which the scan alone supports. A precision hit shows as the selected evidence for the titles it
+paired exactly, and lifts the disc confidence when it pairs all of them. A TheDiscDB failure never
+sinks the run — it is reported and the DVDCompare match proceeds without it.
 """
 import os
 import sys
@@ -25,8 +35,10 @@ sys.path.insert(0, os.path.join(_ROOT, "makemkvcon-guiserver"))
 from discpilot.catalog.base import CatalogError
 from discpilot.catalog.cache import FileCache, default_cache_dir
 from discpilot.catalog.dvdcompare import DvdCompareCatalog
+from discpilot.catalog.thediscdb import PAIRED_BY_SIZE, TheDiscDbCatalog
 from discpilot.discinfo import disc_facts
 from discpilot.engine.adapter import EngineAdapter
+from discpilot.fingerprint import fingerprint_disc
 from discpilot.matcher import match_disc
 
 
@@ -63,13 +75,73 @@ def _match_rows(disc, match):
                 feature = "(ambiguous: {} option{})".format(len(tm.candidates), "" if len(tm.candidates) == 1 else "s")
         delta = "{:d}s".format(tm.runtime_delta) if tm.runtime_delta is not None else "-"
         confidence = "{:.2f}".format(tm.selected.confidence) if tm.selected is not None and tm.selected.confidence is not None else "-"
+        if tm.precision is not None:
+            row = tm.precision.discdb_title
+            how = "size" if tm.precision.matched_by == PAIRED_BY_SIZE else "dur+m2ts"
+            discdb = "{} ({:d}) via {:s}".format(row.item_type or "?", row.index, how)
+        else:
+            discdb = "-"
         rows.append((title.make_mkv_number, title.original_name, feature,
-                     _format_duration(title.duration_seconds), delta, confidence))
+                     _format_duration(title.duration_seconds), delta, confidence, discdb))
     return rows
+
+
+def _precision_lookup(source, facts, cache, fingerprint_root=None):
+    """Trusted TheDiscDB candidates for the disc, best-first; () on a miss or a failure.
+
+    Fingerprinting is the primary identification path — TheDiscDbCatalog.lookup tries it first and
+    falls back to the title-size probe only when it is absent or finds nothing. A 'file:' source
+    carries its own folder, so it fingerprints itself; any other source fingerprints the folder
+    given with --fingerprint ROOT, since a scan string like "disc:0" does not say where the disc's
+    files live. With no folder to walk, the lookup runs on title sizes alone — the scan already
+    carries them. A failure here is reported and never fatal: the precision layer upgrades the
+    match when it hits, and its absence must not sink the DVDCompare result.
+    """
+    source_kind, _, remainder = source.partition(":")
+    root = fingerprint_root or (remainder if source_kind == "file" else "")
+    fingerprint = None
+    if root:
+        fingerprint = fingerprint_disc(root)
+        if fingerprint is None:
+            print("TheDiscDB: no fingerprintable layout under {:s}; falling back to title sizes".format(root),
+                  file=sys.stderr)
+    else:
+        print("TheDiscDB: no folder to fingerprint ({:s} source; pass --fingerprint ROOT for a disc); "
+              "looking up by title sizes".format(source_kind), file=sys.stderr)
+    catalog = TheDiscDbCatalog(cache=cache)
+    try:
+        return catalog.lookup(facts, fingerprint=fingerprint)
+    except CatalogError as error:
+        print("TheDiscDB lookup failed: {:s} — continuing without the precision layer".format(error),
+              file=sys.stderr)
+        return ()
+
+
+def _print_precision(match):
+    winner = match.precision
+    if winner is None:
+        print("TheDiscDB: no candidate disc")
+        print()
+        return
+    item = winner.item
+    year = str(item.year) if item.year is not None else "????"
+    print("TheDiscDB: {:s} ({:s}) [{:s}] found by {:s}".format(item.title, year, item.item_type or "?", winner.found_by))
+    print("  tmdb {:s} imdb {:s} tvdb {:s}".format(item.tmdb_id or "-", item.imdb_id or "-", item.tvdb_id or "-"))
+    print("  release: {:s} — disc: {:s} ({:s})".format(winner.release.title, winner.disc.name, winner.disc.format))
+    print("  {:d} exact size hit(s), {:d} title pairing(s)".format(winner.exact_size_hits, len(winner.pairings)))
+    print()
 
 
 def main(argv):
     args = argv[1:]
+    fingerprint_root = None
+    if "--fingerprint" in args:
+        index = args.index("--fingerprint")
+        if index + 1 >= len(args):
+            print(__doc__)
+            return 2
+        fingerprint_root = args[index + 1]
+        args = args[:index] + args[index + 2:]
     if not args or len(args) > 2:
         print(__doc__)
         return 2
@@ -92,9 +164,10 @@ def main(argv):
     cache = FileCache(default_cache_dir())
     print("cache: {}".format(cache.root))
     catalog = DvdCompareCatalog(cache=cache)
+    precision = _precision_lookup(source, facts, cache, fingerprint_root)
 
     try:
-        match = match_disc(facts, catalog, query=query)
+        match = match_disc(facts, catalog, query=query, precision=precision)
     except CatalogError as error:
         print("match failed: {:s}".format(str(error)), file=sys.stderr)
         return 1
@@ -102,6 +175,7 @@ def main(argv):
     print("query: {:s}".format(match.query or "(none derived)"))
     print("confidence: {:s}".format(match.confidence))
     print()
+    _print_precision(match)
 
     if match.film is not None:
         _print_candidates(match)
@@ -115,12 +189,13 @@ def main(argv):
             print("  disc: {:d} ({:s})".format(match.disc.number, match.disc.format))
         print()
 
-    header = "{:<4} {:<30} {:<30} {:>9} {:>6} {:>5}".format("#", "Scanned title", "Matched feature", "Runtime", "Delta", "Conf")
+    header = "{:<4} {:<30} {:<30} {:>9} {:>6} {:>5} {:<20}".format(
+        "#", "Scanned title", "Matched feature", "Runtime", "Delta", "Conf", "TheDiscDB")
     print(header)
     print("-" * len(header))
-    for number, original, feature, runtime, delta, confidence in _match_rows(facts, match):
-        print("{:<4d} {:<30.30} {:<30.30} {:>9} {:>6} {:>5}".format(
-            number, original, feature, runtime, delta, confidence))
+    for number, original, feature, runtime, delta, confidence, discdb in _match_rows(facts, match):
+        print("{:<4d} {:<30.30} {:<30.30} {:>9} {:>6} {:>5} {:<20.20}".format(
+            number, original, feature, runtime, delta, confidence, discdb))
     print()
 
     if match.evidence:
