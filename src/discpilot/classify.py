@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from typing import Dict, FrozenSet, List, Optional, Tuple
 
 from .discinfo import DiscFacts, TitleFacts
+from .matcher import MatchCandidate
 
 # -- categories and selection recommendations ---------------------------------------
 
@@ -31,20 +32,6 @@ EPISODE_CLUSTER_TOLERANCE = 0.05
 
 
 # -- assessment results ----------------------------------------------------------------
-
-
-@dataclass(frozen=True)
-class MatchCandidate:
-    """One match of a title against a catalog or fingerprint.
-
-    Produced by the matching layer (docs/auto-naming-plan.md item 5), not by classification:
-    `source` is one of "thediscdb", "fingerprint", "dvdcompare", "runtime", and `label` names
-    what was matched. Classification leaves the match fields empty for now.
-    """
-
-    source: str
-    label: str
-    confidence: Optional[float] = None
 
 
 @dataclass(frozen=True)

@@ -4,8 +4,8 @@ import tempfile
 import unittest
 from dataclasses import replace
 
+from builders import make_disc, make_title
 from discpilot.classify import EXTRA, KEEP, MAIN_FEATURE, REVIEW, TitleAssessment, classify_disc
-from discpilot.discinfo import DiscFacts, TitleFacts, VideoFacts
 from discpilot.naming import (
     JELLYFIN,
     KODI,
@@ -25,30 +25,10 @@ from discpilot.naming import (
 )
 
 
-def _title(number=0, name="Title", duration=7200, source=""):
-    return TitleFacts(
-        scan_local_key="scan-1:{:d}".format(number),
-        make_mkv_number=number,
-        original_name=name,
-        duration_seconds=duration,
-        size_bytes=None,
-        chapter_count=None,
-        source_file=source,
-        segment_map="",
-        video=VideoFacts(resolution="1920x1080"),
-        audio_tracks=(),
-        subtitle_tracks=(),
-    )
-
-
-def _disc(titles, label=""):
-    return DiscFacts(scan_id="scan-1", source_kind="disc", disc_label=label, disc_type="BD", titles=tuple(titles))
-
-
 def _assessments(titles, categories=None):
     """Assessments for the titles; categories defaults to classify_disc's own answer."""
     if categories is None:
-        disc = _disc(titles)
+        disc = make_disc(titles)
         return classify_disc(disc)
     return tuple(
         TitleAssessment(
@@ -115,7 +95,7 @@ class SanitizeTests(unittest.TestCase):
 
 class FolderAndStemTests(unittest.TestCase):
     def test_plex_folder_carries_the_year_and_id(self):
-        disc = _disc([_title(0, "Movie")], label="MOVIE")
+        disc = make_disc([make_title(0, "Movie")], label="MOVIE")
         work = WorkInfo(title="Movie", year=1999, external_id="603")
 
         naming = propose_names(disc, _assessments(disc.titles), PLEX, work)
@@ -124,7 +104,7 @@ class FolderAndStemTests(unittest.TestCase):
         self.assertEqual(naming.proposals[0].filename_stem, "Movie (1999)")
 
     def test_jellyfin_folder_uses_its_own_id_tag(self):
-        disc = _disc([_title(0, "Movie")], label="MOVIE")
+        disc = make_disc([make_title(0, "Movie")], label="MOVIE")
         work = WorkInfo(title="Movie", year=1999, external_id="603")
 
         naming = propose_names(disc, _assessments(disc.titles), JELLYFIN, work)
@@ -132,7 +112,7 @@ class FolderAndStemTests(unittest.TestCase):
         self.assertEqual(naming.folder, "Movie (1999) [tmdbid-603]")
 
     def test_kodi_has_no_id_tag(self):
-        disc = _disc([_title(0, "Movie")], label="MOVIE")
+        disc = make_disc([make_title(0, "Movie")], label="MOVIE")
         work = WorkInfo(title="Movie", year=1999, external_id="603")
 
         naming = propose_names(disc, _assessments(disc.titles), KODI, work)
@@ -140,7 +120,7 @@ class FolderAndStemTests(unittest.TestCase):
         self.assertEqual(naming.folder, "Movie (1999)")
 
     def test_an_unknown_year_leaves_no_empty_parentheses(self):
-        disc = _disc([_title(0, "Movie")], label="MOVIE")
+        disc = make_disc([make_title(0, "Movie")], label="MOVIE")
 
         naming = propose_names(disc, _assessments(disc.titles), PLEX)
 
@@ -148,7 +128,7 @@ class FolderAndStemTests(unittest.TestCase):
         self.assertEqual(naming.proposals[0].filename_stem, "MOVIE")
 
     def test_editions_land_in_the_file_name_only(self):
-        disc = _disc([_title(0, "Movie")], label="MOVIE")
+        disc = make_disc([make_title(0, "Movie")], label="MOVIE")
         work = WorkInfo(title="Movie", year=1999, edition="Extended")
 
         plex = propose_names(disc, _assessments(disc.titles), PLEX, work)
@@ -161,7 +141,7 @@ class FolderAndStemTests(unittest.TestCase):
 
 class FallbackNameTests(unittest.TestCase):
     def test_without_identification_the_disc_label_names_the_film(self):
-        disc = _disc([_title(0, "Main"), _title(1, "Making Of", duration=1800)])
+        disc = make_disc([make_title(0, "Main"), make_title(1, "Making Of", duration=1800)])
 
         naming = propose_names(disc, _assessments(disc.titles), PLEX, None)
 
@@ -170,7 +150,7 @@ class FallbackNameTests(unittest.TestCase):
         self.assertIn("no identification", " ".join(naming.proposals[0].evidence))
 
     def test_the_disc_label_wins_over_the_main_feature_name(self):
-        disc = _disc([_title(0, "Main")], label="SOME_MOVIE")
+        disc = make_disc([make_title(0, "Main")], label="SOME_MOVIE")
 
         naming = propose_names(disc, _assessments(disc.titles), KODI)
 
@@ -180,7 +160,7 @@ class FallbackNameTests(unittest.TestCase):
 
 class ExtrasTests(unittest.TestCase):
     def test_extras_file_in_category_folders_elsewhere_and_one_extras_folder_for_kodi(self):
-        disc = _disc([_title(0, "Movie"), _title(1, "Making Of", duration=1800)])
+        disc = make_disc([make_title(0, "Movie"), make_title(1, "Making Of", duration=1800)])
         assessments = _assessments(disc.titles)
 
         plex = propose_names(disc, assessments, PLEX)
@@ -191,7 +171,7 @@ class ExtrasTests(unittest.TestCase):
 
     def test_suffix_style_files_extras_next_to_the_film(self):
         style = replace(PLEX, extras_style=SUFFIX)
-        disc = _disc([_title(0, "Movie"), _title(1, "Making Of", duration=1800)])
+        disc = make_disc([make_title(0, "Movie"), make_title(1, "Making Of", duration=1800)])
 
         naming = propose_names(disc, _assessments(disc.titles), style)
 
@@ -199,7 +179,7 @@ class ExtrasTests(unittest.TestCase):
         self.assertEqual(naming.proposals[1].filename_stem, "Making Of-other")
 
     def test_extras_keep_their_working_name(self):
-        disc = _disc([_title(0, "Movie"), _title(1, "SF_02_AltEnding", duration=600)])
+        disc = make_disc([make_title(0, "Movie"), make_title(1, "SF_02_AltEnding", duration=600)])
 
         naming = propose_names(disc, _assessments(disc.titles), PLEX)
 
@@ -216,7 +196,7 @@ class ExtrasTests(unittest.TestCase):
 
 class CollisionTests(unittest.TestCase):
     def test_two_titles_with_one_name_get_distinct_stems(self):
-        disc = _disc([_title(0, "Movie", duration=7200), _title(1, "Movie", duration=8100)])
+        disc = make_disc([make_title(0, "Movie", duration=7200), make_title(1, "Movie", duration=8100)])
         # Both feature-length: the classifier leaves the cuts unresolved, so both are main
         # features and propose the same stem until the user decides.
         assessments = _assessments(disc.titles)
@@ -229,11 +209,11 @@ class CollisionTests(unittest.TestCase):
         self.assertIn("collision", " ".join(naming.proposals[1].evidence))
 
     def test_repeated_collisions_take_their_title_numbers(self):
-        disc = _disc([
-            _title(0, "Movie"),
-            _title(1, "Making Of", duration=1800),
-            _title(2, "Making Of", duration=1700),
-            _title(3, "Making Of", duration=1600),
+        disc = make_disc([
+            make_title(0, "Movie"),
+            make_title(1, "Making Of", duration=1800),
+            make_title(2, "Making Of", duration=1700),
+            make_title(3, "Making Of", duration=1600),
         ])
 
         naming = propose_names(disc, _assessments(disc.titles), PLEX)
@@ -242,10 +222,10 @@ class CollisionTests(unittest.TestCase):
         self.assertEqual(stems, ["Making Of", "Making Of_t02", "Making Of_t03"])
 
     def test_collisions_are_case_insensitive(self):
-        disc = _disc([
-            _title(0, "Movie"),
-            _title(1, "Making Of", duration=1800),
-            _title(2, "MAKING OF", duration=1200),
+        disc = make_disc([
+            make_title(0, "Movie"),
+            make_title(1, "Making Of", duration=1800),
+            make_title(2, "MAKING OF", duration=1200),
         ])
 
         naming = propose_names(disc, _assessments(disc.titles), PLEX)
@@ -257,10 +237,10 @@ class CollisionTests(unittest.TestCase):
 
     def test_title_numbers_past_99_are_not_capped(self):
         # {:02d} pads to at least two digits; a 100+ title disc must still get unique names.
-        disc = _disc([
-            _title(0, "Movie"),
-            _title(100, "Making Of", duration=1800),
-            _title(101, "Making Of", duration=1700),
+        disc = make_disc([
+            make_title(0, "Movie"),
+            make_title(100, "Making Of", duration=1800),
+            make_title(101, "Making Of", duration=1700),
         ])
 
         naming = propose_names(disc, _assessments(disc.titles), PLEX)
@@ -269,7 +249,7 @@ class CollisionTests(unittest.TestCase):
         self.assertEqual(naming.proposals[2].filename_stem, "Making Of_t101")
 
     def test_a_nameless_title_keeps_its_number(self):
-        disc = _disc([_title(0, "Movie"), _title(7, "", duration=1800)])
+        disc = make_disc([make_title(0, "Movie"), make_title(7, "", duration=1800)])
 
         naming = propose_names(disc, _assessments(disc.titles), PLEX)
 
@@ -279,13 +259,13 @@ class CollisionTests(unittest.TestCase):
 
 class ProposeNamesContractTests(unittest.TestCase):
     def test_one_assessment_per_title_is_required(self):
-        disc = _disc([_title(0), _title(1)])
+        disc = make_disc([make_title(0), make_title(1)])
 
         with self.assertRaises(ValueError):
             propose_names(disc, _assessments(disc.titles)[:1], PLEX)
 
     def test_proposals_carry_the_scan_local_keys_and_classifications(self):
-        disc = _disc([_title(0, "Movie"), _title(1, "Making Of", duration=1800)])
+        disc = make_disc([make_title(0, "Movie"), make_title(1, "Making Of", duration=1800)])
         assessments = _assessments(disc.titles)
 
         naming = propose_names(disc, assessments, PLEX)
@@ -294,7 +274,7 @@ class ProposeNamesContractTests(unittest.TestCase):
         self.assertEqual([p.category for p in naming.proposals], [a.classification for a in assessments])
 
     def test_the_disc_naming_names_its_style(self):
-        disc = _disc([_title(0, "Movie")], label="MOVIE")
+        disc = make_disc([make_title(0, "Movie")], label="MOVIE")
 
         naming = propose_names(disc, _assessments(disc.titles), KODI)
 
@@ -308,7 +288,7 @@ class DetectExistingTests(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.root, True)
 
     def _naming(self):
-        disc = _disc([_title(0, "Movie"), _title(1, "Making Of", duration=1800)])
+        disc = make_disc([make_title(0, "Movie"), make_title(1, "Making Of", duration=1800)])
         return propose_names(disc, _assessments(disc.titles), PLEX)
 
     def test_an_existing_file_is_reported(self):

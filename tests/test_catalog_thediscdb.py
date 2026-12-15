@@ -12,6 +12,7 @@ from typing import Any, Dict, List, Sequence
 
 import httpx
 
+from builders import make_disc, make_title
 from discpilot.catalog.base import CatalogUnavailable
 from discpilot.catalog.cache import FileCache
 from discpilot.catalog.thediscdb import (
@@ -91,24 +92,22 @@ def _our_title(
     source_file="",
     segment_map="",
 ) -> TitleFacts:
-    number = int(key.rsplit(":", 1)[1])
-    return TitleFacts(
-        scan_local_key=key,
-        make_mkv_number=number,
-        original_name="Title {:d}".format(number),
-        duration_seconds=duration_seconds,
-        size_bytes=size_bytes,
-        chapter_count=None,
-        source_file=source_file,
+    scan_id, number = key.split(":", 1)
+    return make_title(
+        int(number),
+        "Title {:d}".format(int(number)),
+        duration=duration_seconds,
+        size=size_bytes,
+        source=source_file,
         segment_map=segment_map,
+        chapters=None,
         video=None,
-        audio_tracks=(),
-        subtitle_tracks=(),
+        scan_id=scan_id,
     )
 
 
 def _disc(titles: Sequence[TitleFacts], scan_id="scan-1") -> DiscFacts:
-    return DiscFacts(scan_id=scan_id, source_kind="disc", disc_label="", disc_type="", titles=tuple(titles))
+    return make_disc(titles, scan_id=scan_id)
 
 
 def _db_title(

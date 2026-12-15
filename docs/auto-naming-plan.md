@@ -4,10 +4,11 @@ Status: implementation plan for `docs/roadmap.md` Phase 3, detailing the pipelin
 `docs/naming-integration.md`. ShelfRip and Riplex are design references only, never
 runtime dependencies. As of 2026-12-14 the comparable-facts layer (Approach 1), the
 main-feature classifier, the DVDCompare catalog layer, the disc fingerprint +
-TheDiscDB catalog layer, and the naming rules with the three layout presets are built;
-the licensing question that gated the catalog is resolved — DiscPilot depends on
-`dvdcompare-scraper` as a runtime dependency (decision 2026-12-13, see the evaluation
-below). Matching and the review UI have not started.
+TheDiscDB catalog layer, the naming rules with the three layout presets, and the
+matching funnel (step 7) are built; the licensing question that gated the catalog is
+resolved — DiscPilot depends on `dvdcompare-scraper` as a runtime dependency (decision
+2026-12-13, see the evaluation below). Precision matching, classification v2 and the
+review UI have not started.
 
 ## Context
 
@@ -145,6 +146,7 @@ src/discpilot/
         thediscdb.py   # GraphQL client  [BUILT]
         tmdb.py        # optional enrichment
         cache.py       # shared TTL cache  [BUILT]
+    matcher.py         # match a scanned disc to a catalog release + features
     classify.py        # title classification + selection recommendations  [BUILT, main feature only]
     naming.py          # name proposals + layout presets  [BUILT, proposals only]
     review.py          # assessment/proposal state shared with the UI
@@ -179,6 +181,18 @@ Also parse the disc volume label into a title candidate. ShelfRip's `label_key()
 is a film — so `THE_SANTA_CLAUSE_2` is not mistaken for disc 2 of `THE_SANTA_CLAUSE`.
 Implemented already as `label_key()` in `discinfo.py`.
 
+**Scan completeness depends on MakeMKV's minimum-length setting.** The adapter opens
+the session without `min_length` (`engine/adapter.py:398`), so a scan inherits the
+user's `dvd_MinimumTitleLength` — 30 seconds by default in `settings.conf`. Windows
+testing 2026-12-14 confirmed the default hides real titles: dropping it to 20 seconds
+revealed the Blu-ray's missing short titles. guiserver already supports a per-session
+floor — `Session.open(source, min_length)` sends `SetSettingInt`, and session settings
+"last only for this session and are never saved" (`session.py:157`) — so DiscPilot can
+request a lower floor without touching the user's MakeMKV configuration. Open question:
+what floor DiscPilot should ask for (and whether it is a setting of its own); decides
+with the step-10a wiring or sooner as a small adapter change. Note the other direction
+already on record: raising the floor skips a title that makes engine 1.18.4 loop.
+
 ### 2. Catalog layer (`catalog/`)
 
 All network access lives here, behind one interface, so the DVDCompare decision stays
@@ -190,18 +204,53 @@ releases → discs → features with `runtime_seconds` and `feature_type`. Rate-
 respect dvdcompare.net (the library already pauses 2–3s; `THIRD_PARTY_NOTICES.md:176`
 notes the 3s rule).
 
-**Known gap — the parser reads only the "Extras:" section.** `parse_film_page` scans each
-release's sections and stops at the first whose label contains "Extras:"; every other
-section is dropped. The confirmed casualty is "Commentaries": dvdcompare carries the
-commentary labels there, and a MakeMKV scan never names a commentary track (at best it
-flags one), so naming commentaries needs that section parsed. Commentary naming is a
-priority, on par with the other catalog features — this needs fixing, not just noting.
-And because any non-"Extras:" section is dropped, commentaries are a known unknown rather
-than the only one; there may be other sections (audio/subtitle specs, trivia, and so on)
-we are not seeing. A survey of real pages — enumerate every section label and what the
-parser keeps — would answer what else is missing. Fixing this means changing
-dvdcompare-scraper itself (a fork or an upstream PR) or writing a replacement client — not
-bolting a second parser onto the library for the missing sections, which would mean running
+**Known gaps in the `dvdcompare-scraper` parser — surveyed 2026-12-14** over the raw
+HTML of the three Vanilla Sky film pages (fids 2318, 31379, 64947) plus the Blade
+Runner (43651), Apocalypse Now (51435) and LOTR (55880) 4K pages, as this section
+asked. Two parser gaps, both confirmed against real pages:
+
+1. *Only the "Extras:" section enters the model.* `parse_film_page` parses the first
+   section whose label contains "Extras:" and stops; the other labeled sections have
+   no fields in the model at all. The survey enumerated what a release actually
+   carries: `Commentaries:`, `Extras:`, `Subtitles:`, `Aspect Ratio:`, `Picture
+   Format:`, `TV System:`, `Soundtrack(s):`, `Case type:`, `Notes:`, `Easter eggs:`,
+   `HDR:` (4K pages), plus release-header and credit lines. Commentary often survives because
+   contributors also list it inside Extras — verified, fid 64947's commentary is a
+   parsed feature — and is lost only when it sits solely in the standalone
+   `Commentaries:` section — verified, fid 2318 and fid 31379's America release. A
+   MakeMKV scan never names a commentary track, so naming commentaries needs that
+   section parsed; commentary naming stays a priority.
+2. *Multi-runtime entries defeat the runtime regex.* `parse_feature_line` matches a
+   single `(M:SS)` / `(H:MM:SS)` / `(NNN mins)`; the real entry "Photo Gallery with
+   Audio Introduction ... (2:43 + 18:15)" parses to `runtime_seconds=None` with the
+   runtimes stuck in the title text, while the disc carries the two parts as separate
+   titles. The fix should expose a parts list, not a sum or a first-part pick.
+
+**What the catalog can and cannot pair** (survey, with same-day corrections): a
+commentary is **an audio track of the main feature's title, not a separate disc
+title**, and its entries carry no runtimes — there is no title to pair, and
+identifying the track is best-effort: the engine's commentary flag and any
+descriptive track name are often absent, and without either a commentary is
+indistinguishable from an ordinary audio track. The catalog section's value is the
+label to name the track with when identification succeeds. The main feature's
+runtime is **contributor-dependent**, not universally absent: the LOTR page lists
+"The Film - Theatrical Version" (2:58:25) and both Extended parts with times, while
+the three Vanilla Sky pages and the Blade Runner and Apocalypse Now pages carry
+`* The Film` / "The Film (...)" entries with no times. When a page lists times,
+runtime pairing can carry the main feature; when it does not, nothing from DVDCompare
+can — and TheDiscDB (step 8) closes that gap only for the fraction of discs it knows,
+so duration-based classification remains the everyday fallback.
+
+**Decision 2026-12-14: a fork or upstream PR, eventually — not now.** DiscPilot
+proceeds in the meantime with each gap's honest interim behaviour: the main feature
+pairs by runtime only when the page happens to list it (duration-based classification
+carries it otherwise, and TheDiscDB upgrades only discs it knows); commentary, being
+an audio track rather than a title, never enters title pairing (identification stays
+best-effort on engine flags and track names, and the naming label waits for the
+scraper fix); and a multi-runtime entry leaves its part titles unmatched. When the
+fix is picked up it is additive — parse every labeled section (commentaries as their
+own list, the spec sections kept as raw text), and expose `+`-joined runtimes as a
+parts list — not a second parser bolted onto the library, which would mean running
 two scrapers and keeping them in sync.
 
 **TheDiscDB** (opportunistic precision): fingerprint lookup, then a title-size fallback.
@@ -247,6 +296,8 @@ sensible starting point — 7 days for TMDb, 30 for DVDCompare — with namespac
 invalidation so a parser change does not serve stale parses.
 
 ### 3. Matching and release selection
+
+*Scheduled as steps 7–8 in Order of work; this section is the design they implement.*
 
 The catalog turns a scanned disc into a confirmed match. It is a funnel, and each step
 narrows the field before the next:
@@ -432,7 +483,7 @@ All network work runs on the existing `EngineWorker` QThread so the UI never blo
 
 ## Files
 
-New: `fingerprint.py`, `naming.py`, `review.py`, and the rest of `catalog/`
+New: `fingerprint.py`, `naming.py`, `matcher.py`, `review.py`, and the rest of `catalog/`
 (`thediscdb.py`, `tmdb.py`), plus `tests/fixtures/*.json`. Built so far: `discinfo.py`
 with `tests/test_discinfo.py` (Approach 1), `classify.py` with `tests/test_classifier.py`
 (main-feature scope), `catalog/base.py`, `catalog/cache.py`, and `catalog/dvdcompare.py`
@@ -497,7 +548,8 @@ functions.
    (synchronous adapter: per-lookup `asyncio.run()`, 3s pacing, 30-day film cache),
    and the `scripts/dvdcompare_lookup.py` checkpoint. TMDb remains.
 4. Classification and selection recommendations — main-feature scope built 2026-12-12
-   (`classify.py`, `scripts/classify_disc.py`); the rest waits for catalog matching.
+   (`classify.py`, `scripts/classify_disc.py`); the rest is scheduled at step 9, once
+   matching lands.
 5. TheDiscDB client + fingerprint, as the precision layer — **complete** 2026-12-13:
    `fingerprint.py` (the MD5-over-file-sizes content hash for BDMV/STREAM and VIDEO_TS,
    plus the DVD legacy hash), `catalog/thediscdb.py` (GraphQL fingerprint + title-size
@@ -510,8 +562,57 @@ functions.
    (Jellyfin/Kodi/Plex presets, `WorkInfo`, `NameProposal`, filename safety with reserved
    names, collision dedup and existing-file detection) with `tests/test_naming.py` and the
    `scripts/name_disc.py` checkpoint. Matching and the review UI consume these.
-7. Review UI, wired so nothing reaches the rip plan unaccepted.
-8. Real-disc validation and the coverage measurement.
+7. **Matching — the DVDCompare funnel** (`matcher.py`) — **built** 2026-12-14: search
+   the disc's title to candidate film pages, filter by the scan's format (UHD/BD/DVD,
+   inferred from the longest title's video resolution because `disc_type` is unpopulated
+   in the pipeline), pick a release (American first), pick the disc that fits the titles
+   best, and pair titles to features by runtime — the funnel Approach 3 describes.
+   Greedy closest-first one-to-one assignment; equidistant features stay unresolved;
+   disc confidence caps at medium because DVDCompare pairing is runtime-only.
+   `MatchCandidate` moved from `classify.py` into `matcher.py` so classification can
+   import it and the dependency graph stays acyclic. `tests/test_matcher.py` and the
+   `scripts/match_disc.py` checkpoint. Exercised 2026-12-14 on Linux over both Vanilla
+   Sky folder rips — findings feed step 8 — and confirmed working on Linux and Windows
+   the same day.
+8. **Matching — precision and combos**: prefer the TheDiscDB fingerprint/size pairing
+   when it hits (title pairing already lives in `catalog/thediscdb.py`); cross-fill
+   combo-disc siblings from the closest release, flagging disagreements; and link a disc
+   to a film page already ripped in an earlier session. Trails 7 — the funnel works
+   without it. Observed 2026-12-14 (`scripts/match_disc.py` over the Vanilla Sky folder
+   rips): none of the three DVDCompare candidate pages lists the main feature as a
+   feature — the 4K page's disc 1 carries no features at all, the Blu-ray and generic
+   pages list extras only — so on these pages the main feature pairs with nothing by
+   runtime and the disc stays low confidence even when every extra pairs exactly. TheDiscDB's
+   per-title pairing upgrades a disc only for the fraction it knows; for the rest,
+   duration-based classification (step 9) remains the fallback. Also worth
+   considering a cross-page fallback when the format-preferred page cannot pair the
+   longest title. The Blu-ray rip also carries
+   duplicate MPLS playlists (the same content under both a descriptive and the film's
+   name); the one-to-one assignment handles them, and step 9's structural rules should
+   mark them duplicate.
+9. **Classification v2** (`classify.py`): consume the match — extras take their
+   `feature_type` category instead of the "Other" fallback, and competing cuts resolve
+   against what the disc actually holds — plus the structural rules that need no
+   identification (duplicate, play-all, clutter). Keeps the `TitleAssessment` shape.
+10. **Pipeline wiring — the UI bridge**, split so the risky backend and the UI land
+    separately:
+    a. **`analyze()` on the worker (no UI):** a slot on the existing `EngineWorker` QThread
+       that runs discinfo → catalog → match → classify → name and emits one `DiscAnalysis`
+       result, bridging the library's async with a per-lookup `asyncio.run()`. The result
+       type is the stable contract the UI consumes — not a stub, so there is no temp
+       plumbing to rip out. A one-line match/classify summary goes to the existing message
+       log as the Windows checkpoint. No `review.py` yet.
+    b. **Read-only surfacing (tiny UI):** connect to that result and show classification +
+       proposed names as rows in the *existing details pane* — no new columns, widgets, or
+       panel. This makes the pipeline visible in the app without building the review panel.
+11. **Review UI — the review panel + `review.py`:** a `review.py` holding assessment/proposal
+    state with accepted-vs-proposed tracking, and a per-title review panel: accept, edit,
+    keep the original, resolve an ambiguous match, or leave it unknown
+    (`docs/architecture.md:174-177`).
+12. **Review UI — settings and rip gating**: the Metadata / Naming / Output settings dialog
+    (TMDb key optional — the app is fully usable without one), and `_rip_edits()` carrying
+    only accepted values so nothing reaches the rip plan unaccepted.
+13. Real-disc validation and the coverage measurement.
 
 ## Cadence: chunks and Windows checkpoints
 
@@ -539,4 +640,10 @@ Windows checkpoints per step:
 | 4 classification | yes, via a diagnostic entry point | `python scripts/classify_disc.py "disc:0"` — scan a real disc, print assessments without the UI |
 | 5 fingerprint + TheDiscDB | yes — fingerprinting is the key path to validate | `python scripts/thediscdb_lookup.py "D:\"` (or `--hash HEX`) against a real disc, plus one disc TheDiscDB does not know — confirms a real disc's content hash reaches TheDiscDB and the cache dir is writable |
 | 6 naming | yes | `python scripts/name_disc.py "disc:0"` (or `--style kodi`) — proposed names per layout preset on a real scan; exercised on Linux 2026-12-14 over the Vanilla Sky Blu-ray folder rip |
-| 7 review UI | yes — the acceptance milestone | full scan → review → rip on Windows/MakeMKV 1.18.4 |
+| 7 matching funnel | yes | `python scripts/match_disc.py "disc:0"` (optionally a film-title query) — print the candidate pages, chosen release, and per-title pairing + confidence for a real disc; exercised on Linux 2026-12-14 over the Vanilla Sky folder rips; confirmed on Linux and Windows 2026-12-14 |
+| 8 precision + combos | yes | same script over a combo pack — the Vanilla Sky 4K + Blu-ray rips are the standing case |
+| 9 classification v2 | yes | `python scripts/classify_disc.py "disc:0"` — now shows catalog-driven categories, not just main-feature |
+| 10a worker `analyze()` | yes | scan a disc — the message log shows a one-line match/classify summary (no UI surfacing yet) |
+| 10b read-only surfacing | yes | run the app, scan a disc, see classification + proposed names in the details pane |
+| 11 review panel | yes | accept / edit / resolve in the UI |
+| 12 settings + gating | yes — the acceptance milestone | full scan → review → rip with accepted-only names on Windows/MakeMKV 1.18.4 |
