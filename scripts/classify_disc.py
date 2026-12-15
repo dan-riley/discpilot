@@ -45,7 +45,7 @@ def main(argv):
     try:
         titles = adapter.scan(source)
     except Exception as error:  # diagnostics should report, not traceback
-        print("scan failed: {:s}".format(error), file=sys.stderr)
+        print("scan failed: {:s}".format(str(error)), file=sys.stderr)
         return 1
     finally:
         adapter.close()

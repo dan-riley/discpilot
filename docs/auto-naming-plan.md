@@ -2,12 +2,12 @@
 
 Status: implementation plan for `docs/roadmap.md` Phase 3, detailing the pipeline in
 `docs/naming-integration.md`. ShelfRip and Riplex are design references only, never
-runtime dependencies. As of 2026-12-13 the comparable-facts layer (Approach 1), the
-main-feature classifier, the DVDCompare catalog layer, and the disc fingerprint +
-TheDiscDB catalog layer are built; the licensing question that gated the catalog is
-resolved — DiscPilot depends on `dvdcompare-scraper` as a runtime dependency (decision
-2026-12-13, see the evaluation below). Matching, naming, and the review UI have not
-started.
+runtime dependencies. As of 2026-12-14 the comparable-facts layer (Approach 1), the
+main-feature classifier, the DVDCompare catalog layer, the disc fingerprint +
+TheDiscDB catalog layer, and the naming rules with the three layout presets are built;
+the licensing question that gated the catalog is resolved — DiscPilot depends on
+`dvdcompare-scraper` as a runtime dependency (decision 2026-12-13, see the evaluation
+below). Matching and the review UI have not started.
 
 ## Context
 
@@ -146,7 +146,7 @@ src/discpilot/
         tmdb.py        # optional enrichment
         cache.py       # shared TTL cache  [BUILT]
     classify.py        # title classification + selection recommendations  [BUILT, main feature only]
-    naming.py          # name proposals + layout presets
+    naming.py          # name proposals + layout presets  [BUILT, proposals only]
     review.py          # assessment/proposal state shared with the UI
 ```
 
@@ -387,6 +387,30 @@ Keep the MakeMKV title `Name` and the output filename distinct, applying the tit
 **before** the filename override — `naming-integration.md:152-155` flags this ordering
 as needing verification against real MakeMKV.
 
+**Implemented 2026-12-14, proposals only.** `naming.py` holds the three `NamingStyle`
+presets, a `WorkInfo` record for the disc-level identification matching will fill in
+(year, edition, external id — all optional until then, with fallbacks to the disc label
+and title names), and `propose_names()` producing one `NameProposal` per title in the
+`naming-integration.md` shape, plus the disc's library folder. Filename safety builds on
+the engine's `filename_from_title_name()` and adds reserved device names, case-insensitive
+collision deduplication within a folder (renames recorded in the evidence), and
+case-insensitive existing-file detection; nothing overwrites or renames around an output
+automatically. Collisions follow the engine's own convention (decided 2026-12-14): the
+first title keeps the stem, later ones append their zero-padded MakeMKV title number
+(`_t07`), so the filename still says which title produced it. The title number is a
+within-scan disambiguator here, never an identity. Extras file under "Other" (Kodi: one `Extras` folder) and the suffix style
+appends `-other` until matching supplies feature categories. "Other" is not a fallback
+guess: Plex does not recognize an `Extras` folder — its scanner actively excludes folders
+containing the word "extras", and its official extras schema is the eight category folders
+plus `Other` (inline `-Extra_Type` suffixes include `-other`), which the suffix map mirrors
+exactly. Jellyfin documents both `extras` and `other` as its generic catch-all, so "Other"
+is correct for it too; Kodi is the server whose convention is a single `Extras` folder.
+The custom template and the
+episode-code styles come with the settings dialog and the TV work; `episode_code_style`
+is already carried on the style record. Verified with `scripts/name_disc.py` over the
+Vanilla Sky Blu-ray folder rip: all 33 titles proposed, the main feature kept the disc's
+name, and the five unnamed raw `.m2ts` titles deduplicated with their title numbers.
+
 ### 6. Review UI (`ui/main_window.py`)
 
 Extend `_show_titles()` (line 703) so each title row carries its proposed name,
@@ -414,7 +438,8 @@ with `tests/test_discinfo.py` (Approach 1), `classify.py` with `tests/test_class
 (main-feature scope), `catalog/base.py`, `catalog/cache.py`, and `catalog/dvdcompare.py`
 with `tests/test_catalog_cache.py` and `tests/test_catalog_dvdcompare.py`, `fingerprint.py`
 with `tests/test_fingerprint.py`, and `catalog/thediscdb.py` with
-`tests/test_catalog_thediscdb.py` plus the `scripts/thediscdb_lookup.py` checkpoint.
+`tests/test_catalog_thediscdb.py` plus the `scripts/thediscdb_lookup.py` checkpoint, and
+`naming.py` with `tests/test_naming.py` plus the `scripts/name_disc.py` checkpoint.
 
 Modified: `engine/adapter.py` (parsed numerics + structured track facts),
 `application/worker.py` (catalog + analysis slots on the existing QThread),
@@ -479,8 +504,12 @@ functions.
    lookup, title pairing, and the size-hit trust gate), and the
    `scripts/thediscdb_lookup.py` checkpoint. The checkpoint was exercised 2026-12-13 against
    the Vanilla Sky 4K + Blu-ray combo folder rips on Linux: both content hashes matched
-   TheDiscDB, and both discs resolved to the same 2-disc release.
-6. Naming rules + the three layout presets.
+   TheDiscDB, and both discs resolved to the same 2-disc release. The Windows real-drive
+   fingerprint test is done as well (confirmed 2026-12-14).
+6. Naming rules + the three layout presets — **complete** 2026-12-14: `naming.py`
+   (Jellyfin/Kodi/Plex presets, `WorkInfo`, `NameProposal`, filename safety with reserved
+   names, collision dedup and existing-file detection) with `tests/test_naming.py` and the
+   `scripts/name_disc.py` checkpoint. Matching and the review UI consume these.
 7. Review UI, wired so nothing reaches the rip plan unaccepted.
 8. Real-disc validation and the coverage measurement.
 
@@ -509,5 +538,5 @@ Windows checkpoints per step:
 | 3 catalog + DVDCompare | yes | `python scripts/dvdcompare_lookup.py "Title"` (or `--id N`) — confirms the site is reachable from DiscPilot's env, requests are paced, and the cache dir is writable; no disc needed |
 | 4 classification | yes, via a diagnostic entry point | `python scripts/classify_disc.py "disc:0"` — scan a real disc, print assessments without the UI |
 | 5 fingerprint + TheDiscDB | yes — fingerprinting is the key path to validate | `python scripts/thediscdb_lookup.py "D:\"` (or `--hash HEX`) against a real disc, plus one disc TheDiscDB does not know — confirms a real disc's content hash reaches TheDiscDB and the cache dir is writable |
-| 6 naming | yes | proposed names per layout preset on a real scan |
+| 6 naming | yes | `python scripts/name_disc.py "disc:0"` (or `--style kodi`) — proposed names per layout preset on a real scan; exercised on Linux 2026-12-14 over the Vanilla Sky Blu-ray folder rip |
 | 7 review UI | yes — the acceptance milestone | full scan → review → rip on Windows/MakeMKV 1.18.4 |

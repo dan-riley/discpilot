@@ -164,7 +164,7 @@ def main(argv):
             hits = list(catalog.find_by_fingerprint(content_hash))
         _print_hits(hits)
     except CatalogError as error:
-        print("lookup failed: {:s}".format(error), file=sys.stderr)
+        print("lookup failed: {:s}".format(str(error)), file=sys.stderr)
         return 1
     return 0
 

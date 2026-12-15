@@ -16,6 +16,8 @@ DiscPilot adapts code from ShelfRip for:
 - Title classification heuristics (the feature floor and version-window thresholds)
 - Disc content fingerprinting (the MD5-over-file-sizes recipe, from ShelfRip's `discdb.py`)
 - TheDiscDB GraphQL lookup and title pairing (queries and pairing, mirroring ShelfRip's `discdb.py`)
+- Multi-server naming conventions (id/edition tag formats, extras folders and suffixes, the
+  single Kodi Extras folder, from ShelfRip's `naming.py`)
 
 ### License Text
 
@@ -50,9 +52,8 @@ The following files in DiscPilot contain code adapted from ShelfRip:
 - `src/discpilot/classify.py` (feature-floor and version-window thresholds)
 - `src/discpilot/fingerprint.py` (content-hash recipe)
 - `src/discpilot/catalog/thediscdb.py` (GraphQL queries and title pairing)
-
-The naming layer (multi-server naming conventions, not yet built) will adapt ShelfRip's
-`naming.py`; when it lands, list it here.
+- `src/discpilot/naming.py` (multi-server naming conventions: id/edition tag formats,
+  extras folder and suffix maps, Kodi's single Extras folder)
 
 ---
 

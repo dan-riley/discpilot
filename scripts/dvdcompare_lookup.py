@@ -95,7 +95,7 @@ def main(argv):
         print()
         _print_film(catalog.get_film(first.film_id))
     except CatalogError as error:
-        print("lookup failed: {:s}".format(error), file=sys.stderr)
+        print("lookup failed: {:s}".format(str(error)), file=sys.stderr)
         return 1
     return 0
 
