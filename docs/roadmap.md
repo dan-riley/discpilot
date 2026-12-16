@@ -184,3 +184,12 @@ becomes a user-facing decision:
   user can override. The review UI is where the default and the alternatives are shown.
 
 How this should look in the UI is still open; design it when the review UI is built.
+
+## Future scope: surfacing Easter-egg notes
+
+Easter eggs are content DiscPilot keeps, but DVDCompare pages usually bury them in an
+`Easter eggs:` / `Notes:` section the scraper does not parse (gaps surveyed in
+`auto-naming-plan.md`), and whether TheDiscDB labels them is unknown. Surfacing them likely
+means patching or forking `dvdcompare-scraper` — a parser decision rather than a
+classification rule; until then the clutter regex must not guess at easter-egg names, and
+easter-egg titles reach DiscPilot only through whatever a match does name.

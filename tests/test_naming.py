@@ -5,7 +5,7 @@ import unittest
 from dataclasses import replace
 
 from builders import make_disc, make_title
-from discpilot.classify import EXTRA, KEEP, MAIN_FEATURE, REVIEW, TitleAssessment, classify_disc
+from discpilot.classify import DELETED_SCENES, EXTRA, KEEP, MAIN_FEATURE, REVIEW, TitleAssessment, classify_disc
 from discpilot.naming import (
     JELLYFIN,
     KODI,
@@ -192,6 +192,20 @@ class ExtrasTests(unittest.TestCase):
         self.assertEqual(extras_folder(KODI, "Featurettes"), KODI_EXTRAS_FOLDER)
         self.assertEqual(extras_suffix("Deleted Scenes"), "deleted")
         self.assertEqual(extras_suffix(None), "other")
+
+    def test_a_matched_category_drives_the_extras_placement(self):
+        # A classification naming a known category (what a catalog match produces) decides the
+        # folder or suffix; an unknown one still falls back to "Other".
+        disc = make_disc([make_title(0, "Movie"), make_title(1, "DS_01", duration=1800)])
+        assessments = _assessments(disc.titles, [MAIN_FEATURE, DELETED_SCENES])
+
+        plex = propose_names(disc, assessments, PLEX)
+        self.assertEqual(plex.proposals[1].output_subfolder, DELETED_SCENES)
+        self.assertEqual(plex.proposals[1].category, DELETED_SCENES)
+
+        suffix = replace(PLEX, extras_style=SUFFIX)
+        naming = propose_names(disc, assessments, suffix)
+        self.assertEqual(naming.proposals[1].filename_stem, "DS_01-deleted")
 
 
 class CollisionTests(unittest.TestCase):

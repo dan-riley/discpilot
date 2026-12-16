@@ -107,13 +107,15 @@ class MatchCandidate:
 
     `source` is one of the SOURCE_* constants above and `label` names what was matched (a film page,
     a release, a catalog feature). `confidence` is 0.0-1.0 when the match is quantified and None
-    when it is not. Classification carries these into TitleAssessment and the review UI shows which
-    evidence carried a match.
+    when it is not. `named` says the label is a real catalog title: a TheDiscDB pairing whose row
+    names no title carries the row's index instead, and is not named. Classification carries these
+    into TitleAssessment and the review UI shows which evidence carried a match.
     """
 
     source: str
     label: str
     confidence: Optional[float] = None
+    named: bool = True
 
 
 @dataclass(frozen=True)
@@ -287,6 +289,7 @@ def _with_pairing(match: TitleMatch, pairing: Optional[TitlePairing]) -> TitleMa
         source=SOURCE_THEDISCDB,
         label=_precision_label(pairing),
         confidence=_pairing_confidence(pairing),
+        named=bool(pairing.discdb_title.description),
     )
     return replace(
         match,

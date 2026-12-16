@@ -720,6 +720,25 @@ class PrecisionTests(unittest.TestCase):
             self.assertIsNotNone(match.precision)
             self.assertEqual(match.selected.source, SOURCE_THEDISCDB)
 
+    def test_a_pairing_is_named_only_when_the_row_gives_a_title(self):
+        # The unnamed row names itself by index alone: the pairing is real, but it is not a
+        # catalog title, so classification must not treat it as identification.
+        film = _film(releases=[_release(discs=[_disc_entry(number=1, features=())])])
+        catalog = _FakeCatalog([_search_result()], {1: film})
+        precision = _precision_match([
+            _pairing("scan-1:0"),
+            _pairing("scan-1:1", _discdb_title(index=1, description="Making Of")),
+        ])
+
+        result = match_disc(
+            make_disc([make_title(0, "Movie", duration=7200), make_title(1, "Extra", duration=600)]),
+            catalog, precision=(precision,),
+        )
+
+        self.assertFalse(result.title_matches[0].selected.named)
+        self.assertEqual(result.title_matches[0].selected.label, "movie")
+        self.assertTrue(result.title_matches[1].selected.named)
+
     def test_precision_carries_when_the_pages_disc_lists_no_features(self):
         # A format-preferred page whose disc 1 carries no features at all: DVDCompare pairs
         # nothing and the disc would stay low; the precision layer pairs it all.

@@ -9,8 +9,9 @@ Usage:
 
 This is the checkpoint entry point for the naming work (docs/auto-naming-plan.md): scan a real
 disc, classify it, and see the proposals — library folder, per-title filename, extras placement —
-for Jellyfin, Kodi and Plex without the UI. Catalog matching has not landed yet, so the names
-fall back to the disc's own label and title names.
+for Jellyfin, Kodi and Plex without the UI. Catalog matching is not wired into this checkpoint
+yet, so the names fall back to the disc's own label and title names and the extras file under
+"Other" until the pipeline wiring (step 10a) carries matches through.
 """
 import os
 import sys

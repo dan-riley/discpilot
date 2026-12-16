@@ -1,23 +1,38 @@
 """Classification: what each title on a disc is, and what DiscPilot should recommend for it.
 
-Each title gets one category (main feature, extra or duplicate), a selection recommendation
-(keep, skip or review) and human-readable evidence for the review UI. The structural rules run
-first, from the scan alone: identical copies (duplicate) and titles whose runtimes are the sum of
-other titles (play-all, kept as an extra for review — never skipped). Clutter and the catalog-driven
-categories arrive with the match-consuming work.
+Each title gets one category (main feature, a named extras category, extra, duplicate or clutter),
+a selection recommendation (keep, skip or review) and human-readable evidence for the review UI.
+The structural rules run first, from the scan alone: identical copies (duplicate), titles whose
+runtimes are the sum of other titles (play-all, kept as an extra for review — never skipped) and
+clutter (very short titles and authored clutter names, among the titles the catalog does not
+identify). A catalog match then names what it can: matched extras take their feature's category,
+an extra is kept only when its match names a real catalog title, competing cuts cite what they
+matched, and every assessment carries its pairing.
 """
 
+import re
 from dataclasses import dataclass
 from typing import Dict, FrozenSet, List, Optional, Sequence, Tuple
 
 from .discinfo import DiscFacts, TitleFacts
-from .matcher import MatchCandidate
+from .matcher import DiscMatch, MatchCandidate, TitleMatch
 
 # -- categories and selection recommendations ---------------------------------------
 
 MAIN_FEATURE = "main feature"
 EXTRA = "extra"
 DUPLICATE = "duplicate"
+CLUTTER = "clutter"
+
+# Extras categories a catalog feature_type maps to; naming.py keys its extras folder and suffix
+# maps on these strings.
+BEHIND_THE_SCENES = "behind the scenes"
+DELETED_SCENES = "deleted scenes"
+FEATURETTES = "featurettes"
+INTERVIEWS = "interviews"
+SCENES = "scenes"
+SHORTS = "shorts"
+TRAILERS = "trailers"
 
 KEEP = "keep"
 SKIP = "skip"
@@ -47,6 +62,29 @@ PLAY_ALL_SLACK_RATIO = 0.02
 # numbers are per-title.
 _PLAY_ALL_SOURCE_SUFFIXES = (".mpls", ".m2ts")
 
+# Clutter: below this many seconds a title reads as logo or warning-screen material, and an
+# authored name matching the pattern is clutter at any length.
+VERY_SHORT_SECONDS = 45
+CLUTTER_NAME = re.compile(
+    r"\b(menu|copyright|fbi|piracy|warning|credits|digital copy|sneak peeks?|previews?|promos?|logo|screen ?saver)\b",
+    re.IGNORECASE,
+)
+
+# DVDCompare's feature_type is free text; map to a known category by keyword, first hit winning.
+_EXTRAS_CATEGORY_KEYWORDS: Tuple[Tuple[Tuple[str, ...], str], ...] = (
+    (("behind the scenes", "making of", "documentary"), BEHIND_THE_SCENES),
+    (("delet", "outtake"), DELETED_SCENES),
+    (("interview",), INTERVIEWS),
+    (("featurette",), FEATURETTES),
+    (("trailer", "teaser", "preview", "sneak peek", "promo"), TRAILERS),
+    (("short",), SHORTS),
+    (("scene",), SCENES),
+)
+
+# TheDiscDB's raw item_type label, as the fallback when the page's feature_type names no category;
+# "Extra" and the main-movie types name no extras category.
+_ITEM_TYPE_CATEGORIES = {"trailer": TRAILERS, "deletedscene": DELETED_SCENES}
+
 
 # -- assessment results ----------------------------------------------------------------
 
@@ -55,9 +93,11 @@ _PLAY_ALL_SOURCE_SUFFIXES = (".mpls", ".m2ts")
 class TitleAssessment:
     """What one title is, what to recommend for it, and why.
 
-    `classification` is one of the category constants above; `selection_recommendation` is keep,
-    skip or review; `evidence` is human-readable strings for the review UI. `confidence` is
-    "medium" when the duration heuristic chose the main feature, None otherwise.
+    `classification` is one of the category constants above or a known extras category;
+    `selection_recommendation` is keep, skip or review; `evidence` is human-readable strings for
+    the review UI; `match_candidates`/`selected_match` carry the catalog's pairing for the title.
+    `confidence` is "high" when a TheDiscDB pairing identifies the main feature, "medium" when the
+    duration heuristic chose it, None otherwise.
     """
 
     scan_local_key: str
@@ -210,6 +250,47 @@ def _find_play_alls(
     return found
 
 
+def _named_selected(match: Optional[TitleMatch]) -> bool:
+    """Whether a title's match selected a candidate carrying a real catalog title name; a pairing
+    to a TheDiscDB row that names no title is real but not identification."""
+    return match is not None and match.selected is not None and match.selected.named
+
+
+def _extras_category(feature_type: Optional[str]) -> Optional[str]:
+    """The known extras category a catalog feature_type names, or None when it names none."""
+    lowered = (feature_type or "").lower()
+    for keywords, category in _EXTRAS_CATEGORY_KEYWORDS:
+        if any(keyword in lowered for keyword in keywords):
+            return category
+    return None
+
+
+def _item_type_category(item_type: str) -> Optional[str]:
+    """The known extras category a TheDiscDB item_type names, or None when it names none."""
+    return _ITEM_TYPE_CATEGORIES.get(item_type.strip().casefold())
+
+
+def _find_clutter(titles: Sequence[TitleFacts], claimed: FrozenSet[int],
+                  matches: Dict[str, TitleMatch], disc_label: str) -> Dict[int, Tuple[str, ...]]:
+    """{title index: evidence} for the clutter among the titles the structural rules left and the
+    catalog did not identify: very short titles and authored clutter names."""
+    found: Dict[int, Tuple[str, ...]] = {}
+    for index, title in enumerate(titles):
+        if index in claimed:
+            continue
+        match = matches.get(title.scan_local_key)
+        if match is not None and match.selected is not None:
+            continue
+        reasons: List[str] = []
+        if title.duration_seconds is not None and title.duration_seconds < VERY_SHORT_SECONDS:
+            reasons.append("a very short title ({}s): logo or warning-screen material".format(title.duration_seconds))
+        if _is_named(title, disc_label) and CLUTTER_NAME.search(title.original_name):
+            reasons.append('the authored name "{}" reads as clutter'.format(title.original_name))
+        if reasons:
+            found[index] = tuple(reasons)
+    return found
+
+
 # -- the classifier ---------------------------------------------------------------------
 
 
@@ -221,6 +302,8 @@ class _Context:
     main_index: Optional[int]
     candidates: FrozenSet[int]
     episode_like: bool
+    identified: FrozenSet[int]
+    matches: Dict[str, TitleMatch]
 
 
 def _version_split(features: Dict[int, int]) -> Tuple[Optional[int], FrozenSet[int], bool]:
@@ -254,9 +337,14 @@ def _version_split(features: Dict[int, int]) -> Tuple[Optional[int], FrozenSet[i
 
 
 def _assess(index: int, title: TitleFacts, ctx: _Context) -> TitleAssessment:
+    match = ctx.matches.get(title.scan_local_key)
+    selected = match.selected if match is not None else None
     evidence: List[str] = []
+    if selected is not None:
+        evidence.append('the catalog matched it to "{:s}"'.format(selected.label))
     if index == ctx.main_index:
-        classification, recommendation, confidence = MAIN_FEATURE, KEEP, "medium"
+        classification, recommendation = MAIN_FEATURE, KEEP
+        confidence = "high" if match is not None and match.precision is not None else "medium"
         duration = ctx.features[index]
         if duration < FEATURE_FLOOR_SECONDS:
             evidence.append("longest title on the disc ({:d} min)".format(_minutes(duration)))
@@ -264,13 +352,27 @@ def _assess(index: int, title: TitleFacts, ctx: _Context) -> TitleAssessment:
             evidence.append("the only feature-length title on the disc")
     elif index in ctx.candidates:
         classification, recommendation, confidence = MAIN_FEATURE, REVIEW, None
-        evidence.append(
-            "one of {:d} feature-length titles; which cut is the main feature awaits identification".format(
-                len(ctx.candidates)
+        if len(ctx.identified) == len(ctx.candidates):
+            evidence.append(
+                "one of {:d} identified feature-length cuts; which to keep is a preference".format(len(ctx.candidates))
             )
-        )
+        else:
+            evidence.append(
+                "one of {:d} feature-length titles; which cut is the main feature awaits identification".format(
+                    len(ctx.candidates)
+                )
+            )
     else:
-        classification, recommendation, confidence = EXTRA, REVIEW, None
+        classification, confidence = EXTRA, None
+        recommendation = KEEP if _named_selected(match) else REVIEW
+        if match is not None and selected is not None:
+            # The page's feature_type is the finer grain ("featurette" over TheDiscDB's "Extra");
+            # the precision row's item_type fills in where the page names no category.
+            category = _extras_category(match.feature.feature_type) if match.feature is not None else None
+            if category is None and match.precision is not None:
+                category = _item_type_category(match.precision.discdb_title.item_type)
+            if category is not None:
+                classification = category
         if title.duration_seconds is None:
             evidence.append("duration unknown")
         if title.video is None:
@@ -286,12 +388,17 @@ def _assess(index: int, title: TitleFacts, ctx: _Context) -> TitleAssessment:
         selection_recommendation=recommendation,
         evidence=tuple(evidence),
         confidence=confidence,
+        match_candidates=match.candidates if match is not None else (),
+        selected_match=selected,
     )
 
 
 def _assess_structural(index: int, title: TitleFacts, duplicates: Dict[int, Tuple[int, str]],
-                       play_alls: Dict[int, List[int]], disc: DiscFacts) -> Optional[TitleAssessment]:
-    """The assessment of a title the structural rules claimed, or None when they left it alone."""
+                       play_alls: Dict[int, List[int]], clutter: Dict[int, Tuple[str, ...]],
+                       disc: DiscFacts, match: Optional[TitleMatch]) -> Optional[TitleAssessment]:
+    """The assessment of a title a structural rule claimed, or None when they left it alone."""
+    candidates = match.candidates if match is not None else ()
+    selected = match.selected if match is not None else None
     if index in duplicates:
         keeper, reason = duplicates[index]
         evidence = "duplicate of title {:d} (same resolution, duration and byte size), which is kept: {:s}".format(
@@ -302,6 +409,8 @@ def _assess_structural(index: int, title: TitleFacts, duplicates: Dict[int, Tupl
             classification=DUPLICATE,
             selection_recommendation=SKIP,
             evidence=(evidence,),
+            match_candidates=candidates,
+            selected_match=selected,
         )
     if index in play_alls:
         parts = ", ".join(str(disc.titles[part].make_mkv_number) for part in play_alls[index])
@@ -312,23 +421,39 @@ def _assess_structural(index: int, title: TitleFacts, duplicates: Dict[int, Tupl
             classification=EXTRA,
             selection_recommendation=REVIEW,
             evidence=(evidence,),
+            match_candidates=candidates,
+            selected_match=selected,
+        )
+    if index in clutter:
+        return TitleAssessment(
+            scan_local_key=title.scan_local_key,
+            classification=CLUTTER,
+            selection_recommendation=SKIP,
+            evidence=clutter[index],
+            match_candidates=candidates,
+            selected_match=selected,
         )
     return None
 
 
-def classify_disc(disc: DiscFacts) -> Tuple[TitleAssessment, ...]:
+def classify_disc(disc: DiscFacts, match: Optional[DiscMatch] = None) -> Tuple[TitleAssessment, ...]:
     """Classify every title of one scan, in title order.
 
-    The structural rules run first: an identical copy is a duplicate to skip, and a title whose
-    runtime is the sum of other titles is a play-all left as an extra for review. Of what remains,
-    the single feature-length candidate is the main feature and is kept; several candidates are
-    feature-length versions the classifier will not choose between, so they all go to review;
-    everything else is an extra.
+    The structural rules run first: an identical copy is a duplicate to skip, a title whose runtime
+    is the sum of other titles is a play-all left as an extra for review, and clutter (very short
+    titles, authored clutter names) is skipped. A catalog match then names what it can: matched
+    extras take their feature's category, an extra is kept only when its match names a real
+    catalog title, competing cuts cite what they matched, and clutter exempts paired titles. Of
+    what remains, the single feature-length candidate is the main feature and is kept; several
+    candidates are feature-length versions the classifier will not choose between, so they all
+    go to review; everything else is an extra.
     """
     titles = disc.titles
+    matches = {tm.scan_local_key: tm for tm in match.title_matches} if match is not None else {}
     duplicates = _find_duplicates(titles, disc.disc_label)
     play_alls = _find_play_alls(titles, duplicates, disc.disc_label)
-    structural = frozenset(duplicates) | frozenset(play_alls)
+    clutter = _find_clutter(titles, frozenset(duplicates) | frozenset(play_alls), matches, disc.disc_label)
+    structural = frozenset(duplicates) | frozenset(play_alls) | frozenset(clutter)
     features: Dict[int, int] = {}
     for index, title in enumerate(titles):
         if index in structural:
@@ -336,9 +461,12 @@ def classify_disc(disc: DiscFacts) -> Tuple[TitleAssessment, ...]:
         if title.video is not None and title.duration_seconds is not None:
             features[index] = title.duration_seconds
     main_index, candidates, episode_like = _version_split(features)
-    ctx = _Context(features=features, main_index=main_index, candidates=candidates, episode_like=episode_like)
+    identified = frozenset(index for index in candidates if _named_selected(matches.get(titles[index].scan_local_key)))
+    ctx = _Context(features=features, main_index=main_index, candidates=candidates,
+                   episode_like=episode_like, identified=identified, matches=matches)
     assessments: List[TitleAssessment] = []
     for index, title in enumerate(titles):
-        structural_assessment = _assess_structural(index, title, duplicates, play_alls, disc)
+        tm = matches.get(title.scan_local_key)
+        structural_assessment = _assess_structural(index, title, duplicates, play_alls, clutter, disc, tm)
         assessments.append(structural_assessment or _assess(index, title, ctx))
     return tuple(assessments)

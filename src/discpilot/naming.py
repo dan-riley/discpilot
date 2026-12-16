@@ -277,8 +277,9 @@ def propose_names(
     """One name proposal per title, in title order.
 
     The main feature takes the work's title, year, edition and id; extras keep their working
-    name and file under the style's extras rules. Nothing here selects or applies — these are
-    proposals for the review UI (docs/naming-integration.md).
+    name and file under the style's extras rules, in a known category's folder or suffix when a
+    catalog match named one. Nothing here selects or applies — these are proposals for the
+    review UI (docs/naming-integration.md).
     """
     if len(assessments) != len(disc.titles):
         raise ValueError("one assessment per title is required")
@@ -307,11 +308,12 @@ def propose_names(
         else:
             display = title.original_name
             stem = sanitize_stem(title.original_name) if title.original_name else ""
+            category = assessment.classification if assessment.classification in EXTRA_SUFFIXES else None
             if style.extras_style == SUFFIX:
-                stem = "{}-{:s}".format(stem, extras_suffix(None)) if stem else ""
+                stem = "{}-{:s}".format(stem, extras_suffix(category)) if stem else ""
                 subfolder = None
             else:
-                subfolder = extras_folder(style, None)
+                subfolder = extras_folder(style, category)
         if not stem:
             # A title with no nameable content keeps its scan identity for the review UI.
             stem = "Title {:d}".format(title.make_mkv_number)

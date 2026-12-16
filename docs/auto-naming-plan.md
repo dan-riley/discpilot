@@ -9,12 +9,11 @@ funnel (step 7), the precision and sibling cross-fill halves of matching (step 8
 TheDiscDB pairings outrank the runtime pairing where they hit; a disc's missing
 feature runtimes fill from the page's sibling discs, a grouped entry splits into
 the pieces a sibling lists separately, and a title the release's listing leaves
-unresolved draws from sibling features), and classification v2's structural-rules
-half (step 9, first chunk: duplicate and play-all detection) are built; the licensing
+unresolved draws from sibling features), and classification v2 (step 9: the duplicate,
+play-all and clutter rules plus the match-consuming half) are built; the licensing
 question that gated the catalog is resolved — DiscPilot depends on `dvdcompare-scraper`
 as a runtime dependency (decision 2026-12-13, see the evaluation below). Cross-session
-linking, the rest of classification v2 (the match-consuming half and clutter) and the
-review UI have not started.
+linking and the review UI have not started.
 
 ## Context
 
@@ -153,7 +152,7 @@ src/discpilot/
         tmdb.py        # optional enrichment
         cache.py       # shared TTL cache  [BUILT]
     matcher.py         # match a scanned disc to a catalog release + features
-    classify.py        # title classification + selection recommendations  [BUILT, main feature only]
+    classify.py        # title classification + selection recommendations  [BUILT]
     naming.py          # name proposals + layout presets  [BUILT, proposals only]
     review.py          # assessment/proposal state shared with the UI
 ```
@@ -354,11 +353,16 @@ references converge on concrete thresholds worth reusing:
 - Duplicate: same resolution, duration within **5s**, identical byte size
   (`riplex/src/riplex/disc/analysis.py:1114`).
 - Very short / logo-warning-menu: under **45s** (ShelfRip's `skip_extras_under_seconds`,
-  `identify.py:85`) or **120s** (Riplex).
+  `identify.py:85`) or **120s** (Riplex) — built with 45s on 2026-12-15: the only number
+  tied to what people actually skip; Riplex's 120s labels but never skips.
 - Play All: duration ≈ sum of the kept pieces. ShelfRip skips it when its pieces are
   kept separately and sum to **≥70%** of it (`identify.py:1543-1545`).
 - Clutter regex (`identify.py:1477`): `menu|copyright|fbi|piracy|warning|credits|
-  easter egg|digital copy|sneak peek|previews|promo|logo|screensaver`.
+  easter egg|digital copy|sneak peek|previews|promo|logo|screensaver`. Built 2026-12-15
+  without `easter egg`: easter eggs are content DiscPilot keeps — they usually sit in a
+  DVDCompare `Easter eggs:`/`Notes:` section the parser does not surface (known gaps above),
+  and whether TheDiscDB labels them is unknown. The string set is provisional until real
+  discs say otherwise.
 - Movie-disc title under **50%** of the movie runtime → unmatched.
 
 Selection recommendation and name stay **separate decisions** — a confidently named
@@ -384,12 +388,16 @@ guessing, and have classification consume catalog expectations when a disc match
 falling back to these heuristics for discs we cannot place. The structural facts —
 clutter, duplicate, play-all — are reliable from the scan alone and need no identification.
 
-**Current scope — main feature and the structural rules.** The classifier identifies the main
-feature and marks everything else extra; when several feature-length versions compete, none is
-picked — choosing a cut is a guess until identification says which should be on the disc. Duplicate
-and play-all detection are built as the structural rules (step 9, first chunk); the name-based
-rules (clutter) wait for the match-consuming chunk and the authored names. The thresholds above
-remain the design for when the other categories return.
+**Current scope — every category built (step 9, 2026-12-15).** Duplicate and play-all are the
+scan-only structural rules; clutter (titles under 45s and authored clutter names, among the titles
+the catalog does not identify) completes them. The match-consuming half gives matched extras their
+feature's category — DVDCompare's free-text `feature_type` mapped by keyword onto the naming
+presets' vocabulary, with TheDiscDB's `item_type` ("Trailer", "DeletedScene") filling in where the
+page names none — and keeps an extra only when the match names a real catalog title: a size
+pairing to an unnamed TheDiscDB row is not identification, so those extras wait in review with
+the unidentified ones. Competing cuts cite what each matched while staying in review, choosing a
+cut remaining a preference. The 50%-of-runtime rule above remains design for when the
+episode and alternate-cut categories return.
 
 **The disc can name itself.** On an example disc, the engine reports attribute 49
 (`ap_iaComment`) as `FPL_MainFeature` for the main feature — the same string that lives in the
@@ -414,7 +422,9 @@ point for the review UI, not final decisions, and a few of them are really user 
 
 - **Play All is not a skip.** On many discs the play-all is what we want to keep rather than each
   individual feature. Which to auto-select (the play-all vs. the individual features) should be a
-  preference; regardless, we match and name everything — the play-all and all of its pieces — so
+  setting; the leaning for its default (2026-12-15) is the play-all when it runs under ~10-15
+  minutes and the parts above that — disc-dependent, which is why it is a setting rather than a
+  rule. Regardless, we match and name everything — the play-all and all of its pieces — so
   nothing is lost whichever way the user decides. An aggregating title's segment map shows what it
   is composed of (the stock GUI surfaces the same, and our details pane now shows segment maps);
   the play-all ↔ piece linkage is visible through the map, but surfacing the linkage is a later idea.
@@ -498,7 +508,8 @@ All network work runs on the existing `EngineWorker` QThread so the UI never blo
 New: `fingerprint.py`, `naming.py`, `matcher.py`, `review.py`, and the rest of `catalog/`
 (`thediscdb.py`, `tmdb.py`), plus `tests/fixtures/*.json`. Built so far: `discinfo.py`
 with `tests/test_discinfo.py` (Approach 1), `classify.py` with `tests/test_classifier.py`
-(main feature + the duplicate and play-all structural rules), `catalog/base.py`,
+(main feature, the duplicate/play-all/clutter rules, and the match-consuming categories),
+`catalog/base.py`,
 `catalog/cache.py`, and `catalog/dvdcompare.py`
 with `tests/test_catalog_cache.py` and `tests/test_catalog_dvdcompare.py`, `fingerprint.py`
 with `tests/test_fingerprint.py`, and `catalog/thediscdb.py` with
@@ -560,9 +571,10 @@ functions.
    (SHA1-keyed JSON TTL cache with namespace versions), `catalog/dvdcompare.py`
    (synchronous adapter: per-lookup `asyncio.run()`, 3s pacing, 30-day film cache),
    and the `scripts/dvdcompare_lookup.py` checkpoint. TMDb remains.
-4. Classification and selection recommendations — main-feature scope built 2026-12-12
-   (`classify.py`, `scripts/classify_disc.py`); the rest is scheduled at step 9, once
-   matching lands.
+4. Classification and selection recommendations — **complete** 2026-12-15: the main-feature
+   scope built 2026-12-12 (`classify.py`, `scripts/classify_disc.py`), the structural rules
+   and the match-consuming half at step 9. The checkpoint now takes an optional film query
+   and runs the catalog match alongside the classification.
 5. TheDiscDB client + fingerprint, as the precision layer — **complete** 2026-12-13:
    `fingerprint.py` (the MD5-over-file-sizes content hash for BDMV/STREAM and VIDEO_TS,
    plus the DVD legacy hash), `catalog/thediscdb.py` (GraphQL fingerprint + title-size
@@ -677,8 +689,33 @@ functions.
    Verified over both Vanilla Sky rips with `scripts/classify_disc.py`: the Blu-ray's five
    raw `.m2ts` twins all duplicate/skip citing chapters, the deleted-scenes play-all is
    extra/review citing its 12 parts, and the main feature is unchanged; on the 4K the main
-   feature's own raw `.m2ts` twin duplicates/skip and the chaptered playlist is kept. The
-   match-consuming half and clutter (authored-name regex, very-short threshold) remain.
+   feature's own raw `.m2ts` twin duplicates/skip and the chaptered playlist is kept.
+   **The match-consuming half and clutter built 2026-12-15** (second chunk): `classify_disc`
+   takes the `DiscMatch` and carries each title's pairing onto its assessment. Matched
+   extras take their feature's category — DVDCompare's `feature_type` is free text, mapped
+   by keyword onto the naming presets' vocabulary (documentary → behind the scenes, the
+   closest bucket), and where the page names none TheDiscDB's `item_type` fills in
+   (Trailer, DeletedScene; "Extra" and the main-movie types name no extras category), the
+   page's finer grain winning where both exist. An extra is kept only when its match names a
+   real catalog title: a TheDiscDB row with no description names itself by index alone ("TheDiscDB
+   title 78"), and `MatchCandidate.named` marks those — a size pairing to an unnamed row is real
+   but not identification, so such an extra waits in review, as an unidentified one does. A
+   precision pairing lifts the main feature's confidence to high. Competing cuts that matched cite
+   what each is — "which to keep is a preference" — and stay in review, as the cut choice is a
+   preference; cuts paired only by index identify nothing, so they still await identification.
+   Clutter: under 45s or an authored name matching the regex above, skipped as reviewable
+   suggestions, exempt whenever the catalog paired the title at all — the disc's listing claims
+   it is content even when the row names no title. Order: duplicate → play-all → clutter →
+   version split. The same `named` flag keeps unnamed labels out of name proposals when the
+   wiring (step 10a) carries matches through. `naming.py`
+   passes a known category to the extras folder/suffix, so a matched extra files under its
+   category instead of "Other". Verified over both Vanilla Sky rips: the Blu-ray's two
+   trailers and its alternate ending take their categories from TheDiscDB's item types,
+   the three featurettes from the page's, and the play-all and the five twins keep their
+   first-chunk verdicts; the Blu-ray's 30s background clip matched a TheDiscDB row, so the
+   match gate exempts it from clutter. On the 4K the 110s unnamed title stays extra/review
+   (unmatched, over the threshold — a trailer, not clutter). `scripts/classify_disc.py`
+   takes an optional film query and runs the match alongside.
 10. **Pipeline wiring — the UI bridge**, split so the risky backend and the UI land
     separately:
     a. **`analyze()` on the worker (no UI):** a slot on the existing `EngineWorker` QThread

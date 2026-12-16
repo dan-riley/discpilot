@@ -1,22 +1,77 @@
 import unittest
+from dataclasses import replace
 
+from discpilot.catalog.base import Feature
+from discpilot.catalog.thediscdb import PAIRED_BY_SIZE, DiscDbTitle, TitlePairing
 from discpilot.classify import (
+    BEHIND_THE_SCENES,
+    CLUTTER,
+    DELETED_SCENES,
     DUPLICATE,
     EXTRA,
+    FEATURETTES,
+    INTERVIEWS,
     KEEP,
     MAIN_FEATURE,
     REVIEW,
+    SCENES,
+    SHORTS,
     SKIP,
+    TRAILERS,
     classify_disc,
 )
 from discpilot.discinfo import TrackFacts
+from discpilot.matcher import CONF_NONE, SOURCE_DVDIGNORE, SOURCE_THEDISCDB, DiscMatch, MatchCandidate, TitleMatch
 from builders import make_disc, make_title
 
 
-def _assessments(titles):
+def _assessments(titles, match=None, label=""):
     """Classify one disc and index the assessments by scan-local key."""
-    disc = make_disc(titles)
-    return {assessment.scan_local_key: assessment for assessment in classify_disc(disc)}
+    disc = make_disc(titles, label=label)
+    return {assessment.scan_local_key: assessment for assessment in classify_disc(disc, match)}
+
+
+def _title_match(key, label, feature_type=None, selected=True):
+    """A TitleMatch pairing one scan key to one catalog feature; `selected=False` leaves it ambiguous."""
+    candidate = MatchCandidate(source=SOURCE_DVDIGNORE, label=label, confidence=0.9)
+    return TitleMatch(
+        scan_local_key=key,
+        candidates=(candidate,),
+        selected=candidate if selected else None,
+        feature=Feature(title=label, feature_type=feature_type),
+        runtime_delta=2,
+        evidence=("paired by runtime",),
+    )
+
+
+def _unnamed_pairing_match(key, label):
+    """A TitleMatch whose selected evidence is a size pairing to a TheDiscDB row that names no
+    title: the label is the row's index and the candidate is not named."""
+    candidate = MatchCandidate(source=SOURCE_THEDISCDB, label=label, confidence=0.9, named=False)
+    return replace(
+        _title_match(key, label),
+        candidates=(candidate,), selected=candidate, feature=None,
+        precision=_pairing(key, "", ""),
+    )
+
+
+def _disc_match(*title_matches):
+    return DiscMatch(
+        query="Movie", candidates=(), film=None, release=None, disc=None,
+        title_matches=tuple(title_matches), confidence=CONF_NONE, evidence=(),
+    )
+
+
+def _pairing(key, description, item_type):
+    row = DiscDbTitle(index=3, source_file="00700.mpls", segment_map="", duration_seconds=None,
+                      size_bytes=None, item_type=item_type, description=description,
+                      season=None, episode=None)
+    return TitlePairing(scan_local_key=key, discdb_title=row, matched_by=PAIRED_BY_SIZE)
+
+
+def _precision_match(key, description, item_type):
+    """A TitleMatch whose selected evidence is a TheDiscDB row pairing; the page typed nothing."""
+    return replace(_title_match(key, description), feature=None, precision=_pairing(key, description, item_type))
 
 
 class SingleMovieTests(unittest.TestCase):
@@ -87,12 +142,13 @@ class VersionTests(unittest.TestCase):
         self.assertIn("episode-like", " ".join(by_key["scan-1:0"].evidence))
 
 
-class NameIndependenceTests(unittest.TestCase):
-    def test_names_are_not_consulted(self):
-        # v1 matched title names for clutter, play-all and cut words; real discs almost never carry
-        # authored names, so the trimmed classifier ignores them entirely.
+class NameHandlingTests(unittest.TestCase):
+    def test_play_all_words_alone_do_not_make_a_play_all(self):
+        # The play-all rule is structural — segment maps and summed runtimes. Names are consulted
+        # only for clutter, where the disc's own authored comment says what the title is; a name
+        # alone is never evidence of anything else.
         by_key = _assessments([
-            make_title(0, "FBI Warning Play All", duration=7200, source="00800.mpls"),
+            make_title(0, "Play All", duration=7200, source="00800.mpls"),
         ])
 
         main = by_key["scan-1:0"]
@@ -307,6 +363,277 @@ class PlayAllTests(unittest.TestCase):
         self.assertEqual(by_key["scan-1:3"].classification, DUPLICATE)
         self.assertEqual(by_key["scan-1:1"].classification, EXTRA)
         self.assertIn("Play All", " ".join(by_key["scan-1:1"].evidence))
+
+
+class MatchConsumingTests(unittest.TestCase):
+    """Classification consumes the catalog match: matched extras take their feature's category,
+    a match to a real title keeps, competing cuts cite what they matched, and every assessment
+    carries its pairing."""
+
+    def test_a_matched_extra_takes_its_feature_type_category(self):
+        by_key = _assessments(
+            [make_title(0, "Movie", duration=7200, source="00800.mpls"),
+             make_title(1, "Scene 2", duration=180, source="00812.mpls")],
+            _disc_match(_title_match("scan-1:1", "Rooftop Chase", "Deleted Scenes")),
+        )
+
+        extra = by_key["scan-1:1"]
+        self.assertEqual(extra.classification, DELETED_SCENES)
+        # The catalog identified it, so it is kept rather than waiting in review.
+        self.assertEqual(extra.selection_recommendation, KEEP)
+        self.assertIn("Rooftop Chase", " ".join(extra.evidence))
+        self.assertIsNotNone(extra.selected_match)
+        self.assertEqual(extra.selected_match.label, "Rooftop Chase")
+        self.assertEqual(len(extra.match_candidates), 1)
+        # The main feature carries nothing the match did not say about it.
+        self.assertIsNone(by_key["scan-1:0"].selected_match)
+        self.assertEqual(by_key["scan-1:0"].confidence, "medium")
+
+    def test_feature_types_map_to_the_known_categories(self):
+        # DVDCompare's feature_type is free text; the mapping is by keyword, and a type that names
+        # no known category stays a plain extra.
+        cases = (
+            ("Making Of", BEHIND_THE_SCENES),
+            ("Documentary", BEHIND_THE_SCENES),
+            ("Deleted Scenes", DELETED_SCENES),
+            ("Outtakes", DELETED_SCENES),
+            ("Interview with the Cast", INTERVIEWS),
+            ("featurette (with commentary)", FEATURETTES),
+            ("Teaser Trailer", TRAILERS),
+            ("Short Film", SHORTS),
+            ("Scene Work", SCENES),
+            ("Soundtrack CD", EXTRA),
+            ("Interactive feature", EXTRA),
+            ("by Some Band music video", EXTRA),
+        )
+        titles = [make_title(0, "Movie", duration=7200, source="00800.mpls")]
+        matches = []
+        for offset, (feature_type, _) in enumerate(cases):
+            titles.append(make_title(offset + 1, "Extra {:d}".format(offset + 1), duration=600,
+                                     source="{:05d}.mpls".format(810 + offset)))
+            matches.append(_title_match("scan-1:{:d}".format(offset + 1),
+                                        "Feature {:d}".format(offset + 1), feature_type))
+        by_key = _assessments(titles, _disc_match(*matches))
+
+        for offset, (feature_type, expected) in enumerate(cases):
+            key = "scan-1:{:d}".format(offset + 1)
+            self.assertEqual(by_key[key].classification, expected, feature_type)
+
+    def test_a_precision_item_type_fills_in_where_the_page_names_no_category(self):
+        by_key = _assessments(
+            [make_title(0, "Movie", duration=7200),
+             make_title(1, "Trlr", duration=101, source="00712.mpls"),
+             make_title(2, "AltEnd", duration=1785, source="00702.mpls"),
+             make_title(3, "Reel", duration=327, source="00706.mpls")],
+            _disc_match(
+                _precision_match("scan-1:1", "Teaser Trailer", "Trailer"),
+                _precision_match("scan-1:2", "Alternate Ending", "DeletedScene"),
+                _precision_match("scan-1:3", "Gag Reel", "Extra"),
+            ),
+        )
+
+        self.assertEqual(by_key["scan-1:1"].classification, TRAILERS)
+        self.assertEqual(by_key["scan-1:2"].classification, DELETED_SCENES)
+        # "Extra" names no category: the title stays a plain extra.
+        self.assertEqual(by_key["scan-1:3"].classification, EXTRA)
+
+    def test_the_pages_feature_type_outranks_the_item_type(self):
+        # The page is the finer grain: it calls what TheDiscDB only types "Extra" a making-of.
+        by_key = _assessments(
+            [make_title(0, "Movie", duration=7200),
+             make_title(1, "Focus", duration=534, source="00701.mpls")],
+            _disc_match(replace(
+                _title_match("scan-1:1", "Filmmaker Focus", "Making Of"),
+                precision=_pairing("scan-1:1", "Filmmaker Focus", "Trailer"),
+            )),
+        )
+
+        self.assertEqual(by_key["scan-1:1"].classification, BEHIND_THE_SCENES)
+
+    def test_a_precision_pairing_lifts_the_main_feature_confidence(self):
+        by_key = _assessments(
+            [make_title(0, "Movie", duration=7200, source="00001.mpls")],
+            _disc_match(replace(
+                _title_match("scan-1:0", "Movie"),
+                precision=_pairing("scan-1:0", "Movie", "MainMovie"),
+            )),
+        )
+
+        self.assertEqual(by_key["scan-1:0"].classification, MAIN_FEATURE)
+        self.assertEqual(by_key["scan-1:0"].confidence, "high")
+
+    def test_a_pairing_to_an_unnamed_row_stays_in_review(self):
+        # TheDiscDB rows with no description name themselves by index alone: the size pairing is
+        # real but names no title, so the extra waits in review rather than keeping.
+        by_key = _assessments(
+            [make_title(0, "Movie", duration=7200),
+             make_title(1, "Mystery", duration=1800)],
+            _disc_match(_unnamed_pairing_match("scan-1:1", "TheDiscDB title 3")),
+        )
+
+        extra = by_key["scan-1:1"]
+        self.assertEqual(extra.classification, EXTRA)
+        self.assertEqual(extra.selection_recommendation, REVIEW)
+        self.assertIsNotNone(extra.selected_match)
+
+    def test_unnamed_pairings_do_not_identify_competing_cuts(self):
+        # "One of N identified cuts" claims identification; a pairing to a row that names no
+        # title carries none, so the cuts still await identification.
+        by_key = _assessments(
+            [make_title(0, "Movie", duration=7200, source="00800.mpls"),
+             make_title(1, "Movie", duration=8100, source="00801.mpls")],
+            _disc_match(_unnamed_pairing_match("scan-1:0", "TheDiscDB title 1"),
+                        _unnamed_pairing_match("scan-1:1", "TheDiscDB title 2")),
+        )
+
+        for key in ("scan-1:0", "scan-1:1"):
+            assessment = by_key[key]
+            self.assertEqual(assessment.classification, MAIN_FEATURE)
+            self.assertEqual(assessment.selection_recommendation, REVIEW)
+            self.assertIn("awaits identification", " ".join(assessment.evidence))
+
+    def test_an_unmatched_extra_stays_a_plain_extra(self):
+        by_key = _assessments(
+            [make_title(0, "Movie", duration=7200),
+             make_title(1, "Mystery", duration=1800)],
+            _disc_match(_title_match("scan-1:0", "Movie")),
+        )
+
+        self.assertEqual(by_key["scan-1:1"].classification, EXTRA)
+        # Unidentified, it waits in review for the user to judge.
+        self.assertEqual(by_key["scan-1:1"].selection_recommendation, REVIEW)
+        self.assertIsNone(by_key["scan-1:1"].selected_match)
+        self.assertEqual(by_key["scan-1:1"].match_candidates, ())
+
+    def test_competing_cuts_that_matched_cite_what_they_are(self):
+        # Identification says which cut each title is; choosing between them stays a preference,
+        # so both remain main-feature candidates for review.
+        by_key = _assessments(
+            [make_title(0, "Movie", duration=7200, source="00800.mpls"),
+             make_title(1, "Movie", duration=8100, source="00801.mpls")],
+            _disc_match(_title_match("scan-1:0", "The Film (Theatrical)"),
+                        _title_match("scan-1:1", "The Film (Extended)")),
+        )
+
+        for key, label in (("scan-1:0", "Theatrical"), ("scan-1:1", "Extended")):
+            assessment = by_key[key]
+            self.assertEqual(assessment.classification, MAIN_FEATURE)
+            self.assertEqual(assessment.selection_recommendation, REVIEW)
+            evidence = " ".join(assessment.evidence)
+            self.assertIn(label, evidence)
+            self.assertIn("which to keep is a preference", evidence)
+
+    def test_matches_are_carried_on_structural_assessments_too(self):
+        # The review UI shows the pairing on every row, duplicates included.
+        by_key = _assessments(
+            [make_title(0, "Movie", duration=7200, size=8_000_000_000, source="00800.mpls", chapters=28),
+             make_title(1, "Movie", duration=7200, size=8_000_000_000, source="00800.m2ts", chapters=None)],
+            _disc_match(_title_match("scan-1:1", "Movie")),
+        )
+
+        copy = by_key["scan-1:1"]
+        self.assertEqual(copy.classification, DUPLICATE)
+        self.assertIsNotNone(copy.selected_match)
+        self.assertIsNone(by_key["scan-1:0"].selected_match)
+
+
+class ClutterTests(unittest.TestCase):
+    """Clutter: very short titles and authored clutter names, among the titles the catalog does
+    not identify. The skip stays a reviewable recommendation, never automatic."""
+
+    def test_a_very_short_title_is_clutter(self):
+        by_key = _assessments([
+            make_title(0, "Movie", duration=7200),
+            make_title(1, "Bumper", duration=30),
+        ])
+
+        clutter = by_key["scan-1:1"]
+        self.assertEqual(clutter.classification, CLUTTER)
+        self.assertEqual(clutter.selection_recommendation, SKIP)
+        self.assertIn("very short", " ".join(clutter.evidence))
+        self.assertEqual(by_key["scan-1:0"].classification, MAIN_FEATURE)
+
+    def test_the_length_rule_holds_with_no_match_consulted(self):
+        # Length is a scan fact: clutter needs no catalog run to fire.
+        by_key = _assessments([make_title(0, "Bumper", duration=30)])
+
+        self.assertEqual(by_key["scan-1:0"].classification, CLUTTER)
+        self.assertEqual(by_key["scan-1:0"].selection_recommendation, SKIP)
+
+    def test_a_matched_short_title_is_not_clutter(self):
+        # A catalog match is the disc's listing claiming the title is content; it outranks the
+        # length rule.
+        by_key = _assessments(
+            [make_title(0, "Movie", duration=7200),
+             make_title(1, "Gallery", duration=30, source="00812.mpls")],
+            _disc_match(_title_match("scan-1:1", "Photo Gallery", "featurette")),
+        )
+
+        gallery = by_key["scan-1:1"]
+        self.assertEqual(gallery.classification, FEATURETTES)
+        self.assertEqual(gallery.selection_recommendation, KEEP)
+
+    def test_an_unselected_candidate_identifies_nothing(self):
+        by_key = _assessments(
+            [make_title(0, "Movie", duration=7200),
+             make_title(1, "Bumper", duration=30)],
+            _disc_match(_title_match("scan-1:1", "Something", selected=False)),
+        )
+
+        self.assertEqual(by_key["scan-1:1"].classification, CLUTTER)
+
+    def test_an_authored_clutter_name_is_skipped(self):
+        by_key = _assessments([make_title(0, "FBI Warning", duration=7200, source="00800.mpls")])
+
+        assessment = by_key["scan-1:0"]
+        self.assertEqual(assessment.classification, CLUTTER)
+        self.assertEqual(assessment.selection_recommendation, SKIP)
+        self.assertIn("FBI Warning", " ".join(assessment.evidence))
+
+    def test_an_unnamed_title_is_exempt_from_the_name_rule(self):
+        # On disc sources an unnamed title carries the disc's label; a label that happens to read
+        # as clutter is not the disc naming its own title.
+        by_key = _assessments(
+            [make_title(0, "Credits Reel", duration=7200, source="00800.mpls")],
+            label="Credits Reel",
+        )
+
+        self.assertEqual(by_key["scan-1:0"].classification, MAIN_FEATURE)
+
+    def test_an_unnamed_short_pairing_escapes_clutter_but_stays_in_review(self):
+        # The pairing is still the disc's listing claiming the title is content, so the length
+        # rule stands down; with no title name it is review, not keep.
+        by_key = _assessments(
+            [make_title(0, "Movie", duration=7200),
+             make_title(1, "Bumper", duration=30)],
+            _disc_match(_unnamed_pairing_match("scan-1:1", "TheDiscDB title 4")),
+        )
+
+        assessment = by_key["scan-1:1"]
+        self.assertEqual(assessment.classification, EXTRA)
+        self.assertEqual(assessment.selection_recommendation, REVIEW)
+
+    def test_an_easter_egg_named_title_is_content_not_clutter(self):
+        # Easter eggs are things we want; the clutter string set is provisional and names no content.
+        by_key = _assessments([
+            make_title(0, "Movie", duration=7200),
+            make_title(1, "Easter Egg", duration=120, source="00812.mpls"),
+        ])
+
+        egg = by_key["scan-1:1"]
+        self.assertEqual(egg.classification, EXTRA)
+        self.assertEqual(egg.selection_recommendation, REVIEW)
+
+    def test_a_matched_title_is_exempt_from_the_name_rule(self):
+        by_key = _assessments(
+            [make_title(0, "Movie", duration=7200),
+             make_title(1, "Previews", duration=120, source="00812.mpls")],
+            _disc_match(_title_match("scan-1:1", "Trailers", "trailer")),
+        )
+
+        trailers = by_key["scan-1:1"]
+        self.assertEqual(trailers.classification, TRAILERS)
+        self.assertNotEqual(trailers.classification, CLUTTER)
 
 
 if __name__ == "__main__":
