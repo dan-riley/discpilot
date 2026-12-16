@@ -721,8 +721,8 @@ class PrecisionTests(unittest.TestCase):
             self.assertEqual(match.selected.source, SOURCE_THEDISCDB)
 
     def test_precision_carries_when_the_pages_disc_lists_no_features(self):
-        # The Vanilla Sky 4K case: the format-preferred page's disc 1 carries no features at all,
-        # so DVDCompare pairs nothing and the disc would stay low; the precision layer pairs it all.
+        # A format-preferred page whose disc 1 carries no features at all: DVDCompare pairs
+        # nothing and the disc would stay low; the precision layer pairs it all.
         film = _film(releases=[_release(discs=[_disc_entry(number=1, features=())])])
         catalog = _FakeCatalog([_search_result()], {1: film})
         precision = _precision_match([_pairing("scan-1:0")])

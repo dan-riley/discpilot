@@ -2,17 +2,19 @@
 
 Status: implementation plan for `docs/roadmap.md` Phase 3, detailing the pipeline in
 `docs/naming-integration.md`. ShelfRip and Riplex are design references only, never
-runtime dependencies. As of 2026-12-14 the comparable-facts layer (Approach 1), the
+runtime dependencies. As of 2026-12-15 the comparable-facts layer (Approach 1), the
 main-feature classifier, the DVDCompare catalog layer, the disc fingerprint +
 TheDiscDB catalog layer, the naming rules with the three layout presets, the matching
-funnel (step 7), and the precision and sibling cross-fill halves of matching (step 8:
+funnel (step 7), the precision and sibling cross-fill halves of matching (step 8:
 TheDiscDB pairings outrank the runtime pairing where they hit; a disc's missing
 feature runtimes fill from the page's sibling discs, a grouped entry splits into
 the pieces a sibling lists separately, and a title the release's listing leaves
-unresolved draws from sibling features) are built; the licensing question
-that gated the catalog is resolved — DiscPilot depends on `dvdcompare-scraper` as a
-runtime dependency (decision 2026-12-13, see the evaluation below). Cross-session
-linking, classification v2 and the review UI have not started.
+unresolved draws from sibling features), and classification v2's structural-rules
+half (step 9, first chunk: duplicate and play-all detection) are built; the licensing
+question that gated the catalog is resolved — DiscPilot depends on `dvdcompare-scraper`
+as a runtime dependency (decision 2026-12-13, see the evaluation below). Cross-session
+linking, the rest of classification v2 (the match-consuming half and clutter) and the
+review UI have not started.
 
 ## Context
 
@@ -382,11 +384,12 @@ guessing, and have classification consume catalog expectations when a disc match
 falling back to these heuristics for discs we cannot place. The structural facts —
 clutter, duplicate, play-all — are reliable from the scan alone and need no identification.
 
-**Current scope — main feature only.** The classifier identifies the main feature and marks
-everything else extra; when several feature-length versions compete, none is picked — choosing a
-cut is a guess until identification says which should be on the disc. Duplicate and play-all
-detection return with playlist↔video matching; name-based rules wait for authored names. The
-thresholds above remain the design for when the other categories return.
+**Current scope — main feature and the structural rules.** The classifier identifies the main
+feature and marks everything else extra; when several feature-length versions compete, none is
+picked — choosing a cut is a guess until identification says which should be on the disc. Duplicate
+and play-all detection are built as the structural rules (step 9, first chunk); the name-based
+rules (clutter) wait for the match-consuming chunk and the authored names. The thresholds above
+remain the design for when the other categories return.
 
 **The disc can name itself.** On an example disc, the engine reports attribute 49
 (`ap_iaComment`) as `FPL_MainFeature` for the main feature — the same string that lives in the
@@ -495,7 +498,8 @@ All network work runs on the existing `EngineWorker` QThread so the UI never blo
 New: `fingerprint.py`, `naming.py`, `matcher.py`, `review.py`, and the rest of `catalog/`
 (`thediscdb.py`, `tmdb.py`), plus `tests/fixtures/*.json`. Built so far: `discinfo.py`
 with `tests/test_discinfo.py` (Approach 1), `classify.py` with `tests/test_classifier.py`
-(main-feature scope), `catalog/base.py`, `catalog/cache.py`, and `catalog/dvdcompare.py`
+(main feature + the duplicate and play-all structural rules), `catalog/base.py`,
+`catalog/cache.py`, and `catalog/dvdcompare.py`
 with `tests/test_catalog_cache.py` and `tests/test_catalog_dvdcompare.py`, `fingerprint.py`
 with `tests/test_fingerprint.py`, and `catalog/thediscdb.py` with
 `tests/test_catalog_thediscdb.py` plus the `scripts/thediscdb_lookup.py` checkpoint, and
@@ -655,6 +659,26 @@ functions.
    `feature_type` category instead of the "Other" fallback, and competing cuts resolve
    against what the disc actually holds — plus the structural rules that need no
    identification (duplicate, play-all, clutter). Keeps the `TitleAssessment` shape.
+   **The structural-rules half built 2026-12-15** (first chunk): duplicate and play-all
+   detection from the scan alone, running before main-feature selection. Duplicate is the
+   Riplex rule — same resolution, runtime within 5s, identical byte size — and the kept
+   copy is the one with chapters (observed on the Vanilla Sky rips: every playlist twin
+   carries a chapter count where its raw `.m2ts` twin carries none, and this is common for
+   features), then more tracks, then an authored name, then the lower title number; the
+   skipped copy cites the keeper and the reason. Play-all: the candidate plays ≥2 clips,
+   every part plays only the candidate's clips, and the parts' runtimes add up to the
+   candidate's within max(10s, 2%) — the 2% matters because the real
+   `SF_12_DS_00_PlayAll` on the Vanilla Sky Blu-ray sits 20s under its parts' sum, one
+   clip having no title of its own, so exact clip coverage would miss it. A play-all is
+   never skipped: it stays extra/review citing its parts, the play-all-vs-pieces choice
+   remaining the user preference the plan records. Segment maps count only for `.mpls`/
+   `.m2ts` sources — DVD segment numbers are per-title. Duplicates are excluded from
+   play-all part sums and from the version split, so twins cannot double-count a part.
+   Verified over both Vanilla Sky rips with `scripts/classify_disc.py`: the Blu-ray's five
+   raw `.m2ts` twins all duplicate/skip citing chapters, the deleted-scenes play-all is
+   extra/review citing its 12 parts, and the main feature is unchanged; on the 4K the main
+   feature's own raw `.m2ts` twin duplicates/skip and the chaptered playlist is kept. The
+   match-consuming half and clutter (authored-name regex, very-short threshold) remain.
 10. **Pipeline wiring — the UI bridge**, split so the risky backend and the UI land
     separately:
     a. **`analyze()` on the worker (no UI):** a slot on the existing `EngineWorker` QThread
