@@ -75,6 +75,9 @@ class NameDecisionTests(unittest.TestCase):
         self.key = "scan-1:0"
         self.proposal = self.analysis.naming.proposals[0]
 
+    def test_proposal_exposes_the_pipelines_name(self):
+        self.assertEqual(self.session.proposal(self.key), self.proposal)
+
     def test_accept_records_the_proposals_name(self):
         self.session.accept(self.key)
         decision = self.session.decision(self.key)
@@ -137,6 +140,17 @@ class MatchDecisionTests(unittest.TestCase):
         decision = self.session.decision(self.key)
         self.assertEqual(decision.match_status, MATCH_UNKNOWN)
         self.assertIsNone(decision.resolved_match)
+
+    def test_reset_name_keeps_the_match_resolution(self):
+        """Reverting a name edit is not an un-resolving of the match."""
+        self.session.edit(self.key, "My Own Name")
+        self.session.resolve_match(self.key, _CANDIDATE_A)
+        self.session.reset_name(self.key)
+        decision = self.session.decision(self.key)
+        self.assertEqual(decision.name_status, PROPOSED)
+        self.assertIsNone(decision.name)
+        self.assertEqual(decision.match_status, MATCH_RESOLVED)
+        self.assertEqual(decision.resolved_match, _CANDIDATE_A)
 
     def test_name_and_match_decisions_are_independent(self):
         self.session.accept(self.key)

@@ -1,0 +1,247 @@
+"""Name-field review tests: the tree's Name field is the review surface (step 11b).
+
+After an analysis the field holds the proposal — what you see is what rips (decision 2026-12-16) —
+edits record decisions in the review session, a title with several ranked match candidates gets
+them as its editor's dropdown, and the row's check state follows the recommendation.
+"""
+
+import os
+import unittest
+from dataclasses import replace
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from PySide6.QtWidgets import QApplication, QComboBox, QLineEdit, QStyleOptionViewItem
+
+from discpilot.analysis import DEFAULT_STYLE, DiscAnalysis
+from discpilot.classify import classify_disc
+from discpilot.engine.adapter import ScannedTitle
+from discpilot.matcher import MatchCandidate
+from discpilot.naming import propose_names
+from discpilot.review import EDITED, MATCH_RESOLVED, ORIGINAL, PROPOSED
+from discpilot.ui.main_window import (
+    MainWindow,
+    _MATCH_LABELS_ROLE,
+    _candidate_display,
+    _candidate_labels,
+    _format_runtime,
+)
+from builders import make_disc, make_title
+
+_CANDIDATE_A = MatchCandidate(source="runtime", label="Trailer", confidence=0.8, runtime_seconds=56)
+_CANDIDATE_B = MatchCandidate(source="runtime", label="Teaser Trailer", confidence=0.7, runtime_seconds=90)
+
+_MOVIE = ScannedTitle(
+    number=0,
+    name="Raw movie title",
+    duration="1:30:00",
+    size="20 GB",
+    chapters="8",
+    source="00502.mpls",
+    output_name="Raw movie title.mkv",
+    selected=True,
+    tracks=[],
+    tree_info="Title 0: Raw movie title",
+)
+_SPECIAL = ScannedTitle(
+    number=1,
+    name="Raw special title",
+    duration="0:00:30",
+    size="120 MB",
+    chapters="1",
+    source="00501.mpls",
+    output_name="Raw special title.mkv",
+    selected=True,
+    tracks=[],
+    tree_info="Title 1: Raw special title",
+)
+
+
+def _analysis(ambiguous=False):
+    """A real pipeline run over the two fake titles; `ambiguous` gives the movie two ranked
+    candidates and no selection. The disc's label names the proposals after the example film, so
+    the proposed name visibly differs from the engine's raw title names."""
+    facts = make_disc(
+        [make_title(0, "Raw movie title", duration=5400), make_title(1, "Raw special title", duration=30)],
+        label="The Example Movie",
+    )
+    assessments = classify_disc(facts, None)
+    if ambiguous:
+        assessments = tuple(
+            replace(assessment, match_candidates=(_CANDIDATE_A, _CANDIDATE_B), selected_match=None)
+            if position == 0
+            else assessment
+            for position, assessment in enumerate(assessments)
+        )
+    naming = propose_names(facts, assessments, DEFAULT_STYLE)
+    return DiscAnalysis(facts=facts, match=None, assessments=assessments, naming=naming)
+
+
+class CandidateLabelTests(unittest.TestCase):
+    def test_a_single_or_duplicate_candidate_is_no_choice(self):
+        assessment = _analysis().assessments[0]
+        self.assertEqual(_candidate_labels(assessment), ())
+        self.assertEqual(_candidate_labels(replace(assessment, match_candidates=(_CANDIDATE_A,))), ())
+        duplicate = replace(_CANDIDATE_A, confidence=0.5)
+        self.assertEqual(
+            _candidate_labels(replace(assessment, match_candidates=(_CANDIDATE_A, duplicate))), ()
+        )
+
+    def test_two_distinct_candidates_rank_best_first(self):
+        assessment = _analysis().assessments[0]
+        ranked = replace(assessment, match_candidates=(_CANDIDATE_B, _CANDIDATE_A))
+        self.assertEqual(_candidate_labels(ranked), ("Teaser Trailer (1:30)", "Trailer (0:56)"))
+
+    def test_the_runtime_tells_two_candidates_under_one_name_apart(self):
+        assessment = _analysis().assessments[0]
+        longer = replace(_CANDIDATE_A, runtime_seconds=120)
+        self.assertEqual(
+            _candidate_labels(replace(assessment, match_candidates=(_CANDIDATE_A, longer))),
+            ("Trailer (0:56)", "Trailer (2:00)"),
+        )
+
+    def test_a_candidate_without_a_runtime_shows_its_label_alone(self):
+        plain = replace(_CANDIDATE_A, runtime_seconds=None)
+        self.assertEqual(_candidate_display(plain), "Trailer")
+        self.assertEqual(_format_runtime(56), "0:56")
+        self.assertEqual(_format_runtime(3725), "1:02:05")
+
+    def test_unnamed_pairings_are_not_offered_as_choices(self):
+        # A TheDiscDB row identified by index alone names no content; the details pane already
+        # shows what the pairing is, so it never takes a dropdown slot.
+        assessment = _analysis().assessments[0]
+        unnamed = replace(_CANDIDATE_A, named=False, label="TheDiscDB title 3")
+        self.assertEqual(
+            _candidate_labels(replace(assessment, match_candidates=(_CANDIDATE_A, unnamed))), ()
+        )
+        ranked = replace(assessment, match_candidates=(unnamed, _CANDIDATE_B, _CANDIDATE_A))
+        self.assertEqual(_candidate_labels(ranked), ("Teaser Trailer (1:30)", "Trailer (0:56)"))
+
+
+class ReviewFieldTests(unittest.TestCase):
+    def setUp(self):
+        self.app = QApplication.instance() or QApplication([])
+
+    def _open(self, analysis=None):
+        window = MainWindow(auto_scan_drives=False)
+        self.addCleanup(self._close, window)
+        window.show()
+        window._show_titles([_MOVIE, _SPECIAL])
+        if analysis is not None:
+            window._show_analysis(analysis)
+        self.app.processEvents()
+        return window
+
+    @staticmethod
+    def _close(window):
+        window._thread.quit()
+        window._thread.wait(2000)
+        window._allow_close = True
+        window.close()
+
+    @staticmethod
+    def _details(window):
+        return {
+            row.text(0): row.text(1)
+            for row in (
+                window.details_view.topLevelItem(i) for i in range(window.details_view.topLevelItemCount())
+            )
+        }
+
+    def test_the_proposal_stands_in_the_field(self):
+        window = self._open(_analysis())
+        row = window.title_tree.topLevelItem(0)
+        self.assertEqual(row.text(0), "The Example Movie")
+        details = self._details(window)
+        self.assertEqual(details["Name"], "The Example Movie")
+        # The keep recommendation leaves the title checked.
+        self.assertEqual(row.checkState(0).name, "Checked")
+
+    def test_the_recommendation_sets_the_check_state(self):
+        window = self._open(_analysis())
+        # Title 0 classifies as the main feature (keep): checked; title 1 as clutter (skip):
+        # unchecked, even though the engine had it selected.
+        self.assertEqual(window.title_tree.topLevelItem(0).checkState(0).name, "Checked")
+        self.assertEqual(window.title_tree.topLevelItem(1).checkState(0).name, "Unchecked")
+
+    def test_what_is_visible_is_what_rips(self):
+        window = self._open(_analysis())
+        _, title_names, _, output_names = window._rip_edits([0])
+        self.assertEqual(title_names, {0: "The Example Movie"})
+        self.assertEqual(output_names[0], "The Example Movie.mkv")
+
+    def test_typing_a_name_records_an_edit(self):
+        window = self._open(_analysis())
+        window.title_tree.topLevelItem(0).setText(0, "My Own Name")
+        decision = window._review.decision("scan-1:0")
+        self.assertEqual(decision.name_status, EDITED)
+        self.assertEqual(decision.name, "My Own Name")
+
+    def test_typing_the_engine_name_back_records_keeping_the_original(self):
+        window = self._open(_analysis())
+        window.title_tree.topLevelItem(0).setText(0, "Raw movie title")
+        decision = window._review.decision("scan-1:0")
+        self.assertEqual(decision.name_status, ORIGINAL)
+        self.assertEqual(decision.name, "Raw movie title")
+
+    def test_reverting_to_the_proposal_or_clearing_the_field_is_undecided_again(self):
+        window = self._open(_analysis())
+        row = window.title_tree.topLevelItem(0)
+        row.setText(0, "My Own Name")
+        row.setText(0, "The Example Movie")
+        self.assertEqual(window._review.decision("scan-1:0").name_status, PROPOSED)
+        row.setText(0, "")
+        self.assertEqual(window._review.decision("scan-1:0").name_status, PROPOSED)
+
+    def test_picking_a_candidate_sets_the_name_and_resolves_the_match(self):
+        window = self._open(_analysis(ambiguous=True))
+        row = window.title_tree.topLevelItem(0)
+        self.assertEqual(row.data(0, _MATCH_LABELS_ROLE), ("Trailer (0:56)", "Teaser Trailer (1:30)"))
+
+        index = window.title_tree.indexFromItem(row, 0)
+        editor = window._title_delegate.createEditor(window.title_tree.viewport(), QStyleOptionViewItem(), index)
+        self.assertIsInstance(editor, QComboBox)
+        self.assertEqual(
+            [editor.itemText(i) for i in range(editor.count())], ["Trailer (0:56)", "Teaser Trailer (1:30)"]
+        )
+        editor.setCurrentIndex(1)
+        window._title_delegate.setModelData(editor, window.title_tree.model(), index)
+
+        # The dropdown shows the runtime to tell candidates apart; the saved name is the label
+        # alone — the "(1:30)" suffix must not travel into the rip.
+        self.assertEqual(row.text(0), "Teaser Trailer")
+        decision = window._review.decision("scan-1:0")
+        self.assertEqual(decision.match_status, MATCH_RESOLVED)
+        self.assertEqual(decision.resolved_match, _CANDIDATE_B)
+        self.assertEqual(decision.name_status, EDITED)
+        self.assertEqual(decision.name, "Teaser Trailer")
+
+        # Reverting the name to the proposal keeps the match resolution: a name edit is not an
+        # un-resolving of the match.
+        row.setText(0, "The Example Movie")
+        decision = window._review.decision("scan-1:0")
+        self.assertEqual(decision.name_status, PROPOSED)
+        self.assertEqual(decision.match_status, MATCH_RESOLVED)
+
+    def test_a_title_without_several_candidates_keeps_the_plain_editor(self):
+        window = self._open(_analysis())
+        row = window.title_tree.topLevelItem(1)
+        self.assertEqual(row.data(0, _MATCH_LABELS_ROLE), ())
+        index = window.title_tree.indexFromItem(row, 0)
+        editor = window._title_delegate.createEditor(window.title_tree.viewport(), QStyleOptionViewItem(), index)
+        self.assertIsInstance(editor, QLineEdit)
+
+    def test_a_new_analysis_starts_a_fresh_session(self):
+        window = self._open(_analysis())
+        window.title_tree.topLevelItem(0).setText(0, "My Own Name")
+        self.assertEqual(window._review.decision("scan-1:0").name_status, EDITED)
+
+        window._show_titles([_MOVIE, _SPECIAL])
+        window._show_analysis(_analysis())
+        self.app.processEvents()
+        self.assertEqual(window._review.decision("scan-1:0").name_status, PROPOSED)
+        self.assertEqual(window.title_tree.topLevelItem(0).text(0), "The Example Movie")
+
+
+if __name__ == "__main__":
+    unittest.main()

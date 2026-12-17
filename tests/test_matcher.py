@@ -414,6 +414,8 @@ class TitlePairingTests(unittest.TestCase):
 
         self.assertAlmostEqual(tight.selected.confidence, 0.95)
         self.assertAlmostEqual(loose.selected.confidence, 0.4)
+        # The candidate carries the feature's runtime so the review UI can tell candidates apart.
+        self.assertEqual(tight.selected.runtime_seconds, 7200)
 
     def test_equidistant_features_leave_the_title_unresolved(self):
         # The title sits midway between two features within the ambiguity margin, so runtime picks neither.

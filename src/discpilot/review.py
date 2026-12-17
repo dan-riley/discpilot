@@ -6,7 +6,8 @@ ambiguous match was resolved to one of its candidates or left unknown (docs/arch
 review). Decisions attach to the current scan only: a rescan gets a fresh session and nothing
 persists, because a MakeMKV title number is not a durable identity (docs/naming-integration.md).
 
-The rip gate reads accepted values from here; the panel writes them.
+The window writes decisions derived from what the Name field holds — the proposal stands there
+by default and what is visible is what rips — and reads them back for the status the rip plan reports.
 """
 
 from dataclasses import dataclass, replace
@@ -74,6 +75,10 @@ class ReviewSession:
             return None
         return decision.name
 
+    def proposal(self, scan_local_key: str) -> NameProposal:
+        """The pipeline's name proposal for the title — what accept applies."""
+        return self._proposal(scan_local_key)
+
     def is_ambiguous(self, scan_local_key: str) -> bool:
         """True when the catalog offered several features close enough to pair but chose none."""
         assessment = self._assessments.get(scan_local_key)
@@ -110,6 +115,15 @@ class ReviewSession:
         """Drop every decision for the title: the proposal and the engine's name stand again."""
         self._require(scan_local_key)
         self._decisions.pop(scan_local_key, None)
+
+    def reset_name(self, scan_local_key: str) -> None:
+        """Drop only the name decision, keeping any match resolution — reverting a name edit is
+        not un-resolving a match."""
+        self._require(scan_local_key)
+        decision = self._decisions.get(scan_local_key)
+        if decision is None or decision.name_status == PROPOSED:
+            return
+        self._decisions[scan_local_key] = replace(decision, name_status=PROPOSED, name=None)
 
     # -- match decisions -------------------------------------------------------------------------
 

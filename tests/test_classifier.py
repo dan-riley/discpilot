@@ -89,6 +89,7 @@ class SingleMovieTests(unittest.TestCase):
 
         extra = by_key["scan-1:1"]
         self.assertEqual(extra.classification, EXTRA)
+        # Unnamed by the catalog, the extra waits in review.
         self.assertEqual(extra.selection_recommendation, REVIEW)
 
     def test_a_single_short_movie_is_still_the_main_feature(self):
@@ -129,7 +130,7 @@ class VersionTests(unittest.TestCase):
 
     def test_episode_like_disc_gets_no_main_feature(self):
         # Eight same-length titles read as episodes; episode detection arrives with the catalog
-        # work, so the honest fallback is extra-for-review rather than a bogus main feature.
+        # work, so the honest fallback is extras for review rather than a bogus main feature.
         episodes = [
             make_title(i, "Episode {:d}".format(i + 1), duration=2640, source="{:05d}.mpls".format(400 + i))
             for i in range(8)
@@ -269,7 +270,8 @@ class DuplicateTests(unittest.TestCase):
 
 class PlayAllTests(unittest.TestCase):
     """A title whose runtime is the sum of other titles' is a play-all: an extra for review,
-    never a skip — which of play-all and pieces to keep is a user preference."""
+    never a structural skip. Its parts are unnamed extras for review too; which of play-all and
+    pieces to keep stays the user's to check."""
 
     @staticmethod
     def _disc(play_all_duration=1000, part_durations=(400, 350, 240), part_clips=("1", "2", "3"),
@@ -293,12 +295,23 @@ class PlayAllTests(unittest.TestCase):
         evidence = " ".join(play_all.evidence)
         self.assertIn("Play All", evidence)
         self.assertIn("2, 3, 4", evidence)
-        # The parts keep their own assessments and are not skipped.
+        # The parts keep their own assessments: unnamed extras for review like the play-all.
         for key in ("scan-1:2", "scan-1:3", "scan-1:4"):
             self.assertEqual(by_key[key].classification, EXTRA)
             self.assertEqual(by_key[key].selection_recommendation, REVIEW)
         # The movie is untouched by the play-all.
         self.assertEqual(by_key["scan-1:0"].classification, MAIN_FEATURE)
+
+    def test_a_short_part_of_a_play_all_is_not_clutter(self):
+        # The play-all rule has already considered the parts: they are the disc's own content
+        # grouping, so the duration heuristic does not call a 55-second piece junk.
+        by_key = _assessments(self._disc(play_all_duration=105, part_durations=(55, 50)))
+
+        play_all = by_key["scan-1:1"]
+        self.assertIn("Play All", " ".join(play_all.evidence))
+        for key in ("scan-1:2", "scan-1:3"):
+            self.assertEqual(by_key[key].classification, EXTRA)
+            self.assertEqual(by_key[key].selection_recommendation, REVIEW)
 
     def test_parts_that_do_not_add_up_are_not_a_play_all(self):
         by_key = _assessments(self._disc(part_durations=(400, 300)))
@@ -464,7 +477,7 @@ class MatchConsumingTests(unittest.TestCase):
 
     def test_a_pairing_to_an_unnamed_row_stays_in_review(self):
         # TheDiscDB rows with no description name themselves by index alone: the size pairing is
-        # real but names no title, so the extra waits in review rather than keeping.
+        # real but identifies nothing, so the extra waits in review rather than keeping.
         by_key = _assessments(
             [make_title(0, "Movie", duration=7200),
              make_title(1, "Mystery", duration=1800)],
@@ -475,6 +488,23 @@ class MatchConsumingTests(unittest.TestCase):
         self.assertEqual(extra.classification, EXTRA)
         self.assertEqual(extra.selection_recommendation, REVIEW)
         self.assertIsNotNone(extra.selected_match)
+
+    def test_an_unnamed_pairing_takes_no_category_from_a_runtime_guess(self):
+        # The runtime assignment to a page feature is a guess; only a match that names a title
+        # carries a category. An unnamed pairing on an interview-length feature stays a plain
+        # extra rather than arriving classified "interviews".
+        by_key = _assessments(
+            [make_title(0, "Movie", duration=7200),
+             make_title(1, "Mystery", duration=300)],
+            _disc_match(replace(
+                _unnamed_pairing_match("scan-1:1", "TheDiscDB title 24"),
+                feature=Feature(title="An Interview", feature_type="audio interview with producer"),
+            )),
+        )
+
+        extra = by_key["scan-1:1"]
+        self.assertEqual(extra.classification, EXTRA)
+        self.assertEqual(extra.selection_recommendation, REVIEW)
 
     def test_unnamed_pairings_do_not_identify_competing_cuts(self):
         # "One of N identified cuts" claims identification; a pairing to a row that names no
@@ -500,7 +530,7 @@ class MatchConsumingTests(unittest.TestCase):
         )
 
         self.assertEqual(by_key["scan-1:1"].classification, EXTRA)
-        # Unidentified, it waits in review for the user to judge.
+        # Unidentified, it waits in review.
         self.assertEqual(by_key["scan-1:1"].selection_recommendation, REVIEW)
         self.assertIsNone(by_key["scan-1:1"].selected_match)
         self.assertEqual(by_key["scan-1:1"].match_candidates, ())
@@ -538,8 +568,8 @@ class MatchConsumingTests(unittest.TestCase):
 
 
 class ClutterTests(unittest.TestCase):
-    """Clutter: very short titles and authored clutter names, among the titles the catalog does
-    not identify. The skip stays a reviewable recommendation, never automatic."""
+    """Clutter: very short titles and authored clutter names, among the titles the catalog named
+    no title for. The skip stays a reviewable recommendation, never automatic."""
 
     def test_a_very_short_title_is_clutter(self):
         by_key = _assessments([
@@ -561,8 +591,8 @@ class ClutterTests(unittest.TestCase):
         self.assertEqual(by_key["scan-1:0"].selection_recommendation, SKIP)
 
     def test_a_matched_short_title_is_not_clutter(self):
-        # A catalog match is the disc's listing claiming the title is content; it outranks the
-        # length rule.
+        # A match that names a real title is the disc's listing claiming the title is content; it
+        # outranks the length rule.
         by_key = _assessments(
             [make_title(0, "Movie", duration=7200),
              make_title(1, "Gallery", duration=30, source="00812.mpls")],
@@ -600,9 +630,9 @@ class ClutterTests(unittest.TestCase):
 
         self.assertEqual(by_key["scan-1:0"].classification, MAIN_FEATURE)
 
-    def test_an_unnamed_short_pairing_escapes_clutter_but_stays_in_review(self):
-        # The pairing is still the disc's listing claiming the title is content, so the length
-        # rule stands down; with no title name it is review, not keep.
+    def test_an_unnamed_short_pairing_is_clutter(self):
+        # The exemption needs a name: a pairing to a row that names no title claims nothing, so
+        # the length rule still fires and the junk-length title is clutter.
         by_key = _assessments(
             [make_title(0, "Movie", duration=7200),
              make_title(1, "Bumper", duration=30)],
@@ -610,11 +640,23 @@ class ClutterTests(unittest.TestCase):
         )
 
         assessment = by_key["scan-1:1"]
-        self.assertEqual(assessment.classification, EXTRA)
-        self.assertEqual(assessment.selection_recommendation, REVIEW)
+        self.assertEqual(assessment.classification, CLUTTER)
+        self.assertEqual(assessment.selection_recommendation, SKIP)
+
+    def test_the_clutter_window_triggers_at_45_seconds(self):
+        # Junk-length titles cluster under 45 seconds
+        by_key = _assessments([
+            make_title(0, "Movie", duration=7200),
+            make_title(1, "Reel B", duration=44, source="00812.mpls"),
+            make_title(2, "Reel C", duration=65, source="00813.mpls"),
+        ])
+
+        self.assertEqual(by_key["scan-1:1"].classification, CLUTTER)
+        self.assertEqual(by_key["scan-1:2"].classification, EXTRA)
 
     def test_an_easter_egg_named_title_is_content_not_clutter(self):
-        # Easter eggs are things we want; the clutter string set is provisional and names no content.
+        # Easter eggs are content, not clutter — the clutter string set is provisional and names
+        # none — and unnamed by the catalog they wait in review like any extra.
         by_key = _assessments([
             make_title(0, "Movie", duration=7200),
             make_title(1, "Easter Egg", duration=120, source="00812.mpls"),

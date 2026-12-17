@@ -511,7 +511,8 @@ class MainWindowTreeTests(unittest.TestCase):
 
             pairs = panel_pairs()
             fields = [field for field, _ in pairs]
-            # The analysis follows the scan's facts, and the row's own name and selection are untouched.
+            # The analysis follows the scan's facts: the name becomes the proposal and the check
+            # state follows the recommendation.
             self.assertLess(fields.index("Output filename"), fields.index("Classification"))
             self.assertEqual(dict(pairs)["Classification"], "main feature")
             self.assertEqual(dict(pairs)["Recommendation"], "keep")
@@ -521,13 +522,15 @@ class MainWindowTreeTests(unittest.TestCase):
             self.assertEqual(first.text(0), "Fake movie")
             self.assertEqual(first.checkState(0), Qt.CheckState.Checked)
 
-            # A title the pipeline says to skip still shows its name, and no confidence it did not earn.
+            # A title the pipeline says to skip still shows its name, loses confidence it did not
+            # earn, and gets unchecked.
             window.title_tree.setCurrentItem(window.title_tree.topLevelItem(1))
             app.processEvents()
             short = dict(panel_pairs())
             self.assertEqual(short["Classification"], "clutter")
             self.assertEqual(short["Recommendation"], "skip")
             self.assertNotIn("Confidence", short)
+            self.assertEqual(window.title_tree.topLevelItem(1).checkState(0), Qt.CheckState.Unchecked)
         finally:
             window._thread.quit()
             self.assertTrue(window._thread.wait(2000))

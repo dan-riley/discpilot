@@ -116,14 +116,17 @@ class MatchCandidate:
     `source` is one of the SOURCE_* constants above and `label` names what was matched (a film page,
     a release, a catalog feature). `confidence` is 0.0-1.0 when the match is quantified and None
     when it is not. `named` says the label is a real catalog title: a TheDiscDB pairing whose row
-    names no title carries the row's index instead, and is not named. Classification carries these
-    into TitleAssessment and the review UI shows which evidence carried a match.
+    names no title carries the row's index instead, and is not named. `runtime_seconds` is the
+    matched feature's runtime when the catalog recorded one — the review UI shows it beside the
+    label so candidates under one name are told apart. Classification carries these into
+    TitleAssessment and the review UI shows which evidence carried a match.
     """
 
     source: str
     label: str
     confidence: Optional[float] = None
     named: bool = True
+    runtime_seconds: Optional[int] = None
 
 
 @dataclass(frozen=True)
@@ -298,6 +301,7 @@ def _with_pairing(match: TitleMatch, pairing: Optional[TitlePairing]) -> TitleMa
         label=_precision_label(pairing),
         confidence=_pairing_confidence(pairing),
         named=bool(pairing.discdb_title.description),
+        runtime_seconds=pairing.discdb_title.duration_seconds,
     )
     return replace(
         match,
@@ -950,6 +954,7 @@ def _rescue_unmatched(
                 source=SOURCE_DVDIGNORE,
                 label=available[other].feature.title,
                 confidence=_runtime_confidence(candidate_delta),
+                runtime_seconds=available[other].feature.runtime_seconds,
             )
             for candidate_delta, other in title_candidates[:MAX_CANDIDATES]
         )
@@ -979,7 +984,10 @@ def _rescue_unmatched(
             matches[title_index],
             candidates=options,
             selected=MatchCandidate(
-                source=SOURCE_DVDIGNORE, label=feature.title, confidence=_runtime_confidence(delta)
+                source=SOURCE_DVDIGNORE,
+                label=feature.title,
+                confidence=_runtime_confidence(delta),
+                runtime_seconds=feature.runtime_seconds,
             ),
             feature=feature,
             runtime_delta=delta,
@@ -1067,6 +1075,7 @@ def _build_title_matches(
                 source=SOURCE_DVDIGNORE,
                 label=features[feature_index].title,
                 confidence=_runtime_confidence(delta),
+                runtime_seconds=features[feature_index].runtime_seconds,
             )
             for delta, feature_index in deltas[:MAX_CANDIDATES]
         )
@@ -1121,7 +1130,10 @@ def _build_title_matches(
                 scan_local_key=title.scan_local_key,
                 candidates=candidates,
                 selected=MatchCandidate(
-                    source=SOURCE_DVDIGNORE, label=feature.title, confidence=_runtime_confidence(delta)
+                    source=SOURCE_DVDIGNORE,
+                    label=feature.title,
+                    confidence=_runtime_confidence(delta),
+                    runtime_seconds=feature.runtime_seconds,
                 ),
                 feature=feature,
                 runtime_delta=delta,

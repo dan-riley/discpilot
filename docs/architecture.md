@@ -82,7 +82,7 @@ PySide6 UI
   MainWindow
   Drive/source controls
   TitleTreeModel + title/track views
-  Properties and naming-review panel
+  Properties and naming review (the Name field, details pane)
   Settings, progress, log, and dialogs
           |
           v
@@ -171,15 +171,19 @@ Use a splitter layout:
   codec/channels/sample-rate/resolution/aspect/frame-rate, MKV flags,
   conversion). The tree's Source and output-filename facts live here, not in
   the tree columns.
-- **Naming review:** suggested name, proposed output filename, classification,
-  selection recommendation, match confidence/reason, and manual override.
+- **Naming review:** the title tree's Name field is the review surface — after
+  an analysis it holds the proposed name (what you see is what rips), clicking
+  it still edits, and a title with named ranked match candidates gets them in
+  the editor's dropdown with their runtimes. The details pane carries the
+  scan's facts and the analysis verdict.
 - **Output and actions:** destination folder, available profile controls, and
   the explicit Rip Selected action.
 - **Log/progress area:** engine messages, current and overall progress, and
   cancellation.
 
-Do not make status depend on color alone. Keep the original engine-provided
-title and track facts visible when a name suggestion is present.
+Do not make status depend on color alone. A name suggestion replaces the
+engine-provided name in the Name field (what you see is what rips); the
+engine's own words stay visible as the row's Comment fact.
 
 ### Title tree implementation notes
 

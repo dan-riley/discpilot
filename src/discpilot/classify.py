@@ -4,10 +4,10 @@ Each title gets one category (main feature, a named extras category, extra, dupl
 a selection recommendation (keep, skip or review) and human-readable evidence for the review UI.
 The structural rules run first, from the scan alone: identical copies (duplicate), titles whose
 runtimes are the sum of other titles (play-all, kept as an extra for review — never skipped) and
-clutter (very short titles and authored clutter names, among the titles the catalog does not
-identify). A catalog match then names what it can: matched extras take their feature's category,
-an extra is kept only when its match names a real catalog title, competing cuts cite what they
-matched, and every assessment carries its pairing.
+clutter (very short titles and authored clutter names, among the titles the catalog named no title
+for). A catalog match then names what it can: a named match keeps its extra and gives it the
+category the page or the pairing names; an unnamed pairing names nothing and leaves the extra for
+review; competing cuts cite what they matched; every assessment carries its pairing.
 """
 
 import re
@@ -273,13 +273,12 @@ def _item_type_category(item_type: str) -> Optional[str]:
 def _find_clutter(titles: Sequence[TitleFacts], claimed: FrozenSet[int],
                   matches: Dict[str, TitleMatch], disc_label: str) -> Dict[int, Tuple[str, ...]]:
     """{title index: evidence} for the clutter among the titles the structural rules left and the
-    catalog did not identify: very short titles and authored clutter names."""
+    catalog named no title for: very short titles and authored clutter names."""
     found: Dict[int, Tuple[str, ...]] = {}
     for index, title in enumerate(titles):
         if index in claimed:
             continue
-        match = matches.get(title.scan_local_key)
-        if match is not None and match.selected is not None:
+        if _named_selected(matches.get(title.scan_local_key)):
             continue
         reasons: List[str] = []
         if title.duration_seconds is not None and title.duration_seconds < VERY_SHORT_SECONDS:
@@ -364,10 +363,13 @@ def _assess(index: int, title: TitleFacts, ctx: _Context) -> TitleAssessment:
             )
     else:
         classification, confidence = EXTRA, None
-        recommendation = KEEP if _named_selected(match) else REVIEW
-        if match is not None and selected is not None:
-            # The page's feature_type is the finer grain ("featurette" over TheDiscDB's "Extra");
-            # the precision row's item_type fills in where the page names no category.
+        named = _named_selected(match)
+        recommendation = KEEP if named else REVIEW
+        if match is not None and named:
+            # A named match's category: the page's feature_type is the finer grain ("featurette"
+            # over TheDiscDB's "Extra"), the precision row's item_type filling in where the page
+            # names none. On an unnamed pairing the feature assignment is a runtime guess, so it
+            # names no category.
             category = _extras_category(match.feature.feature_type) if match.feature is not None else None
             if category is None and match.precision is not None:
                 category = _item_type_category(match.precision.discdb_title.item_type)
@@ -441,9 +443,11 @@ def classify_disc(disc: DiscFacts, match: Optional[DiscMatch] = None) -> Tuple[T
 
     The structural rules run first: an identical copy is a duplicate to skip, a title whose runtime
     is the sum of other titles is a play-all left as an extra for review, and clutter (very short
-    titles, authored clutter names) is skipped. A catalog match then names what it can: matched
-    extras take their feature's category, an extra is kept only when its match names a real
-    catalog title, competing cuts cite what they matched, and clutter exempts paired titles. Of
+    titles, authored clutter names) is skipped among the titles duplicate and play-all left —
+    parts included, the structural rule having already considered those content segments. A
+    catalog match then names what it can: a named match keeps its extra and gives it the category
+    the page or the pairing names, an unnamed pairing names nothing and leaves the extra for
+    review, competing cuts cite what they matched, and clutter exempts titles the catalog named. Of
     what remains, the single feature-length candidate is the main feature and is kept; several
     candidates are feature-length versions the classifier will not choose between, so they all
     go to review; everything else is an extra.
@@ -452,7 +456,11 @@ def classify_disc(disc: DiscFacts, match: Optional[DiscMatch] = None) -> Tuple[T
     matches = {tm.scan_local_key: tm for tm in match.title_matches} if match is not None else {}
     duplicates = _find_duplicates(titles, disc.disc_label)
     play_alls = _find_play_alls(titles, duplicates, disc.disc_label)
-    clutter = _find_clutter(titles, frozenset(duplicates) | frozenset(play_alls), matches, disc.disc_label)
+    # The play-all's parts join the claimed set: the structural rule has already considered them
+    # content segments, so the duration heuristic does not second-guess them into clutter.
+    parts = frozenset(index for part_indices in play_alls.values() for index in part_indices)
+    claimed = frozenset(duplicates) | frozenset(play_alls) | parts
+    clutter = _find_clutter(titles, claimed, matches, disc.disc_label)
     structural = frozenset(duplicates) | frozenset(play_alls) | frozenset(clutter)
     features: Dict[int, int] = {}
     for index, title in enumerate(titles):

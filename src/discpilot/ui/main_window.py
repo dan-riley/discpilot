@@ -1,5 +1,6 @@
 """Main review-and-rip window."""
 
+import re
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
@@ -24,6 +25,7 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QComboBox,
     QFileDialog,
     QGroupBox,
     QHBoxLayout,
@@ -44,8 +46,10 @@ from PySide6.QtWidgets import (
 
 from discpilot.analysis import DiscAnalysis
 from discpilot.application.worker import EngineWorker, RipRequest
-from discpilot.classify import TitleAssessment
+from discpilot.classify import SKIP, TitleAssessment
+from discpilot.matcher import MatchCandidate
 from discpilot.naming import NameProposal
+from discpilot.review import ReviewSession
 from discpilot.engine.adapter import (
     DiscDrive,
     EngineProgress,
@@ -176,6 +180,14 @@ class _TitleTreeDelegate(QStyledItemDelegate):
         # would write the typed text to the label instead.
         if isinstance(editor, _NameEditor):
             return
+        if isinstance(editor, QComboBox):
+            # Write the combo's current text — typed or picked — to the row's Name through the same
+            # direct path, so itemChanged fires and the review decision follows. The dropdown's
+            # runtime suffix is a viewing aid; the saved name is the candidate's label alone.
+            item = self._tree.itemFromIndex(index)
+            if item is not None:
+                item.setText(0, _candidate_label(editor.currentText()))
+            return
         super().setModelData(editor, model, index)
 
     def createEditor(self, parent, option, index):
@@ -190,7 +202,17 @@ class _TitleTreeDelegate(QStyledItemDelegate):
             return editor
         if index.column() != self._name_column(item):
             return None
-        editor = super().createEditor(parent, option, index)
+        labels = item.data(0, _MATCH_LABELS_ROLE)
+        if labels:
+            # A title with several ranked match candidates gets them as the dropdown's choices,
+            # best first; the field stays freely editable on top of them.
+            editor = QComboBox(parent)
+            editor.setEditable(True)
+            editor.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+            editor.addItems(labels)
+            editor.setCurrentText(item.text(0))
+        else:
+            editor = super().createEditor(parent, option, index)
         if editor is not None:
             editor.installEventFilter(self)
             # QTreeWidget defaults the editor geometry to the item's widget position (column 0); place
@@ -215,6 +237,9 @@ class _TitleTreeDelegate(QStyledItemDelegate):
     def eventFilter(self, watched, event):
         """Up/Down in the Name editor move between editable rows, like Tab."""
         if event.type() != QEvent.Type.KeyPress or event.key() not in (Qt.Key.Key_Up, Qt.Key.Key_Down):
+            return super().eventFilter(watched, event)
+        if isinstance(watched, QComboBox):
+            # In the combo editor Up/Down belongs to the dropdown's own list, not to row navigation.
             return super().eventFilter(watched, event)
         current = self._tree.currentItem()
         if current is None:
@@ -432,6 +457,54 @@ _DETAILS_ROLE = Qt.ItemDataRole.UserRole + 2
 _MANDATORY_VIDEO_ROLE = Qt.ItemDataRole.UserRole + 3
 # A title row's analysis rows — what the pipeline classified it as and what it would be named
 _ANALYSIS_ROLE = Qt.ItemDataRole.UserRole + 5
+# A title row's key into the review session — the analysis's own scan_local_key
+_REVIEW_KEY_ROLE = Qt.ItemDataRole.UserRole + 6
+# A title row's ranked match-candidate labels — the Name editor's dropdown when there are several
+_MATCH_LABELS_ROLE = Qt.ItemDataRole.UserRole + 7
+
+
+def _format_runtime(seconds: int) -> str:
+    """Seconds as a clock reading: m:ss, or h:mm:ss past an hour."""
+    hours, rest = divmod(seconds, 3600)
+    minutes, secs = divmod(rest, 60)
+    if hours:
+        return "{:d}:{:02d}:{:02d}".format(hours, minutes, secs)
+    return "{:d}:{:02d}".format(minutes, secs)
+
+
+def _candidate_display(candidate: MatchCandidate) -> str:
+    """A candidate as the Name editor's dropdown shows it: its label, with the matched feature's
+    runtime when the catalog recorded one — candidates under one name are told apart by it."""
+    if candidate.runtime_seconds is None:
+        return candidate.label
+    return "{} ({:s})".format(candidate.label, _format_runtime(candidate.runtime_seconds))
+
+
+# The runtime suffix _candidate_display appends to a candidate's label.
+_DISPLAY_RUNTIME = re.compile(r" \(\d{1,2}:\d{2}(?::\d{2})?\)$")
+
+
+def _candidate_label(display: str) -> str:
+    """The candidate's label behind the dropdown's display form: the runtime tells candidates
+    apart while viewing, but the name that gets saved is the label alone."""
+    return _DISPLAY_RUNTIME.sub("", display)
+
+
+def _candidate_labels(assessment: Optional[TitleAssessment]) -> Tuple[str, ...]:
+    """The match candidates a title's Name editor offers as a dropdown, ranked best-first, or ()
+    when there is no choice to offer: fewer than two distinct entries is no choice. Unnamed
+    TheDiscDB pairings are never offered — a row identified by index alone names no content, and
+    the details pane already shows what the pairing is."""
+    if assessment is None:
+        return ()
+    labels: List[str] = []
+    for candidate in assessment.match_candidates:
+        if not candidate.named:
+            continue
+        display = _candidate_display(candidate)
+        if display not in labels:
+            labels.append(display)
+    return tuple(labels) if len(labels) > 1 else ()
 
 
 def _analysis_pairs(
@@ -482,6 +555,11 @@ class MainWindow(QMainWindow):
         self.resize(1120, 760)
         self._busy = False
         self._has_scan = False
+        # The current scan's review decisions; a fresh session per analysis, None without one
+        self._review: Optional[ReviewSession] = None
+        # True while _show_analysis writes proposed names into the rows: those writes are the
+        # analysis speaking, not the user editing, so they record no decisions
+        self._applying_analysis = False
         self._close_requested = False
         self._allow_close = False
         self._auto_scan_drives = auto_scan_drives
@@ -679,6 +757,8 @@ class MainWindow(QMainWindow):
             return
         self.title_tree.clear()
         self._has_scan = False
+        # Decisions attach to one scan: a new scan starts a new session, dropping the old verdicts.
+        self._review = None
         self._suppress_progress = False
         self._reset_progress()
         self.status_label.setText("Scanning {}…".format(source))
@@ -849,10 +929,12 @@ class MainWindow(QMainWindow):
 
     @Slot(object)
     def _show_analysis(self, analysis: DiscAnalysis) -> None:
-        """Put the pipeline's verdict on each title in the details pane: selecting a title shows 
-        its classification, recommendation and proposed name under the scan's own facts.
+        """Put the pipeline's verdict on each title: its classification and proposal in the details
+        pane, and the proposed name into the row's Name field.
 
-        Read-only — no name, selection or check state changes here; the review panel decides. Titles
+        The Name field is the review surface: the proposal stands there by default and what is visible
+        is what rips, until the user edits it — every edit records a decision in the review session.
+        The row's check state follows the recommendation: keep and review check the title, skip unchecks it. Titles
         are matched by their MakeMKV number, which is what the rows carry; the analysis keys its
         titles by a scan id of its own that the pane never sees. A rescan rebuilds the rows and so
         drops the old analysis with them.
@@ -860,15 +942,31 @@ class MainWindow(QMainWindow):
         keys = {title.make_mkv_number: title.scan_local_key for title in analysis.facts.titles}
         assessments = {assessment.scan_local_key: assessment for assessment in analysis.assessments}
         proposals = {proposal.scan_local_key: proposal for proposal in analysis.naming.proposals}
+        # A fresh session per analysis: the previous scan's decisions do not carry over.
+        self._review = ReviewSession(analysis)
         classified = 0
-        for index in range(self.title_tree.topLevelItemCount()):
-            item = self.title_tree.topLevelItem(index)
-            if item is None:
-                continue
-            key = keys.get(item.data(0, Qt.ItemDataRole.UserRole))
-            pairs = _analysis_pairs(assessments.get(key), proposals.get(key)) if key is not None else ()
-            item.setData(0, _ANALYSIS_ROLE, pairs)
-            classified += 1 if pairs else 0
+        self._applying_analysis = True
+        try:
+            for index in range(self.title_tree.topLevelItemCount()):
+                item = self.title_tree.topLevelItem(index)
+                if item is None:
+                    continue
+                key = keys.get(item.data(0, Qt.ItemDataRole.UserRole))
+                if key is None:
+                    continue
+                item.setData(0, _ANALYSIS_ROLE, _analysis_pairs(assessments.get(key), proposals.get(key)))
+                item.setData(0, _REVIEW_KEY_ROLE, key)
+                item.setData(0, _MATCH_LABELS_ROLE, _candidate_labels(assessments.get(key)))
+                assessment = assessments.get(key)
+                if assessment is not None:
+                    checked = assessment.selection_recommendation != SKIP
+                    item.setCheckState(0, Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked)
+                proposal = proposals.get(key)
+                if proposal is not None:
+                    item.setText(0, proposal.display_name)
+                classified += 1
+        finally:
+            self._applying_analysis = False
         folder = analysis.naming.folder
         self.status_label.setText(
             "Analysis complete. {:d} title(s) classified{:s}.".format(
@@ -935,6 +1033,28 @@ class MainWindow(QMainWindow):
             row.setTextAlignment(0, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         self.details_view.resizeColumnToContents(0)
         self.details_view.resizeColumnToContents(1)
+
+    def _record_name_decision(self, item: QTreeWidgetItem) -> None:
+        """Map what the Name field holds to a review decision: the proposal (or an empty field)
+        stands for undecided, the engine's name for keeping the original, and any other text is an
+        edit. Text that is one of the title's ranked candidates also resolves its match to it."""
+        review = self._review
+        key = item.data(0, _REVIEW_KEY_ROLE)
+        if self._applying_analysis or review is None or key is None:
+            return
+        text = item.text(0)
+        for candidate in review.match_candidates(key):
+            if text in (candidate.label, _candidate_display(candidate)):
+                review.resolve_match(key, candidate)
+                break
+        proposal = review.proposal(key)
+        original = item.data(0, Qt.ItemDataRole.UserRole + 4)
+        if not text.strip() or text == proposal.display_name:
+            review.reset_name(key)
+        elif text == original:
+            review.keep_original(key)
+        else:
+            review.edit(key, text)
 
     @Slot(object)
     def _rip_succeeded(self, paths: List[str]) -> None:
@@ -1034,6 +1154,8 @@ class MainWindow(QMainWindow):
                         0,
                         "This name is written as the title metadata; DiscPilot also derives an output filename from it.",
                     )
+            # The Name field is the review surface: whatever it holds is the decision.
+            self._record_name_decision(item)
         if item is self.title_tree.currentItem():
             # Facts shown in the panel can change with a rename.
             self._update_details_panel(item, item)

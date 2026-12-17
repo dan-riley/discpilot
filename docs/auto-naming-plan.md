@@ -19,8 +19,11 @@ question that gated the catalog is resolved — DiscPilot depends on `dvdcompare
 as a runtime dependency (decision 2026-12-13, see the evaluation below), and read-only
 surfacing of the analysis in the details pane (step 10b), and the headless review state
 (step 11a: `review.py`'s `ReviewSession` records accept/edit/keep-original and
-resolve-or-leave-unknown decisions per title, scoped to one scan). Of step 8 only cross-session
-linking remains; the review panel and settings have not started.
+resolve-or-leave-unknown decisions per title, scoped to one scan) and review in the Name field
+(step 11b: the field holds the proposal — what you see is what rips — with ranked match
+candidates in the editor's dropdown; a panel first built the same day was replaced by it after
+Dan's Windows pass). Of step 8 only cross-session linking remains; the settings dialog (step 12)
+has not started.
 
 ## Context
 
@@ -39,7 +42,8 @@ Decisions:
 | Topic | Decision |
 |---|---|
 | Scope | **Movies first**, TV episodes second |
-| Automation | **Propose, never auto-apply** — user accepts before names reach the rip plan |
+| Automation | **Propose, never auto-apply** — *revised 2026-12-16*: the proposal stands in the row's Name field and *what you see is what rips*; reviewing means editing the field, with no separate accept step (step 11b) |
+| Review defaults | The recommendation arrives as the row's check state — keep and review check, skip unchecks (2026-12-16) |
 | Layout | Presets for **Jellyfin, Kodi, Plex** plus a **custom template**; Jellyfin/Kodi primary |
 | Catalog | **DVDCompare is required** — the most comprehensive source, and the hardest to use |
 | Code layout | Not bound to the `domain/` structure in `docs/architecture.md` — see below |
@@ -398,7 +402,7 @@ clutter, duplicate, play-all — are reliable from the scan alone and need no id
 
 **Current scope — every category built (step 9, 2026-12-15).** Duplicate and play-all are the
 scan-only structural rules; clutter (titles under 45s and authored clutter names, among the titles
-the catalog does not identify) completes them. The match-consuming half gives matched extras their
+the catalog named no title for) completes them. The match-consuming half gives matched extras their
 feature's category — DVDCompare's free-text `feature_type` mapped by keyword onto the naming
 presets' vocabulary, with TheDiscDB's `item_type` ("Trailer", "DeletedScene") filling in where the
 page names none — and keeps an extra only when the match names a real catalog title: a size
@@ -494,20 +498,21 @@ name, and the five unnamed raw `.m2ts` titles deduplicated with their title numb
 
 ### 6. Review UI (`ui/main_window.py`)
 
-Extend `_show_titles()` (line 703) so each title row carries its proposed name,
-classification, recommendation, and match evidence, with the original engine name still
-visible — columns: select | original | proposed (editable) | classification |
-confidence | evidence (tooltip). Add a naming-review panel per
-`docs/architecture.md:174-177`, plus a settings dialog with Metadata / Naming / Output
-tabs (API key, server style, extras style, output folder, collision handling). The
-user can accept, edit, keep the original name, resolve an ambiguous match, or leave it
-unknown.
+The review surface is the title tree's Name field (decision 2026-12-16): after an analysis
+the field holds the proposal — *what you see is what rips* — clicking it still edits, and a
+title with two or more distinct *named* match candidates gets them in the editor's dropdown,
+best first and with each candidate's runtime — a viewing aid: picking one saves the candidate's
+label and resolves the match.
+The analysis also sets each row's check state to its recommendation (keep/review checked, skip
+unchecked — clutter arrives unchecked, unidentified extras checked for review). The details
+pane carries the scan's facts and the analysis's verdict. The user can edit, keep the original name,
+or resolve a match by picking; there is no separate accept step. The settings dialog
+(Metadata / Naming / Output tabs: API key, server style, extras style, output folder,
+collision handling) comes with step 12.
 
-**Nothing reaches the rip plan until accepted.** `_rip_edits()` (line 921) stays the
-single path into `RipRequest`. Enforce this structurally — assessments and proposals
-live in `review.py`, and `RipRequest` only ever carries accepted values. Do not add an
-auto-apply setting now; build the confidence plumbing so one can come later without
-rework.
+**The field is the rip gate.** `_rip_edits()` stays the single path into `RipRequest`, and
+it already carries exactly the names the field shows; `review.py` records how each name came
+to stand — the proposal, an edit, or the engine's — and each match resolution.
 
 All network work runs on the existing `EngineWorker` QThread so the UI never blocks.
 
@@ -522,12 +527,13 @@ with `tests/test_discinfo.py` (Approach 1), `classify.py` with `tests/test_class
 `catalog/cache.py`, and `catalog/dvdcompare.py`
 with `tests/test_catalog_cache.py` and `tests/test_catalog_dvdcompare.py`, `fingerprint.py`
 with `tests/test_fingerprint.py`, and `catalog/thediscdb.py` with
-`tests/test_catalog_thediscdb.py` plus the `scripts/thediscdb_lookup.py` checkpoint, and
-`naming.py` with `tests/test_naming.py` plus the `scripts/name_disc.py` checkpoint.
+`tests/test_catalog_thediscdb.py` plus the `scripts/thediscdb_lookup.py` checkpoint,
+`naming.py` with `tests/test_naming.py` plus the `scripts/name_disc.py` checkpoint, and
+`review.py` with `tests/test_review.py` and `tests/test_review_field.py` (step 11).
 
 Modified: `engine/adapter.py` (parsed numerics + structured track facts),
 `application/worker.py` (catalog + analysis slots on the existing QThread),
-`ui/main_window.py` (review panel), `pyproject.toml` (new packages, possibly
+`ui/main_window.py` (analysis surfacing and review in the Name field), `pyproject.toml` (new packages, possibly
 `httpx`/`beautifulsoup4` and the Python floor), `THIRD_PARTY_NOTICES.md` (attribution
 as files land).
 
@@ -751,9 +757,12 @@ functions.
    what each is — "which to keep is a preference" — and stay in review, as the cut choice is a
    preference; cuts paired only by index identify nothing, so they still await identification.
    Clutter: under 45s or an authored name matching the regex above, skipped as reviewable
-   suggestions, exempt whenever the catalog paired the title at all — the disc's listing claims
-   it is content even when the row names no title. Order: duplicate → play-all → clutter →
-   version split. **The `named` flag now reaches naming (2026-12-16)**: an extra takes its match's
+   suggestions, exempt when the catalog named a title for it — a pairing to a row that names no
+   title claims nothing (2026-12-16; the exemption used to cover any pairing, which on a
+   size-paired disc like the Street Fighter ISO swallowed every junk title whole). The play-all's
+   parts are exempt too — the structural rule has already considered them content segments, so
+   the duration heuristic does not second-guess them into clutter. Order: duplicate → play-all →
+   clutter → version split. **The `named` flag now reaches naming (2026-12-16)**: an extra takes its match's
    name when the match named one — the catalog's "Credits" over a disc's authored "SF_12_Credits" —
    and keeps its working name when the row names no title, a placeholder identifying a row rather
    than content. `naming.py`
@@ -762,9 +771,21 @@ functions.
    trailers and its alternate ending take their categories from TheDiscDB's item types,
    the three featurettes from the page's, and the play-all and the five twins keep their
    first-chunk verdicts; the Blu-ray's 30s background clip matched a TheDiscDB row, so the
-   match gate exempts it from clutter. On the 4K the 110s unnamed title stays extra/review
-   (unmatched, over the threshold — a trailer, not clutter). `scripts/classify_disc.py`
+   match gate exempts it from clutter — under the narrowed exemption of the follow-up below that
+   unnamed pairing exempts nothing and the clip is clutter. On the 4K the 110s unnamed title
+   stays extra/review (unmatched, over the threshold — a trailer, not clutter). `scripts/classify_disc.py`
    takes an optional film query and runs the match alongside.
+   **The no-name skip was retracted the same day; clutter expanded instead (2026-12-16)**: an
+   earlier pass made unnamed extras SKIP outright; the Street Fighter pass then showed the real
+   defect was junk arriving as content — the any-pairing exemption kept every short title out of
+   clutter on a disc where all 30 titles paired, and an unnamed 5:00 title took "interviews"
+   from a runtime guess onto a DVDCompare interview feature. So unnamed extras are back in
+   review (checked), and both the clutter exemption and the category lookup now require a
+   *named* match — a runtime assignment to a page feature is a guess, not identification.
+   Street Fighter re-run: 5 clutter skips (30–40s, unnamed), the
+   named trailers/making-of/deleted scenes still keep their categories, the play-alls and all
+   their parts sit in review, and the 5:00 title is a plain extra; Vanilla Sky is unchanged bar
+   the 30s background clip, now clutter.
 10. **Pipeline wiring — the UI bridge**, split so the risky backend and the UI land
     separately:
     a. **`analyze()` on the worker (no UI)** — **built** 2026-12-16: `analysis.py` holds
@@ -801,11 +822,12 @@ functions.
        number, since the analysis keys its titles by a scan id of its own; a rescan rebuilds the
        rows and drops the old analysis with them. Nothing is editable and no name, selection or
        check state changes — deciding among these is step 11.
-11. **Review UI — the review panel + `review.py`:** a `review.py` holding assessment/proposal
-    state with accepted-vs-proposed tracking, and a per-title review panel: accept, edit,
-    keep the original, resolve an ambiguous match, or leave it unknown
+11. **Review UI — `review.py` + the review surface:** a `review.py` holding
+    assessment/proposal state with accepted-vs-proposed tracking, and a per-title review
+    surface: edit, keep the original, resolve an ambiguous match, or leave it unknown
     (`docs/architecture.md:174-177`). Split 2026-12-16 into the headless state (a) and the
-    panel (b), mirroring step 10's split.
+    panel (b), mirroring step 10's split; the panel was replaced the same day by review in
+    the Name field.
     a. **`review.py` (no UI)** — **built** 2026-12-16: `ReviewSession` over one `DiscAnalysis`
        records each title's decisions — accept the proposal, a typed edit, keep the engine's
        original, or nothing yet (`TitleDecision`, name statuses proposed/accepted/edited/
@@ -813,14 +835,40 @@ functions.
        `match_candidates` or leave it unknown. Decisions attach to the current scan only; a
        rescan gets a fresh session, and writes to a key the analysis does not carry are errors
        (naming-integration.md's never-reapply rule). `effective_name()` is the accepted-values
-       read the step-12 rip gate will consume. No rip behaviour changes: nothing imports the
+       read. No rip behaviour changes: nothing imports the
        session yet. `tests/test_review.py`.
-    b. **The review panel:** connect the session to the window as a per-title naming-review
-       panel — accept / edit / keep-original controls and the ambiguous-match resolution — the
-       Windows checkpoint ("accept / edit / resolve in the UI").
-12. **Review UI — settings and rip gating**: the Metadata / Naming / Output settings dialog
-    (TMDb key optional — the app is fully usable without one), and `_rip_edits()` carrying
-    only accepted values so nothing reaches the rip plan unaccepted.
+    b. **Review in the Name field, not a panel** — **built** 2026-12-16, twice. A "Naming
+       review" panel landed first, and Dan's Windows pass the same day rejected it: the controls
+       sat apart from the field users actually look at, and Accept appeared to change nothing.
+       The rework (decision 2026-12-16, recorded in the table above) makes the row's Name field
+       the review surface: after an analysis it holds the proposal — *what you see is what rips*
+       — clicking it still edits, and a title with two or more distinct ranked match candidates
+       gets them as an editable combo's dropdown, best first; picking one sets the name and
+       records the match resolution. Every field change derives a decision by comparison: the
+       proposal (or an empty field) is undecided, the engine's name is keep-original, any other
+       text an edit. The engine's name stays visible as a details-pane fact whenever the field
+       holds something else. `_show_analysis` writes the proposals under a flag so its own writes
+       record no decisions; a rescan drops the session with the rows. `ReviewSession` grew
+       `reset_name()` (a reverted name edit is not an un-resolved match). `tests/
+       test_review_field.py` covers the derivation, the dropdown rule, and that a rip carries the
+       visible names. More tweaks from the same Windows pass (2026-12-16): the dropdown
+       entries carry the matched feature's runtime — "Credits (0:56)" — which needed
+       `MatchCandidate` to grow `runtime_seconds`; the suffix is a viewing aid only, and picking
+       an entry saves the label alone (a same-day fix stopped the suffix traveling into the
+       field), and unnamed TheDiscDB pairings ("TheDiscDB
+       title 16") are left out of the dropdown entirely — the details pane already shows what
+       the pairing is. The analysis sets each row's check state to its recommendation: keep and
+       review check the title, skip unchecks it — junk the classifier skips arrives unchecked,
+       unidentified extras arrive checked for review. Telling keep
+       from review in the check state is deferred as future UI polish — the checkbox is binary,
+       and the Recommendation stays visible in the details pane meanwhile. The "Engine name"
+       details row is gone as redundant: the working name *is* the authored comment
+       (`title_display_name`), which the pane's Comment fact already carries, except for the
+       main feature's disc-label fallback.
+12. **Review UI — settings**: the Metadata / Naming / Output settings dialog
+    (TMDb key optional — the app is fully usable without one). The rip gate became the Name
+    field itself with the 2026-12-16 decision (step 11b), so `_rip_edits()` already carries
+    exactly the names the field shows; what remains is the dialog and any validation it needs.
 13. Real-disc validation and the coverage measurement.
 
 ## Cadence: chunks and Windows checkpoints
@@ -854,5 +902,5 @@ Windows checkpoints per step:
 | 9 classification v2 | yes | `python scripts/classify_disc.py "disc:0"` — now shows catalog-driven categories, not just main-feature |
 | 10a worker `analyze()` | yes | scan a disc — the message log shows a one-line match/classify summary (no UI surfacing yet); the chain under it was exercised on Linux 2026-12-16 over the Vanilla Sky folder rip, the worker path itself awaits Windows |
 | 10b read-only surfacing | yes | run the app, scan a disc, select a title — the details pane shows Classification, Recommendation, Confidence, Match, Proposed name and Proposed filename under the scan's facts; nothing is editable and no name or check state changes |
-| 11 review panel | yes | accept / edit / resolve in the UI |
-| 12 settings + gating | yes — the acceptance milestone | full scan → review → rip with accepted-only names on Windows/MakeMKV 1.18.4 |
+| 11 review in the Name field | yes | run the app, scan a disc — the Name column shows the proposed names; click one to edit it, and a multi-candidate title's editor offers a dropdown of the ranked match labels with their runtimes ("Credits (0:56)") — picking one saves the label without the runtime suffix — unnamed TheDiscDB pairings left out; keep/review titles arrive checked and skip-recommended ones arrive unchecked; then rip and confirm the files carry the names the field showed |
+| 12 settings | yes — the acceptance milestone | full scan → review in the field → rip, with the settings dialog on Windows/MakeMKV 1.18.4 |
