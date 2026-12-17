@@ -136,11 +136,24 @@ def _run_match(
 
 
 def _work_info(match: Optional[DiscMatch]) -> Optional[WorkInfo]:
-    """The disc-level identification naming builds names from: the matched film page when there
-    is one, else the TheDiscDB item that carried. Both name the work and carry a year, and an
-    external id where the source recorded one (TMDb from TheDiscDB, IMDb from the film page)."""
+    """The disc-level identification naming builds names from: the TheDiscDB item when the
+    precision layer hit, else the matched film page.
+
+    The precision layer paired the disc's own content exactly, so its record is the disc's
+    identity; a film page is placed by a search string and can be the wrong work entirely (the
+    Street Fighter ISO matched a 2012 page whose title contains the query). Both name the work
+    and carry a year, and an external id where the source recorded one."""
     if match is None:
         return None
+    item = match.precision.item if match.precision is not None else None
+    if item is not None and item.title:
+        external_id = item.tmdb_id or item.imdb_id or None
+        return WorkInfo(
+            title=item.title,
+            year=item.year,
+            external_id=external_id or None,
+            external_source="imdb" if not item.tmdb_id and item.imdb_id else "tmdb",
+        )
     film = match.film
     if film is not None and film.title:
         return WorkInfo(
@@ -148,14 +161,6 @@ def _work_info(match: Optional[DiscMatch]) -> Optional[WorkInfo]:
             year=film.year,
             external_id=film.imdb_id or None,
             external_source="imdb" if film.imdb_id else "tmdb",
-        )
-    item = match.precision.item if match.precision is not None else None
-    if item is not None and item.title:
-        return WorkInfo(
-            title=item.title,
-            year=item.year,
-            external_id=item.tmdb_id or item.imdb_id or None,
-            external_source="tmdb" if item.tmdb_id else "imdb",
         )
     return None
 
@@ -168,13 +173,25 @@ def _summary(
     assessments: Sequence[TitleAssessment],
     naming: DiscNaming,
 ) -> str:
-    """The one-line match/classify summary the message log carries."""
+    """The one-line match/classify summary the message log carries.
+
+    It names the page and release chosen, because that is the part of a match a wrong ranking gets
+    wrong: confidence and pairing counts are carried by the precision layer and look the same
+    whichever page the funnel committed to.
+    """
     parts: List[str] = []
     if match is not None:
         paired = sum(1 for tm in match.title_matches if tm.selected is not None)
         parts.append(
             "confidence {}; {:d}/{:d} title(s) paired".format(match.confidence, paired, len(match.title_matches))
         )
+        if match.film is not None and match.film.title:
+            page = "page '{:s}'".format(match.film.title)
+            if match.film.year:
+                page += " ({:d})".format(match.film.year)
+            if match.release is not None:
+                page += ", release '{:s}'".format(match.release.name)
+            parts.append(page)
     else:
         parts.append("no match (catalog unreachable)")
     counts: Dict[str, int] = {}

@@ -596,6 +596,17 @@ functions.
    inferred from the longest title's video resolution because `disc_type` is unpopulated
    in the pipeline), pick a release (American first), pick the disc that fits the titles
    best, and pair titles to features by runtime — the funnel Approach 3 describes.
+   **Candidate ranking replaced 2026-12-16** (step 8's Street Fighter observation): the
+   format partition alone preserved the search's order — alphabetical here — so a page
+   whose title merely contains the query won. Candidates now rank by relevance to the
+   query, then format, then distance to the work's year when the precision layer's item
+   supplies one, with search order the last tiebreak. Relevance scores the page's whole
+   title chain, not just the part before the first "AKA": the page's own name exactly is 3,
+   its own name leading or any alias matching it is 2, its own name containing the query
+   is 1, and an alias that merely contains it is nothing — chains collect franchise and
+   series names. The first cut at this scored only the primary title, which throws away
+   the page whose second or third name is the one the disc carries; names are compared
+   casefolded, with parentheticals and a leading article dropped.
    Greedy closest-first one-to-one assignment; equidistant features stay unresolved;
    disc confidence caps at medium because DVDCompare pairing is runtime-only.
    `MatchCandidate` moved from `classify.py` into `matcher.py` so classification can
@@ -670,7 +681,22 @@ functions.
    the same deltas the split produced, the deleted-scene playlists that would crowd the
    intro keep no match, and the real page's output is unchanged — its unmatched titles
    have no runtime-bearing sibling feature the listing does not already cover. The
-   cross-session link and the cross-page fallback remain.
+   cross-session link and the cross-page fallback remain. **Observed 2026-12-16 on a real
+   disc** (the Street Fighter ISO, Windows): the candidate ranking carries no relevance
+   signal — format partition only, search order otherwise, which the search returned
+   alphabetically — and the page is fetched before any pairing is considered, so the funnel
+   settled on "Arena of the Street Fighter" (2012), a page whose title merely contains the
+   query, while TheDiscDB paired the disc exactly to Street Fighter (1994), 30/30 size hits.
+   The naming half is fixed (step 10a: the precision item's identity now wins), and relevance
+   ranking is built (step 7, scoring the whole alias chain). Re-running over the ISO: page 14806
+   (Street Fighter 1994, Blu-ray) ranks first and is chosen — the American Mill Creek release, the
+   real extras pairing at 0-4s deltas, the group splits firing — while the same film's unformatted
+   page (4599) sits third, below the Blu-ray page. The main feature still pairs with nothing on
+   that page (it lists extras without the film's runtime), which is what the cross-page fallback
+   is for; it remains, with the TheDiscDB title/year narrowing the fallback tries. **Also 2026-12-16:
+   the summary line names the page and release it chose** — confidence and pairing counts are
+   carried by the precision layer and read the same whichever page the funnel committed to, so
+   the GUI's one line could not show that a ranking fix had landed.
 9. **Classification v2** (`classify.py`): consume the match — extras take their
    `feature_type` category instead of the "Other" fallback, and competing cuts resolve
    against what the disc actually holds — plus the structural rules that need no
@@ -731,12 +757,17 @@ functions.
        classifies and names — and are reported on the message log, never raised as a match.
        The worker's `analyze()` slot runs automatically at the end of every `scan()` and emits
        `analysis_completed`; the one-line summary ("analysis: confidence high; 33/33 title(s)
-       paired; …; folder '…'") goes to the existing message log — the Windows checkpoint.
+       paired; page '…' (1994), release '…'; …; folder '…'") goes to the existing message log —
+       the Windows checkpoint.
        `TheDiscDbCatalog` grew a `close()` so the per-call HTTP client is released. Verified
        end-to-end over the Vanilla Sky Blu-ray folder rip: the precision layer lifted the disc
        to high confidence, the film page named the folder "Vanilla Sky (2001)
        [imdbid-tt0259711]", matched extras took their categories, the twins skipped, and the
-       unnamed TheDiscDB rows wait in review. No `review.py` yet.
+       unnamed TheDiscDB rows wait in review. No `review.py` yet. Follow-up 2026-12-16: the work
+       identity naming uses now comes from the TheDiscDB item when the precision layer hit, ahead
+       of the film page — the Street Fighter ISO was placed on a 2012 page by a query merely
+       contained in its title, while TheDiscDB had paired the disc exactly to the 1994 film
+       (step 8's observation); the folder now names the disc's actual work.
     b. **Read-only surfacing (tiny UI):** connect to that result and show classification +
        proposed names as rows in the *existing details pane* — no new columns, widgets, or
        panel. This makes the pipeline visible in the app without building the review panel.

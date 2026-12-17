@@ -170,6 +170,68 @@ class FormatTests(unittest.TestCase):
         self.assertEqual(catalog.fetched[0], 10)
 
 
+class RelevanceRankingTests(unittest.TestCase):
+    """The Street Fighter ISO shape: the search returned pages alphabetically, format partitioning
+    alone put a 2012 page whose title merely contains the query first, and the funnel committed to
+    it without ever considering how well its listing fit the scan."""
+
+    def _catalog(self, *results, films=None):
+        return _FakeCatalog(list(results), {r.film_id: _film(film_id=r.film_id) for r in results} | (films or {}))
+
+    def _disc(self, name="Street Fighter"):
+        return make_disc([make_title(0, name, duration=7200, video="1920x1080")])
+
+    def test_a_contained_title_loses_to_the_exact_one(self):
+        arena = _search_result(title="Arena of the Street Fighter AKA Urban Fighter", film_id=38295, year=2012, disc_format="Blu-ray")
+        street = _search_result(title="Street Fighter AKA Street Fighter: The Battle", film_id=14806, year=1994, disc_format="Blu-ray")
+        catalog = self._catalog(arena, street)
+
+        result = match_disc(self._disc(), catalog)
+
+        self.assertEqual(result.candidates[0].film_id, 14806)
+        self.assertEqual(catalog.fetched[0], 14806)
+
+    def test_the_work_year_breaks_a_tie_between_same_named_pages(self):
+        # "Street Fighter (The)" (1974) and "Street Fighter" (1994) are the same relevance and
+        # format; without a year hint the search order stands, and with one the right era wins.
+        japanese = _search_result(title="Street Fighter (The) AKA Gekitotsu! Satsujin Ken", film_id=49969, year=1974, disc_format="Blu-ray")
+        american = _search_result(title="Street Fighter AKA Street Fighter: The Battle", film_id=14806, year=1994, disc_format="Blu-ray")
+        catalog = self._catalog(japanese, american)
+        precision = _precision_match([], item_title="Street Fighter", year=1994)
+
+        result = match_disc(self._disc(), catalog, precision=(precision,))
+        self.assertEqual(result.candidates[0].film_id, 14806)
+
+        without = match_disc(self._disc(), catalog)
+        self.assertEqual(without.candidates[0].film_id, 49969)
+
+    def test_format_outranks_year_and_search_order(self):
+        # The same 1994 film on a page that lists no format (the search listed it first) does not
+        # outrank the Blu-ray page of a Blu-ray disc: a mismatching format is a different page.
+        unformatted = _search_result(title="Street Fighter AKA Street Fighter: The Battle", film_id=4599, year=1994, disc_format=None)
+        blu_ray = _search_result(title="Street Fighter AKA Street Fighter: The Battle", film_id=14806, year=1994, disc_format="Blu-ray")
+        catalog = self._catalog(unformatted, blu_ray)
+        precision = _precision_match([], item_title="Street Fighter", year=1994)
+
+        result = match_disc(self._disc(), catalog, precision=(precision,))
+
+        self.assertEqual(result.candidates[0].film_id, 14806)
+
+    def test_the_alias_chain_is_scored_not_cut(self):
+        # The title a disc carries is often the page's second or third name, so every alias counts
+        # — one tier below the page's own name. An alias that merely contains the query is no
+        # evidence at all: chains collect franchise names.
+        named_exactly = _search_result(title="Night of the Fang", film_id=502, year=1990, disc_format="Blu-ray")
+        exact_alias = _search_result(title="Yoru no Kiba AKA Night of the Fang", film_id=501, year=1988, disc_format="Blu-ray")
+        contained_name = _search_result(title="Mystery of the Night of the Fang", film_id=504, year=1992, disc_format="Blu-ray")
+        contained_alias = _search_result(title="Midnight Matinee AKA Notes on the Night of the Fang", film_id=503, year=1991, disc_format="Blu-ray")
+        catalog = self._catalog(contained_alias, contained_name, exact_alias, named_exactly)
+
+        result = match_disc(self._disc("Night of the Fang"), catalog)
+
+        self.assertEqual([c.film_id for c in result.candidates], [502, 501, 504, 503])
+
+
 class ReleaseSelectionTests(unittest.TestCase):
     def test_the_american_release_is_preferred(self):
         releases = [

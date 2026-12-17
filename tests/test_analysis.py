@@ -192,9 +192,28 @@ class AnalyzeDiscTests(unittest.TestCase):
         self.assertEqual(main.display_name, "Test Movie")
         self.assertEqual(main.filename_stem, "Test Movie (2020)")
 
-        # The summary line carries confidence, pairing count, category tally and folder.
+        # The summary line carries confidence, pairing count, the chosen page and release, the
+        # category tally and the folder.
         self.assertTrue(messages[-1].startswith("analysis: confidence medium; 2/2 title(s) paired;"))
+        self.assertIn("page 'Test Movie' (2020)", messages[-1])
         self.assertIn("folder 'Test Movie (2020) [imdbid-tt0000001]'", messages[-1])
+
+    def test_precision_identity_wins_over_a_conflicting_film_page(self):
+        # The Street Fighter ISO case: the search placed the disc on a page whose title merely
+        # contains the query, while TheDiscDB paired the disc's content exactly to the real work.
+        # The precision item is the disc's identity, so naming must follow it.
+        catalog = _FakeCatalog(
+            search_results=(SearchResult(title="Arena of the Street Fighter", url="", film_id=38295, year=2012, disc_format="Blu-ray"),),
+            films={38295: _film_page(film_id=38295, title="Arena of the Street Fighter", year=2012)},
+        )
+        thediscdb = _FakeDiscDb(item=_item(title="Street Fighter", year=1994, tmdb_id="11667"))
+        analysis, messages = self._run(catalog=catalog, thediscdb=thediscdb)
+
+        assert analysis.match is not None
+        self.assertEqual(analysis.match.film.title, "Arena of the Street Fighter")
+        self.assertIsNotNone(analysis.match.precision)
+        self.assertEqual(analysis.naming.folder, "Street Fighter (1994) [tmdbid-11667]")
+        self.assertEqual(analysis.naming.proposals[0].display_name, "Street Fighter")
 
     def test_catalog_unavailable_degrades_to_the_scan_alone(self):
         catalog = _FakeCatalog(search_error=CatalogUnavailable("site down"))

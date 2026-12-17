@@ -1,9 +1,10 @@
 """Matching: place a scanned disc against a catalog and pair its titles to the release's features.
 
 The matcher is a funnel (docs/auto-naming-plan.md, Approach 3): search the disc's title for candidate
-film pages, narrow them by the disc's format, choose a release and a disc, then pair each scanned title
-to a catalog feature by runtime. It produces proposals, never selections — the review UI and the user
-decide which match carries (docs/naming-integration.md).
+film pages, rank them by how well their titles match the query — the disc's format and, when the
+precision layer hit, the work's year narrow them further — choose a release and a disc, then pair each
+scanned title to a catalog feature by runtime. It produces proposals, never selections — the review UI
+and the user decide which match carries (docs/naming-integration.md).
 
 DVDCompare is comprehensive but imprecise: it lists features with runtimes but not the per-title source
 file or segment map a disc actually carries, so pairing here is runtime-based and says so. The
@@ -43,6 +44,7 @@ from .catalog.base import (
 from .catalog.thediscdb import (
     FOUND_BY_FINGERPRINT,
     PAIRED_BY_SIZE,
+    DiscDbItem,
     TheDiscDbMatch,
     TitlePairing,
 )
@@ -178,11 +180,12 @@ def match_disc(
     `format_hint` overrides the disc format inferred from the scan's video resolution. `precision`
     carries trusted TheDiscDB candidates, best-first exactly as TheDiscDbCatalog.lookup returns
     them; the caller computes them because fingerprinting needs the source's file layout, which
-    DiscFacts does not carry. The best candidate wins when present, and its pairings outrank the
-    runtime pairing wherever they hit. Raises CatalogUnavailable when a source could not be
+    DiscFacts does not carry. The best candidate wins when present: its pairings outrank the
+    runtime pairing wherever they hit, and its item's title and year hint the candidate ranking
+    before any page is fetched. Raises CatalogUnavailable when a source could not be
     reached — a miss (no results, no page) is a no-match result, not an error.
     """
-    result = _match_via_catalog(disc, catalog, query=query, format_hint=format_hint)
+    result = _match_via_catalog(disc, catalog, query=query, format_hint=format_hint, precision=precision)
     return _apply_precision(result, precision)
 
 
@@ -192,8 +195,9 @@ def _match_via_catalog(
     *,
     query: Optional[str] = None,
     format_hint: Optional[str] = None,
+    precision: Optional[Sequence[TheDiscDbMatch]] = None,
 ) -> DiscMatch:
-    """The DVDCompare funnel alone: search, narrow by format, fetch a page, pair by runtime."""
+    """The DVDCompare funnel alone: search, rank, fetch a page, pair by runtime."""
     search_query = (query or _derive_query(disc)).strip()
     if not search_query:
         return DiscMatch(
@@ -221,7 +225,8 @@ def _match_via_catalog(
         )
 
     disc_format = _resolve_disc_format(disc, format_hint)
-    ranked = _rank_candidates(results, disc_format)
+    work = precision[0].item if precision else None
+    ranked = _rank_candidates(results, disc_format, search_query, work=work)
 
     film, fetch_evidence = _fetch_film(catalog, ranked)
     if film is None:
@@ -442,13 +447,96 @@ def _format_matches(disc_format: Optional[str], page_format: Optional[str]) -> b
     return _normalize_format(page_format) == disc_format
 
 
-def _rank_candidates(results: Sequence[SearchResult], disc_format: Optional[str]) -> Tuple[SearchResult, ...]:
-    """Candidate pages with format-matching ones first, preserving search order otherwise."""
-    if disc_format is None:
-        return tuple(results)
-    matching = [result for result in results if _format_matches(disc_format, result.disc_format)]
-    rest = [result for result in results if not _format_matches(disc_format, result.disc_format)]
-    return tuple(matching + rest)
+# -- candidate ranking ----------------------------------------------------------------------------
+
+# DVDCompare page titles carry "AKA" alias chains and parentheticals; the page's own title is the
+# part before any alias, and that is what the query is compared against.
+_AKA_RE = re.compile(r"\baka\b", re.IGNORECASE)
+_PARENTHETICAL_RE = re.compile(r"\([^)]*\)")
+
+# A candidate whose year is unknown (or no work year to compare against) sits this far from the
+# work's year: behind every dated candidate at the same relevance, and never reordering a search
+# that carries no precision hint.
+_YEAR_DISTANCE_UNKNOWN = 10 ** 6
+
+
+def _normalize_name(name: str) -> str:
+    """One title as compared: casefolded, parentheticals gone, a leading article dropped."""
+    normalized = _PARENTHETICAL_RE.sub(" ", name)
+    normalized = re.sub(r"\s+", " ", normalized).strip(" .-").casefold()
+    if normalized.startswith("the "):
+        normalized = normalized[len("the "):]
+    return normalized
+
+
+def _title_parts(title: str) -> Tuple[str, ...]:
+    """A page title as its own name and its aliases, each normalized, empties dropped:
+    "Gekitotsu! (The) AKA Night of the Fang" becomes ("gekitotsu!", "night of the fang")."""
+    return tuple(part for part in (_normalize_name(one) for one in _AKA_RE.split(title)) if part)
+
+
+def _query_relevance(page_title: str, query: str) -> int:
+    """How strongly a candidate's title matches the query: 3 its own name exactly, 2 its own name
+    leading or an alias matching it, 1 its own name containing it, 0 for nothing.
+
+    The whole alias chain is scored, not cut at the first "AKA": the title a disc carries is often
+    the page's second or third name, and dropping the chain throws that match away. An alias counts
+    one tier weaker than the page's own name, which is the stronger evidence that this page is the
+    work. An alias that merely contains the query carries nothing — chains collect franchise and
+    series names, and ranking a page up by one is how a search for a film lands on another.
+    """
+    wanted = _normalize_name(query)
+    if not wanted:
+        return 0
+    pattern = r"\b" + re.escape(wanted) + r"\b"
+    best = 0
+    for position, name in enumerate(_title_parts(page_title)):
+        if name == wanted:
+            best = max(best, 3 if position == 0 else 2)
+        elif position == 0:
+            best = max(best, 2 if re.match(pattern, name) else (1 if re.search(pattern, name) else 0))
+        elif re.match(pattern, name):
+            best = max(best, 1)
+    return best
+
+
+def _year_distance(page_year: Optional[int], work: Optional[DiscDbItem]) -> int:
+    """How far a candidate's year is from the work's, when the precision layer knows it.
+
+    The DiscDB record names the work exactly, so a same-titled page of another era ("Street
+    Fighter" 1974 vs 1994) loses to the page of the right year. Without a work year the distance
+    is constant for every candidate, and year never reorders the search.
+    """
+    if work is None or work.year is None or page_year is None:
+        return _YEAR_DISTANCE_UNKNOWN
+    return abs(page_year - work.year)
+
+
+def _rank_candidates(
+    results: Sequence[SearchResult],
+    disc_format: Optional[str],
+    query: str = "",
+    work: Optional[DiscDbItem] = None,
+) -> Tuple[SearchResult, ...]:
+    """Candidate pages best-first: relevance to the query, then format, then year.
+
+    Relevance outranks format because a page whose title merely contains the query ("Arena of the
+    Street Fighter") is not the work even in the right format; format outranks year because a
+    mismatching format is a different film page on DVDCompare — the same 1994 film on a page that
+    lists no format does not outrank the Blu-ray page of a Blu-ray disc. Search order is the last
+    tiebreak, so equal candidates keep the catalog's own ranking.
+    """
+
+    def key(item: Tuple[int, SearchResult]) -> Tuple[int, int, int, int]:
+        index, result = item
+        return (
+            -_query_relevance(result.title, query),
+            0 if _format_matches(disc_format, result.disc_format) else 1,
+            _year_distance(result.year, work),
+            index,
+        )
+
+    return tuple(result for _, result in sorted(enumerate(results), key=key))
 
 
 # -- page and release selection ------------------------------------------------------------------
