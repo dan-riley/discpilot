@@ -13,6 +13,7 @@ from dataclasses import dataclass, replace
 from typing import Dict, List, Optional, Sequence, Set, Tuple
 
 from .classify import MAIN_FEATURE, TitleAssessment
+from .matcher import MatchCandidate
 from .discinfo import DiscFacts, TitleFacts
 from .engine.adapter import filename_from_title_name
 
@@ -268,6 +269,20 @@ def _resolve_collisions(entries: Sequence[Tuple[NameProposal, int]]) -> Tuple[Na
     return tuple(resolved)
 
 
+def _named_match(assessment: TitleAssessment) -> Optional[MatchCandidate]:
+    """The catalog candidate that names the title, when its match carried a real name.
+
+    A disc's authored name is often a filename fragment where the catalog's feature title is the
+    content's own, so a named match is the better name for an extra. A TheDiscDB row that names no
+    title is not a name at all — its placeholder identifies a row, not content — so unnamed matches
+    are skipped and the title keeps its working name.
+    """
+    matched = assessment.selected_match
+    if matched is None or not matched.named or not matched.label.strip():
+        return None
+    return matched
+
+
 def propose_names(
     disc: DiscFacts,
     assessments: Sequence[TitleAssessment],
@@ -276,10 +291,10 @@ def propose_names(
 ) -> DiscNaming:
     """One name proposal per title, in title order.
 
-    The main feature takes the work's title, year, edition and id; extras keep their working
-    name and file under the style's extras rules, in a known category's folder or suffix when a
-    catalog match named one. Nothing here selects or applies — these are proposals for the
-    review UI (docs/naming-integration.md).
+    The main feature takes the work's title, year, edition and id; an extra takes the catalog's name
+    for it when its match named one and keeps its working name otherwise, filing under the style's
+    extras rules — a known category's folder or suffix when a catalog match named one. Nothing here
+    selects or applies — these are proposals for the review UI (docs/naming-integration.md).
     """
     if len(assessments) != len(disc.titles):
         raise ValueError("one assessment per title is required")
@@ -306,8 +321,11 @@ def propose_names(
             display = base_title
             subfolder: Optional[str] = None
         else:
-            display = title.original_name
-            stem = sanitize_stem(title.original_name) if title.original_name else ""
+            named = _named_match(assessment)
+            display = (named.label if named is not None else "") or title.original_name
+            stem = sanitize_stem(display) if display else ""
+            if named is not None:
+                evidence.append("named from the {:s} match: {:s}".format(named.source, named.label))
             category = assessment.classification if assessment.classification in EXTRA_SUFFIXES else None
             if style.extras_style == SUFFIX:
                 stem = "{}-{:s}".format(stem, extras_suffix(category)) if stem else ""

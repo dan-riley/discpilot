@@ -9,13 +9,16 @@ funnel (step 7), the precision and sibling cross-fill halves of matching (step 8
 TheDiscDB pairings outrank the runtime pairing where they hit; a disc's missing
 feature runtimes fill from the page's sibling discs, a grouped entry splits into
 the pieces a sibling lists separately, and a title the release's listing leaves
-unresolved draws from sibling features), classification v2 (step 9: the duplicate,
+unresolved draws from sibling features), candidate ranking by relevance with the
+cross-page fallback (step 7's ranking replaced and step 8's fallback, both after the
+Street Fighter ISO misidentification), classification v2 (step 9: the duplicate,
 play-all and clutter rules plus the match-consuming half), and the pipeline wiring
 (step 10a: `analysis.py` runs the whole chain in one call and the worker's `analyze()`
 slot emits one `DiscAnalysis` after every scan) are built; the licensing
 question that gated the catalog is resolved — DiscPilot depends on `dvdcompare-scraper`
-as a runtime dependency (decision 2026-12-13, see the evaluation below). Cross-session
-linking and the review UI have not started.
+as a runtime dependency (decision 2026-12-13, see the evaluation below), and read-only
+surfacing of the analysis in the details pane (step 10b). Of step 8 only cross-session
+linking remains; the review UI and settings have not started.
 
 ## Context
 
@@ -748,8 +751,10 @@ functions.
    Clutter: under 45s or an authored name matching the regex above, skipped as reviewable
    suggestions, exempt whenever the catalog paired the title at all — the disc's listing claims
    it is content even when the row names no title. Order: duplicate → play-all → clutter →
-   version split. The same `named` flag keeps unnamed labels out of name proposals when the
-   wiring (step 10a) carries matches through. `naming.py`
+   version split. **The `named` flag now reaches naming (2026-12-16)**: an extra takes its match's
+   name when the match named one — the catalog's "Credits" over a disc's authored "SF_12_Credits" —
+   and keeps its working name when the row names no title, a placeholder identifying a row rather
+   than content. `naming.py`
    passes a known category to the extras folder/suffix, so a matched extra files under its
    category instead of "Other". Verified over both Vanilla Sky rips: the Blu-ray's two
    trailers and its alternate ending take their categories from TheDiscDB's item types,
@@ -786,6 +791,14 @@ functions.
     b. **Read-only surfacing (tiny UI):** connect to that result and show classification +
        proposed names as rows in the *existing details pane* — no new columns, widgets, or
        panel. This makes the pipeline visible in the app without building the review panel.
+       **Built 2026-12-16**: the window connects `analysis_completed` to `_show_analysis()`, which
+       hangs each title's rows on that row (`_ANALYSIS_ROLE`) and the details pane appends them
+       under the scan's own facts — Classification, Recommendation, Confidence (only when the
+       classifier earned one), Match (label and source, marked "no name" when the TheDiscDB row
+       names no title), Proposed name, Proposed filename. Titles are matched by their MakeMKV
+       number, since the analysis keys its titles by a scan id of its own; a rescan rebuilds the
+       rows and drops the old analysis with them. Nothing is editable and no name, selection or
+       check state changes — deciding among these is step 11.
 11. **Review UI — the review panel + `review.py`:** a `review.py` holding assessment/proposal
     state with accepted-vs-proposed tracking, and a per-title review panel: accept, edit,
     keep the original, resolve an ambiguous match, or leave it unknown
@@ -825,6 +838,6 @@ Windows checkpoints per step:
 | 8 precision + combos | yes | same script over a combo pack — the Vanilla Sky 4K + Blu-ray rips are the standing case; the script also runs the TheDiscDB layer and shows the precision pairing per title: `file:` sources fingerprint themselves, a `disc:` source fingerprints `--fingerprint "D:\"` (or its Linux mount point), and only a source with no folder falls back to title sizes. The precision half confirmed on a real Windows drive 2026-12-14, both methods. The cross-fill and group-split halves need no new command — run the same two and read the evidence. On the Blu-ray rip the merged Photo Gallery + intro entry now splits: the evidence carries "grouped feature 'Photo Gallery with Audio Introduction …' split into 2 piece(s) from disc 1 of the Warner release", the gallery title pairs ~2s off and the intro ~8s off (the feature column shows "Photo Gallery" and "Optional introduction …"), and "Trailers" — no runtime-bearing sibling on the page — stays unfilled with no split cited; everything else matches the precision half. On the 4K rip the page's siblings carry only null-runtime copies of the group, so the run is unchanged from the precision half. The sibling rescue adds no line to either real run — verified 2026-12-14 by stripping the grouped entry from the cached page and re-running: the rescue then pairs the same two titles from the Warner release at the same deltas, and the deleted-scene playlists keep no match |
 | 9 classification v2 | yes | `python scripts/classify_disc.py "disc:0"` — now shows catalog-driven categories, not just main-feature |
 | 10a worker `analyze()` | yes | scan a disc — the message log shows a one-line match/classify summary (no UI surfacing yet); the chain under it was exercised on Linux 2026-12-16 over the Vanilla Sky folder rip, the worker path itself awaits Windows |
-| 10b read-only surfacing | yes | run the app, scan a disc, see classification + proposed names in the details pane |
+| 10b read-only surfacing | yes | run the app, scan a disc, select a title — the details pane shows Classification, Recommendation, Confidence, Match, Proposed name and Proposed filename under the scan's facts; nothing is editable and no name or check state changes |
 | 11 review panel | yes | accept / edit / resolve in the UI |
 | 12 settings + gating | yes — the acceptance milestone | full scan → review → rip with accepted-only names on Windows/MakeMKV 1.18.4 |

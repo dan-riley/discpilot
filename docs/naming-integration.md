@@ -87,6 +87,12 @@ disc's name. Catalog matching overwrites working names later; until then a
 comment beats a name that is just the disc label repeated, especially when no
 match is found.
 
+Overwriting means the matched content's own name: an extra named by its catalog
+match takes that name over the working name, because an authored name is often a
+filename fragment where the catalog's is the content's. A match that names
+nothing — a TheDiscDB row carrying no description — does not overwrite anything;
+its placeholder identifies a row, not content, and the working name stands.
+
 ### 2. Retrieve optional catalog data
 
 Catalog access is optional and separate from naming rules. A data-source

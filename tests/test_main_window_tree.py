@@ -1,6 +1,7 @@
 import os
 import tempfile
 import unittest
+from dataclasses import replace
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -9,8 +10,13 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QLineEdit
 
 from discpilot.engine.adapter import ScannedTitle, ScannedTrack
+from discpilot.analysis import DEFAULT_STYLE, DiscAnalysis
 from discpilot.application.worker import RipRequest
-from discpilot.ui.main_window import MainWindow
+from discpilot.classify import DELETED_SCENES, EXTRA, REVIEW, TitleAssessment, classify_disc
+from discpilot.matcher import SOURCE_DVDIGNORE, SOURCE_THEDISCDB, MatchCandidate
+from discpilot.naming import propose_names
+from discpilot.ui.main_window import MainWindow, _analysis_pairs
+from builders import make_disc, make_title
 
 
 class _RipRequestCapture(QObject):
@@ -453,6 +459,113 @@ class MainWindowTreeTests(unittest.TestCase):
             self.assertTrue(window._thread.wait(2000))
             window._allow_close = True
             window.close()
+
+
+    def test_details_panel_shows_the_analysis_under_the_scan_facts(self):
+        # The pipeline's verdict on a title appears in the existing details pane — what it was classified as,
+        # what DiscPilot recommends, and the name it proposes — below the scan's own facts,
+        # and changing nothing about the row itself.
+        app = QApplication.instance() or QApplication([])
+        window = MainWindow(auto_scan_drives=False)
+        try:
+            window.show()
+            window._show_titles(
+                [
+                    ScannedTitle(
+                        number=0,
+                        name="Fake movie",
+                        duration="1:30:00",
+                        size="20 GB",
+                        chapters="8",
+                        source="00502.mpls",
+                        output_name="Fake movie.mkv",
+                        selected=True,
+                        tracks=[],
+                        tree_info="Title 0: Fake movie",
+                    ),
+                    ScannedTitle(
+                        number=1,
+                        name="Fake special",
+                        duration="0:00:30",
+                        size="120 MB",
+                        chapters="1",
+                        source="00501.mpls",
+                        output_name="Fake special.mkv",
+                        selected=True,
+                        tracks=[],
+                        tree_info="Title 1: Fake special",
+                    ),
+                ]
+            )
+            window._show_analysis(_analysis_for())
+            app.processEvents()
+
+            def panel_pairs():
+                return [
+                    (row.text(0), row.text(1))
+                    for row in (
+                        window.details_view.topLevelItem(i)
+                        for i in range(window.details_view.topLevelItemCount())
+                    )
+                ]
+
+            pairs = panel_pairs()
+            fields = [field for field, _ in pairs]
+            # The analysis follows the scan's facts, and the row's own name and selection are untouched.
+            self.assertLess(fields.index("Output filename"), fields.index("Classification"))
+            self.assertEqual(dict(pairs)["Classification"], "main feature")
+            self.assertEqual(dict(pairs)["Recommendation"], "keep")
+            self.assertEqual(dict(pairs)["Proposed name"], "Fake movie")
+            self.assertEqual(dict(pairs)["Proposed filename"], "Fake movie.mkv")
+            first = window.title_tree.topLevelItem(0)
+            self.assertEqual(first.text(0), "Fake movie")
+            self.assertEqual(first.checkState(0), Qt.CheckState.Checked)
+
+            # A title the pipeline says to skip still shows its name, and no confidence it did not earn.
+            window.title_tree.setCurrentItem(window.title_tree.topLevelItem(1))
+            app.processEvents()
+            short = dict(panel_pairs())
+            self.assertEqual(short["Classification"], "clutter")
+            self.assertEqual(short["Recommendation"], "skip")
+            self.assertNotIn("Confidence", short)
+        finally:
+            window._thread.quit()
+            self.assertTrue(window._thread.wait(2000))
+            window._allow_close = True
+            window.close()
+
+
+class AnalysisRowTests(unittest.TestCase):
+    def test_a_match_that_names_no_title_is_not_shown_as_a_name(self):
+        # TheDiscDB pairs rows that carry no description; their placeholder identifies a row, not
+        # content, so it must not read as the title's name.
+        unnamed = TitleAssessment(
+            scan_local_key="scan-1:1",
+            classification=EXTRA,
+            selection_recommendation=REVIEW,
+            selected_match=MatchCandidate(source=SOURCE_THEDISCDB, label="TheDiscDB title 16", named=False),
+        )
+        named = replace(
+            unnamed,
+            classification=DELETED_SCENES,
+            selected_match=MatchCandidate(source=SOURCE_DVDIGNORE, label="Credits"),
+        )
+
+        self.assertEqual(dict(_analysis_pairs(unnamed, None))["Match"], "unnamed thediscdb row")
+        self.assertEqual(dict(_analysis_pairs(named, None))["Match"], "Credits (dvdcompare)")
+
+
+def _analysis_for():
+    """A DiscAnalysis for the two fake titles above, run through the real classifier and namer."""
+    facts = make_disc(
+        [
+            make_title(0, "Fake movie", duration=5400),
+            make_title(1, "Fake special", duration=30),
+        ]
+    )
+    assessments = classify_disc(facts, None)
+    naming = propose_names(facts, assessments, DEFAULT_STYLE)
+    return DiscAnalysis(facts=facts, match=None, assessments=assessments, naming=naming)
 
 
 if __name__ == "__main__":

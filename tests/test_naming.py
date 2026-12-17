@@ -6,6 +6,7 @@ from dataclasses import replace
 
 from builders import make_disc, make_title
 from discpilot.classify import DELETED_SCENES, EXTRA, KEEP, MAIN_FEATURE, REVIEW, TitleAssessment, classify_disc
+from discpilot.matcher import SOURCE_DVDIGNORE, SOURCE_THEDISCDB, MatchCandidate
 from discpilot.naming import (
     JELLYFIN,
     KODI,
@@ -23,6 +24,14 @@ from discpilot.naming import (
     propose_names,
     sanitize_stem,
 )
+
+
+def _named(assessments, index, candidate):
+    """The assessments with one title carrying `candidate` as its selected match."""
+    return tuple(
+        replace(assessment, selected_match=candidate) if position == index else assessment
+        for position, assessment in enumerate(assessments)
+    )
 
 
 def _assessments(titles, categories=None):
@@ -185,6 +194,40 @@ class ExtrasTests(unittest.TestCase):
 
         self.assertEqual(naming.proposals[1].display_name, "SF_02_AltEnding")
         self.assertEqual(naming.proposals[1].category, EXTRA)
+
+    def test_an_extras_name_comes_from_the_match_that_named_it(self):
+        # The disc's authored name is a filename fragment; the catalog's feature title is the
+        # content's own name, and that is what the extra should be called.
+        disc = make_disc([make_title(0, "Movie"), make_title(1, "SF_12_Credits", duration=600)])
+        assessments = _named(_assessments(disc.titles), 1, MatchCandidate(source=SOURCE_DVDIGNORE, label="Credits"))
+
+        naming = propose_names(disc, assessments, PLEX)
+
+        self.assertEqual(naming.proposals[1].display_name, "Credits")
+        self.assertEqual(naming.proposals[1].filename_stem, "Credits")
+        self.assertIn("named from the dvdcompare match: Credits", naming.proposals[1].evidence)
+
+    def test_an_unnamed_match_leaves_the_working_name_alone(self):
+        # A TheDiscDB row that names no title identifies a row, not content: its placeholder is no
+        # name, and the extra keeps the name the disc gave it.
+        disc = make_disc([make_title(0, "Movie"), make_title(1, "SF_12_Credits", duration=600)])
+        placeholder = MatchCandidate(source=SOURCE_THEDISCDB, label="TheDiscDB title 16", named=False)
+        assessments = _named(_assessments(disc.titles), 1, placeholder)
+
+        naming = propose_names(disc, assessments, PLEX)
+
+        self.assertEqual(naming.proposals[1].display_name, "SF_12_Credits")
+        self.assertEqual(naming.proposals[1].filename_stem, "SF_12_Credits")
+
+    def test_the_main_feature_ignores_its_feature_match(self):
+        # The work's own title names the main feature; a catalog feature matched to it changes
+        # nothing about that.
+        disc = make_disc([make_title(0, "Movie"), make_title(1, "SF_12_Credits", duration=600)], label="SOME_MOVIE")
+        assessments = _named(_assessments(disc.titles), 0, MatchCandidate(source=SOURCE_DVDIGNORE, label="Main Movie"))
+
+        naming = propose_names(disc, assessments, PLEX)
+
+        self.assertEqual(naming.proposals[0].display_name, "SOME_MOVIE")
 
     def test_extras_folder_and_suffix_maps(self):
         self.assertEqual(extras_folder(PLEX, "Featurettes"), "Featurettes")

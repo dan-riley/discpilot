@@ -42,7 +42,10 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from discpilot.analysis import DiscAnalysis
 from discpilot.application.worker import EngineWorker, RipRequest
+from discpilot.classify import TitleAssessment
+from discpilot.naming import NameProposal
 from discpilot.engine.adapter import (
     DiscDrive,
     EngineProgress,
@@ -427,6 +430,35 @@ class _TitleTreeDelegate(QStyledItemDelegate):
 _DETAILS_ROLE = Qt.ItemDataRole.UserRole + 2
 # The mandatory (main) video track is always ripped; its row shows no checkbox
 _MANDATORY_VIDEO_ROLE = Qt.ItemDataRole.UserRole + 3
+# A title row's analysis rows — what the pipeline classified it as and what it would be named
+_ANALYSIS_ROLE = Qt.ItemDataRole.UserRole + 5
+
+
+def _analysis_pairs(
+    assessment: Optional[TitleAssessment], proposal: Optional[NameProposal]
+) -> Tuple[Tuple[str, str], ...]:
+    """What the analysis decided about one title, as details-pane rows: what it is, what DiscPilot
+    recommends, what it matched, and the name it proposes. Read-only — choosing among these is the
+    review panel's job."""
+    pairs: List[Tuple[str, str]] = []
+    if assessment is not None:
+        pairs.append(("Classification", assessment.classification))
+        pairs.append(("Recommendation", assessment.selection_recommendation))
+        if assessment.confidence:
+            pairs.append(("Confidence", assessment.confidence))
+        matched = assessment.selected_match
+        if matched is not None:
+            if matched.named:
+                pairs.append(("Match", "{} ({:s})".format(matched.label, matched.source)))
+            else:
+                # A TheDiscDB row that names no title identifies a row, not content, so its
+                # placeholder is no name to show; the classification above says what kind it is.
+                pairs.append(("Match", "unnamed ({:s})".format(matched.source)))
+    if proposal is not None:
+        pairs.append(("Proposed name", proposal.display_name))
+        if proposal.filename_stem:
+            pairs.append(("Proposed filename", proposal.filename_stem + ".mkv"))
+    return tuple(pairs)
 
 
 def _all_descendants(item: QTreeWidgetItem):
@@ -584,6 +616,7 @@ class MainWindow(QMainWindow):
         self.shutdown_requested.connect(self._worker.shutdown, Qt.ConnectionType.QueuedConnection)
         self._worker.drives_listed.connect(self._drives_listed)
         self._worker.scan_completed.connect(self._show_titles)
+        self._worker.analysis_completed.connect(self._show_analysis)
         self._worker.rip_completed.connect(self._rip_succeeded)
         self._worker.operation_failed.connect(self._operation_failed)
         self._worker.operation_finished.connect(self._operation_finished)
@@ -814,6 +847,36 @@ class MainWindow(QMainWindow):
         )
         self._update_actions()
 
+    @Slot(object)
+    def _show_analysis(self, analysis: DiscAnalysis) -> None:
+        """Put the pipeline's verdict on each title in the details pane: selecting a title shows 
+        its classification, recommendation and proposed name under the scan's own facts.
+
+        Read-only — no name, selection or check state changes here; the review panel decides. Titles
+        are matched by their MakeMKV number, which is what the rows carry; the analysis keys its
+        titles by a scan id of its own that the pane never sees. A rescan rebuilds the rows and so
+        drops the old analysis with them.
+        """
+        keys = {title.make_mkv_number: title.scan_local_key for title in analysis.facts.titles}
+        assessments = {assessment.scan_local_key: assessment for assessment in analysis.assessments}
+        proposals = {proposal.scan_local_key: proposal for proposal in analysis.naming.proposals}
+        classified = 0
+        for index in range(self.title_tree.topLevelItemCount()):
+            item = self.title_tree.topLevelItem(index)
+            if item is None:
+                continue
+            key = keys.get(item.data(0, Qt.ItemDataRole.UserRole))
+            pairs = _analysis_pairs(assessments.get(key), proposals.get(key)) if key is not None else ()
+            item.setData(0, _ANALYSIS_ROLE, pairs)
+            classified += 1 if pairs else 0
+        folder = analysis.naming.folder
+        self.status_label.setText(
+            "Analysis complete. {:d} title(s) classified{:s}.".format(
+                classified, "; folder '{}'".format(folder) if folder else ""
+            )
+        )
+        self._update_details_panel(self.title_tree.currentItem(), None)
+
     def _details_for(self, item: QTreeWidgetItem) -> Tuple[Tuple[str, str], ...]:
         """The item's detail pairs, led by the live Name so edits show up immediately, with the derived
         output filename kept current."""
@@ -835,6 +898,11 @@ class MainWindow(QMainWindow):
             (field, live_output if field == "Output filename" and live_output else value)
             for field, value in pairs
         )
+        # The analysis follows the scan's own facts: what the disc is comes first, what the pipeline
+        # made of it after.
+        analysis = item.data(0, _ANALYSIS_ROLE)
+        if analysis:
+            updated.extend(analysis)
         return tuple(updated)
 
     @staticmethod
