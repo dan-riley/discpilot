@@ -1,0 +1,190 @@
+"""The pipeline wiring: one scan through discinfo → catalog → match → classify → name.
+
+analyze_disc runs the whole chain in one call and returns a DiscAnalysis, the stable result the UI
+consumes (docs/auto-naming-plan.md item 10a). Catalog failures degrade the analysis rather than
+sink it: a disc still gets classified and named from the scan alone, and every failure is reported
+through on_message, never presented as a confident match (docs/naming-integration.md).
+"""
+
+import uuid
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Callable, Dict, List, Optional, Sequence, Tuple
+
+from .catalog.base import CatalogError, CatalogSource
+from .catalog.cache import FileCache, default_cache_dir
+from .catalog.dvdcompare import DvdCompareCatalog
+from .catalog.thediscdb import TheDiscDbCatalog, TheDiscDbMatch
+from .classify import TitleAssessment, classify_disc
+from .discinfo import DiscFacts, disc_facts
+from .fingerprint import fingerprint_disc
+from .matcher import DiscMatch, match_disc
+from .naming import JELLYFIN, DiscNaming, NamingStyle, WorkInfo, propose_names
+
+if TYPE_CHECKING:
+    from .engine.adapter import ScannedTitle
+
+# The style the pipeline proposes names for until the settings dialog picks one
+DEFAULT_STYLE = JELLYFIN
+
+
+@dataclass(frozen=True)
+class DiscAnalysis:
+    """One scan run through the whole pipeline: the result type the UI consumes.
+
+    `match` is None when the catalog could not be reached — classification and naming then ran on
+    the scan alone. `assessments` and `naming.proposals` align with `facts.titles` one per title,
+    keyed by scan_local_key; `naming.style` is the preset the proposals were built for.
+    """
+
+    facts: DiscFacts
+    match: Optional[DiscMatch]
+    assessments: Tuple[TitleAssessment, ...]
+    naming: DiscNaming
+
+
+def analyze_disc(
+    source: str,
+    titles: Sequence["ScannedTitle"],
+    *,
+    cache: Optional[FileCache] = None,
+    catalog: Optional[CatalogSource] = None,
+    thediscdb: Optional[TheDiscDbCatalog] = None,
+    style: Optional[NamingStyle] = None,
+    query: Optional[str] = None,
+    on_message: Optional[Callable[[str], None]] = None,
+) -> DiscAnalysis:
+    """Run one scanned source through the full naming pipeline and report the trail.
+
+    `source` is the MakeMKV source string the scan came from ("disc:0", "file:/path", ...); a
+    "file:" source carries its own folder and is fingerprinted for the TheDiscDB precision layer,
+    any other source looks TheDiscDB up by title sizes (the pipeline cannot know a disc's mount
+    point). `catalog`/`thediscdb`/`cache` exist for tests, which inject fakes; production leaves
+    them None and real clients are built per call. `query` overrides the film title derived from
+    the disc's label. `on_message` receives the one-line summary and any lookup failure — the
+    worker's message log is where the checkpoint reads them.
+    """
+    report = on_message if on_message is not None else lambda message: None
+    facts = disc_facts(str(uuid.uuid4()), _source_kind(source), titles)
+    precision = _precision_lookup(source, facts, cache, thediscdb, report)
+    match = _run_match(facts, cache, catalog, query, precision, report)
+    assessments = classify_disc(facts, match)
+    naming = propose_names(facts, assessments, style or DEFAULT_STYLE, work=_work_info(match))
+    report(_summary(match, assessments, naming))
+    return DiscAnalysis(facts=facts, match=match, assessments=assessments, naming=naming)
+
+
+# -- the pipeline's stages ------------------------------------------------------------------------
+
+
+def _source_kind(source: str) -> str:
+    """The kind of a MakeMKV source string ("disc" when it carries no prefix), as discinfo expects."""
+    return source.split(":", 1)[0] if ":" in source else "disc"
+
+
+def _precision_lookup(
+    source: str,
+    facts: DiscFacts,
+    cache: Optional[FileCache],
+    thediscdb: Optional[TheDiscDbCatalog],
+    report: Callable[[str], None],
+) -> Tuple[TheDiscDbMatch, ...]:
+    """Trusted TheDiscDB candidates for the disc, best-first; () on a miss or a failure.
+
+    A "file:" source fingerprints its own folder; every other source has no folder the pipeline
+    can walk (a "disc:0" string does not say where the disc's files live), so the title-size
+    probe carries the lookup. A failure is reported and never sinks the analysis.
+    """
+    owned = thediscdb is None
+    if thediscdb is None:
+        thediscdb = TheDiscDbCatalog(cache=cache if cache is not None else FileCache(default_cache_dir()))
+    try:
+        root = _fingerprint_root(source)
+        fingerprint = fingerprint_disc(root) if root else None
+        if root and fingerprint is None:
+            report("TheDiscDB: no fingerprintable layout under {}; looking up by title sizes".format(root))
+        return thediscdb.lookup(facts, fingerprint=fingerprint)
+    except CatalogError as error:
+        report("TheDiscDB lookup failed: {:s} — continuing without the precision layer".format(str(error)))
+        return ()
+    finally:
+        if owned:
+            thediscdb.close()
+
+
+def _fingerprint_root(source: str) -> Optional[str]:
+    """The folder a source's files live under, or None when the pipeline cannot see them."""
+    kind, _, remainder = source.partition(":")
+    return remainder or None if kind == "file" else None
+
+
+def _run_match(
+    facts: DiscFacts,
+    cache: Optional[FileCache],
+    catalog: Optional[CatalogSource],
+    query: Optional[str],
+    precision: Sequence[TheDiscDbMatch],
+    report: Callable[[str], None],
+) -> Optional[DiscMatch]:
+    """The DVDCompare funnel plus the precision layer, or None when the catalog could not be reached."""
+    if catalog is None:
+        catalog = DvdCompareCatalog(cache=cache if cache is not None else FileCache(default_cache_dir()))
+    try:
+        return match_disc(facts, catalog, query=query, precision=precision)
+    except CatalogError as error:
+        report("catalog match failed: {:s} — classifying without the match".format(str(error)))
+        return None
+
+
+def _work_info(match: Optional[DiscMatch]) -> Optional[WorkInfo]:
+    """The disc-level identification naming builds names from: the matched film page when there
+    is one, else the TheDiscDB item that carried. Both name the work and carry a year, and an
+    external id where the source recorded one (TMDb from TheDiscDB, IMDb from the film page)."""
+    if match is None:
+        return None
+    film = match.film
+    if film is not None and film.title:
+        return WorkInfo(
+            title=film.title,
+            year=film.year,
+            external_id=film.imdb_id or None,
+            external_source="imdb" if film.imdb_id else "tmdb",
+        )
+    item = match.precision.item if match.precision is not None else None
+    if item is not None and item.title:
+        return WorkInfo(
+            title=item.title,
+            year=item.year,
+            external_id=item.tmdb_id or item.imdb_id or None,
+            external_source="tmdb" if item.tmdb_id else "imdb",
+        )
+    return None
+
+
+# -- the summary line ------------------------------------------------------------------------------
+
+
+def _summary(
+    match: Optional[DiscMatch],
+    assessments: Sequence[TitleAssessment],
+    naming: DiscNaming,
+) -> str:
+    """The one-line match/classify summary the message log carries."""
+    parts: List[str] = []
+    if match is not None:
+        paired = sum(1 for tm in match.title_matches if tm.selected is not None)
+        parts.append(
+            "confidence {}; {:d}/{:d} title(s) paired".format(match.confidence, paired, len(match.title_matches))
+        )
+    else:
+        parts.append("no match (catalog unreachable)")
+    counts: Dict[str, int] = {}
+    for assessment in assessments:
+        counts[assessment.classification] = counts.get(assessment.classification, 0) + 1
+    tally = ", ".join(
+        "{:d} {:s}".format(number, category)
+        for category, number in sorted(counts.items(), key=lambda item: (-item[1], item[0]))
+    )
+    parts.append("{:d} title(s): {:s}".format(len(assessments), tally or "none"))
+    if naming.folder:
+        parts.append("folder '{:s}'".format(naming.folder))
+    return "analysis: " + "; ".join(parts)

@@ -2,15 +2,17 @@
 
 Status: implementation plan for `docs/roadmap.md` Phase 3, detailing the pipeline in
 `docs/naming-integration.md`. ShelfRip and Riplex are design references only, never
-runtime dependencies. As of 2026-12-15 the comparable-facts layer (Approach 1), the
+runtime dependencies. As of 2026-12-16 the comparable-facts layer (Approach 1), the
 main-feature classifier, the DVDCompare catalog layer, the disc fingerprint +
 TheDiscDB catalog layer, the naming rules with the three layout presets, the matching
 funnel (step 7), the precision and sibling cross-fill halves of matching (step 8:
 TheDiscDB pairings outrank the runtime pairing where they hit; a disc's missing
 feature runtimes fill from the page's sibling discs, a grouped entry splits into
 the pieces a sibling lists separately, and a title the release's listing leaves
-unresolved draws from sibling features), and classification v2 (step 9: the duplicate,
-play-all and clutter rules plus the match-consuming half) are built; the licensing
+unresolved draws from sibling features), classification v2 (step 9: the duplicate,
+play-all and clutter rules plus the match-consuming half), and the pipeline wiring
+(step 10a: `analysis.py` runs the whole chain in one call and the worker's `analyze()`
+slot emits one `DiscAnalysis` after every scan) are built; the licensing
 question that gated the catalog is resolved — DiscPilot depends on `dvdcompare-scraper`
 as a runtime dependency (decision 2026-12-13, see the evaluation below). Cross-session
 linking and the review UI have not started.
@@ -143,6 +145,7 @@ layout is flatter:
 
 ```
 src/discpilot/
+    analysis.py        # the whole pipeline in one call + DiscAnalysis  [BUILT]
     discinfo.py        # normalize MakeMKV scan output into comparable facts  [BUILT]
     fingerprint.py     # TheDiscDB content hash  [BUILT]
     catalog/
@@ -506,7 +509,8 @@ All network work runs on the existing `EngineWorker` QThread so the UI never blo
 ## Files
 
 New: `fingerprint.py`, `naming.py`, `matcher.py`, `review.py`, and the rest of `catalog/`
-(`thediscdb.py`, `tmdb.py`), plus `tests/fixtures/*.json`. Built so far: `discinfo.py`
+(`thediscdb.py`, `tmdb.py`), plus `tests/fixtures/*.json`. Built so far: `analysis.py`
+with `tests/test_analysis.py` and `tests/test_worker_analyze.py` (step 10a), `discinfo.py`
 with `tests/test_discinfo.py` (Approach 1), `classify.py` with `tests/test_classifier.py`
 (main feature, the duplicate/play-all/clutter rules, and the match-consuming categories),
 `catalog/base.py`,
@@ -718,12 +722,21 @@ functions.
    takes an optional film query and runs the match alongside.
 10. **Pipeline wiring — the UI bridge**, split so the risky backend and the UI land
     separately:
-    a. **`analyze()` on the worker (no UI):** a slot on the existing `EngineWorker` QThread
-       that runs discinfo → catalog → match → classify → name and emits one `DiscAnalysis`
-       result, bridging the library's async with a per-lookup `asyncio.run()`. The result
-       type is the stable contract the UI consumes — not a stub, so there is no temp
-       plumbing to rip out. A one-line match/classify summary goes to the existing message
-       log as the Windows checkpoint. No `review.py` yet.
+    a. **`analyze()` on the worker (no UI)** — **built** 2026-12-16: `analysis.py` holds
+       `analyze_disc()`, the whole chain (discinfo → TheDiscDB precision → DVDCompare match →
+       classify → name) in one call, and `DiscAnalysis{facts, match, assessments, naming}`, the
+       stable result type the UI consumes — not a stub. A "file:" source fingerprints its own
+       folder; any other source looks TheDiscDB up by title sizes (the pipeline cannot know a
+       disc's mount point). Catalog failures degrade the analysis — the scan alone still
+       classifies and names — and are reported on the message log, never raised as a match.
+       The worker's `analyze()` slot runs automatically at the end of every `scan()` and emits
+       `analysis_completed`; the one-line summary ("analysis: confidence high; 33/33 title(s)
+       paired; …; folder '…'") goes to the existing message log — the Windows checkpoint.
+       `TheDiscDbCatalog` grew a `close()` so the per-call HTTP client is released. Verified
+       end-to-end over the Vanilla Sky Blu-ray folder rip: the precision layer lifted the disc
+       to high confidence, the film page named the folder "Vanilla Sky (2001)
+       [imdbid-tt0259711]", matched extras took their categories, the twins skipped, and the
+       unnamed TheDiscDB rows wait in review. No `review.py` yet.
     b. **Read-only surfacing (tiny UI):** connect to that result and show classification +
        proposed names as rows in the *existing details pane* — no new columns, widgets, or
        panel. This makes the pipeline visible in the app without building the review panel.
@@ -765,7 +778,7 @@ Windows checkpoints per step:
 | 7 matching funnel | yes | `python scripts/match_disc.py "disc:0"` (optionally a film-title query) — print the candidate pages, chosen release, and per-title pairing + confidence for a real disc; exercised on Linux 2026-12-14 over the Vanilla Sky folder rips; confirmed on Linux and Windows 2026-12-14 |
 | 8 precision + combos | yes | same script over a combo pack — the Vanilla Sky 4K + Blu-ray rips are the standing case; the script also runs the TheDiscDB layer and shows the precision pairing per title: `file:` sources fingerprint themselves, a `disc:` source fingerprints `--fingerprint "D:\"` (or its Linux mount point), and only a source with no folder falls back to title sizes. The precision half confirmed on a real Windows drive 2026-12-14, both methods. The cross-fill and group-split halves need no new command — run the same two and read the evidence. On the Blu-ray rip the merged Photo Gallery + intro entry now splits: the evidence carries "grouped feature 'Photo Gallery with Audio Introduction …' split into 2 piece(s) from disc 1 of the Warner release", the gallery title pairs ~2s off and the intro ~8s off (the feature column shows "Photo Gallery" and "Optional introduction …"), and "Trailers" — no runtime-bearing sibling on the page — stays unfilled with no split cited; everything else matches the precision half. On the 4K rip the page's siblings carry only null-runtime copies of the group, so the run is unchanged from the precision half. The sibling rescue adds no line to either real run — verified 2026-12-14 by stripping the grouped entry from the cached page and re-running: the rescue then pairs the same two titles from the Warner release at the same deltas, and the deleted-scene playlists keep no match |
 | 9 classification v2 | yes | `python scripts/classify_disc.py "disc:0"` — now shows catalog-driven categories, not just main-feature |
-| 10a worker `analyze()` | yes | scan a disc — the message log shows a one-line match/classify summary (no UI surfacing yet) |
+| 10a worker `analyze()` | yes | scan a disc — the message log shows a one-line match/classify summary (no UI surfacing yet); the chain under it was exercised on Linux 2026-12-16 over the Vanilla Sky folder rip, the worker path itself awaits Windows |
 | 10b read-only surfacing | yes | run the app, scan a disc, see classification + proposed names in the details pane |
 | 11 review panel | yes | accept / edit / resolve in the UI |
 | 12 settings + gating | yes — the acceptance milestone | full scan → review → rip with accepted-only names on Windows/MakeMKV 1.18.4 |

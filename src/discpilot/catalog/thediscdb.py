@@ -186,12 +186,18 @@ class TheDiscDbCatalog:
         client: Optional[httpx.Client] = None,
     ) -> None:
         self._cache = cache
+        self._owns_client = client is None
         self._client = client if client is not None else httpx.Client(
             timeout=_REQUEST_TIMEOUT_SECONDS,
             headers={"User-Agent": _USER_AGENT, "Accept": "application/json"},
         )
         if cache is not None:
             cache.ensure_version(CACHE_NAMESPACE, _cache_version())
+
+    def close(self) -> None:
+        """Close the HTTP client when this instance created it; an injected client stays open."""
+        if self._owns_client:
+            self._client.close()
 
     def lookup(
         self,
