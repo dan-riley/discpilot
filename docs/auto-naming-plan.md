@@ -17,8 +17,10 @@ play-all and clutter rules plus the match-consuming half), and the pipeline wiri
 slot emits one `DiscAnalysis` after every scan) are built; the licensing
 question that gated the catalog is resolved — DiscPilot depends on `dvdcompare-scraper`
 as a runtime dependency (decision 2026-12-13, see the evaluation below), and read-only
-surfacing of the analysis in the details pane (step 10b). Of step 8 only cross-session
-linking remains; the review UI and settings have not started.
+surfacing of the analysis in the details pane (step 10b), and the headless review state
+(step 11a: `review.py`'s `ReviewSession` records accept/edit/keep-original and
+resolve-or-leave-unknown decisions per title, scoped to one scan). Of step 8 only cross-session
+linking remains; the review panel and settings have not started.
 
 ## Context
 
@@ -802,7 +804,20 @@ functions.
 11. **Review UI — the review panel + `review.py`:** a `review.py` holding assessment/proposal
     state with accepted-vs-proposed tracking, and a per-title review panel: accept, edit,
     keep the original, resolve an ambiguous match, or leave it unknown
-    (`docs/architecture.md:174-177`).
+    (`docs/architecture.md:174-177`). Split 2026-12-16 into the headless state (a) and the
+    panel (b), mirroring step 10's split.
+    a. **`review.py` (no UI)** — **built** 2026-12-16: `ReviewSession` over one `DiscAnalysis`
+       records each title's decisions — accept the proposal, a typed edit, keep the engine's
+       original, or nothing yet (`TitleDecision`, name statuses proposed/accepted/edited/
+       original) — plus the ambiguous-match decision: resolve to one of the assessment's
+       `match_candidates` or leave it unknown. Decisions attach to the current scan only; a
+       rescan gets a fresh session, and writes to a key the analysis does not carry are errors
+       (naming-integration.md's never-reapply rule). `effective_name()` is the accepted-values
+       read the step-12 rip gate will consume. No rip behaviour changes: nothing imports the
+       session yet. `tests/test_review.py`.
+    b. **The review panel:** connect the session to the window as a per-title naming-review
+       panel — accept / edit / keep-original controls and the ambiguous-match resolution — the
+       Windows checkpoint ("accept / edit / resolve in the UI").
 12. **Review UI — settings and rip gating**: the Metadata / Naming / Output settings dialog
     (TMDb key optional — the app is fully usable without one), and `_rip_edits()` carrying
     only accepted values so nothing reaches the rip plan unaccepted.

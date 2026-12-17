@@ -551,7 +551,7 @@ class AnalysisRowTests(unittest.TestCase):
             selected_match=MatchCandidate(source=SOURCE_DVDIGNORE, label="Credits"),
         )
 
-        self.assertEqual(dict(_analysis_pairs(unnamed, None))["Match"], "unnamed thediscdb row")
+        self.assertEqual(dict(_analysis_pairs(unnamed, None))["Match"], "unnamed (thediscdb)")
         self.assertEqual(dict(_analysis_pairs(named, None))["Match"], "Credits (dvdcompare)")
 
 
