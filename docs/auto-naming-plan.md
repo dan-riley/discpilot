@@ -626,7 +626,7 @@ functions.
    per-title pairing upgrades a disc only for the fraction it knows; for the rest,
    duration-based classification (step 9) remains the fallback. Also worth
    considering a cross-page fallback when the format-preferred page cannot pair the
-   longest title. The Blu-ray rip also carries
+   longest title — built 2026-12-16, see step 8. The Blu-ray rip also carries
    duplicate MPLS playlists (the same content under both a descriptive and the film's
    name); the one-to-one assignment handles them, and step 9's structural rules should
    mark them duplicate. **The precision half built 2026-12-14** (first chunk of this
@@ -681,7 +681,17 @@ functions.
    the same deltas the split produced, the deleted-scene playlists that would crowd the
    intro keep no match, and the real page's output is unchanged — its unmatched titles
    have no runtime-bearing sibling feature the listing does not already cover. The
-   cross-session link and the cross-page fallback remain. **Observed 2026-12-16 on a real
+   cross-session link remains. **The cross-page fallback built 2026-12-16**: the funnel now pairs
+   the scan against the best few ranked pages instead of committing to the first that fetches.
+   Pages are fetched and paired in rank order and the outcome that placed the disc's main feature
+   carries, then the one placing more titles at closer runtimes; fetching stops at the first page
+   that places the main feature and at `MAX_PAGE_FETCHES`. The precision work's year narrows what is
+   fetched *when there is one* — a page dated more than `_WORK_YEAR_WINDOW` years from the work is
+   another film however well its title matches, and is not worth a fetch — and most discs get no
+   precision hit at all, so the ranking stands unfiltered for them; the year rule is an economy, not
+   a dependency. Falling back to the unfiltered ranking when the rule would leave nothing. The
+   verdict is evidence, so a page compared and rejected says so.
+   **Observed 2026-12-16 on a real
    disc** (the Street Fighter ISO, Windows): the candidate ranking carries no relevance
    signal — format partition only, search order otherwise, which the search returned
    alphabetically — and the page is fetched before any pairing is considered, so the funnel
@@ -691,9 +701,11 @@ functions.
    ranking is built (step 7, scoring the whole alias chain). Re-running over the ISO: page 14806
    (Street Fighter 1994, Blu-ray) ranks first and is chosen — the American Mill Creek release, the
    real extras pairing at 0-4s deltas, the group splits firing — while the same film's unformatted
-   page (4599) sits third, below the Blu-ray page. The main feature still pairs with nothing on
-   that page (it lists extras without the film's runtime), which is what the cross-page fallback
-   is for; it remains, with the TheDiscDB title/year narrowing the fallback tries. **Also 2026-12-16:
+   page (4599) sits third, below the Blu-ray page. The main feature pairs with nothing on any of the
+   three 1994 pages (they list extras without the film's runtime), so the fallback fetched 14806,
+   4599 and 23336 — the 1974 pages ruled out by the work's year — compared them (10/30, 7/30 and 4/30
+   titles placed) and kept 14806: the fallback confirmed the ranking rather than overriding it, and
+   the disc's main feature stays with the TheDiscDB pairing. **Also 2026-12-16:
    the summary line names the page and release it chose** — confidence and pairing counts are
    carried by the precision layer and read the same whichever page the funnel committed to, so
    the GUI's one line could not show that a ranking fix had landed.
@@ -757,8 +769,11 @@ functions.
        classifies and names — and are reported on the message log, never raised as a match.
        The worker's `analyze()` slot runs automatically at the end of every `scan()` and emits
        `analysis_completed`; the one-line summary ("analysis: confidence high; 33/33 title(s)
-       paired; page '…' (1994), release '…'; …; folder '…'") goes to the existing message log —
-       the Windows checkpoint.
+       paired, N named; page '…' (1994), release '…'; …; folder '…'") goes to the existing message
+       log — the Windows checkpoint. The named count sits beside the paired one because TheDiscDB
+       pairs rows that name no title: on the Street Fighter ISO all 30 titles paired and 19 of those
+       rows carried no description, so "30/30 paired" read as though the disc came back named when
+       only 11 of its titles do.
        `TheDiscDbCatalog` grew a `close()` so the per-call HTTP client is released. Verified
        end-to-end over the Vanilla Sky Blu-ray folder rip: the precision layer lifted the disc
        to high confidence, the film page named the folder "Vanilla Sky (2001)

@@ -232,6 +232,111 @@ class RelevanceRankingTests(unittest.TestCase):
         self.assertEqual([c.film_id for c in result.candidates], [502, 501, 504, 503])
 
 
+class CrossPageFallbackTests(unittest.TestCase):
+    """The Street Fighter ISO shape again, one step further: the ranked page was fetched, paired
+    nothing that mattered, and the funnel committed to it anyway — the page that lists the film was
+    never looked at."""
+
+    def _disc(self, name="Night of the Fang"):
+        return make_disc([make_title(0, name, duration=7200, video="1920x1080"), make_title(1, "Making Of", duration=600)])
+
+    def test_a_page_that_places_the_film_wins_over_one_that_lists_only_extras(self):
+        extras_only = _film(
+            film_id=1, releases=[_release(discs=[_disc_entry(features=[_feature("Making Of", 600)])])]
+        )
+        places_the_film = _film(
+            film_id=2,
+            releases=[_release(discs=[_disc_entry(features=[_feature("Night of the Fang", 7200), _feature("Making Of", 600)])])],
+        )
+        catalog = _FakeCatalog(
+            [_search_result(title="Night of the Fang", film_id=1), _search_result(title="Night of the Fang", film_id=2)],
+            {1: extras_only, 2: places_the_film},
+        )
+
+        result = match_disc(self._disc(), catalog)
+
+        self.assertEqual(catalog.fetched, [1, 2])
+        self.assertEqual(result.film.film_id, 2)
+        self.assertEqual(result.title_matches[0].feature.title, "Night of the Fang")
+
+    def test_a_page_that_places_the_film_stops_the_search(self):
+        places_the_film = _film(film_id=1, releases=[_release(discs=[_disc_entry(features=[_feature("Night of the Fang", 7200)])])])
+        other = _film(film_id=2, releases=[_release(discs=[_disc_entry(features=[_feature("Night of the Fang", 7200)])])])
+        catalog = _FakeCatalog(
+            [_search_result(title="Night of the Fang", film_id=1), _search_result(title="Night of the Fang", film_id=2)],
+            {1: places_the_film, 2: other},
+        )
+
+        match_disc(self._disc(), catalog)
+
+        self.assertEqual(catalog.fetched, [1])
+
+    def test_a_page_dated_away_from_the_work_is_not_fetched(self):
+        # The precision layer names the work's year, so the older page — ranked first, being the only
+        # one in the disc's format — is another film and costs nothing to skip.
+        old = _film(film_id=1, releases=[_release(discs=[_disc_entry(features=[_feature("Night of the Fang", 7200)])])])
+        right_era = _film(film_id=2, releases=[_release(discs=[_disc_entry(features=[_feature("Night of the Fang", 7200)])])])
+        catalog = _FakeCatalog(
+            [
+                _search_result(title="Night of the Fang", film_id=1, year=1974, disc_format="Blu-ray"),
+                _search_result(title="Night of the Fang", film_id=2, year=1994, disc_format="DVD"),
+            ],
+            {1: old, 2: right_era},
+        )
+        precision = _precision_match([], item_title="Night of the Fang", year=1994)
+
+        result = match_disc(self._disc(), catalog, precision=(precision,))
+
+        self.assertEqual(catalog.fetched, [2])
+        self.assertEqual(result.film.film_id, 2)
+
+    def test_a_year_that_rules_out_every_page_leaves_the_ranking_alone(self):
+        # Both pages sit as far from the work's year as each other, so the search order stands; the
+        # year rules them both out, and fetching the ranked first is still better than fetching nothing.
+        first = _film(film_id=1, releases=[_release(discs=[_disc_entry(features=[_feature("Night of the Fang", 7200)])])])
+        second = _film(film_id=2, releases=[_release(discs=[_disc_entry(features=[_feature("Night of the Fang", 7200)])])])
+        catalog = _FakeCatalog(
+            [
+                _search_result(title="Night of the Fang", film_id=1, year=1974),
+                _search_result(title="Night of the Fang", film_id=2, year=1974),
+            ],
+            {1: first, 2: second},
+        )
+        precision = _precision_match([], item_title="Night of the Fang", year=1994)
+
+        match_disc(self._disc(), catalog, precision=(precision,))
+
+        self.assertEqual(catalog.fetched, [1])
+
+    def test_without_a_precision_hit_no_year_narrows_what_is_fetched(self):
+        # Most discs get no TheDiscDB match, so there is no work year to narrow by: the ranking
+        # stands and the pages are tried in it, old era and new alike.
+        old = _film(film_id=1, releases=[_release(discs=[_disc_entry(features=[_feature("Making Of", 600)])])])
+        new = _film(film_id=2, releases=[_release(discs=[_disc_entry(features=[_feature("Making Of", 600)])])])
+        catalog = _FakeCatalog(
+            [
+                _search_result(title="Night of the Fang", film_id=1, year=1974),
+                _search_result(title="Night of the Fang", film_id=2, year=1994),
+            ],
+            {1: old, 2: new},
+        )
+
+        match_disc(self._disc(), catalog)
+
+        self.assertEqual(catalog.fetched, [1, 2])
+
+    def test_the_fetch_cap_holds_when_no_page_places_the_film(self):
+        pages = {
+            number: _film(film_id=number, releases=[_release(discs=[_disc_entry(features=[_feature("Making Of", 600)])])])
+            for number in (1, 2, 3, 4)
+        }
+        catalog = _FakeCatalog([_search_result(title="Night of the Fang", film_id=n) for n in (1, 2, 3, 4)], pages)
+
+        match_disc(self._disc(), catalog)
+
+        self.assertEqual(catalog.fetched, [1, 2, 3])
+
+
 class ReleaseSelectionTests(unittest.TestCase):
     def test_the_american_release_is_preferred(self):
         releases = [

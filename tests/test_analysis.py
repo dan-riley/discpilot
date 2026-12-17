@@ -104,9 +104,10 @@ class _FakeCatalog:
 class _FakeDiscDb(TheDiscDbCatalog):
     """A scripted TheDiscDbCatalog: pairs every title of the disc to a canned item, or fails."""
 
-    def __init__(self, item=None, error=None):
+    def __init__(self, item=None, error=None, described=True):
         self._item = item
         self._error = error
+        self._described = described
         self.calls: List[Tuple[object, Optional[object]]] = []
 
     def lookup(self, disc, *, fingerprint=None):
@@ -123,7 +124,7 @@ class _FakeDiscDb(TheDiscDbCatalog):
                 duration_seconds=title.duration_seconds,
                 size_bytes=title.size_bytes,
                 item_type="movie" if index == 0 else "extra",
-                description=title.original_name,
+                description=title.original_name if self._described else "",
                 season=None,
                 episode=None,
             )
@@ -192,9 +193,9 @@ class AnalyzeDiscTests(unittest.TestCase):
         self.assertEqual(main.display_name, "Test Movie")
         self.assertEqual(main.filename_stem, "Test Movie (2020)")
 
-        # The summary line carries confidence, pairing count, the chosen page and release, the
-        # category tally and the folder.
-        self.assertTrue(messages[-1].startswith("analysis: confidence medium; 2/2 title(s) paired;"))
+        # The summary line carries confidence, pairing count and how many of those pairings name a
+        # title, the chosen page and release, the category tally and the folder.
+        self.assertTrue(messages[-1].startswith("analysis: confidence medium; 2/2 title(s) paired, 2 named;"))
         self.assertIn("page 'Test Movie' (2020)", messages[-1])
         self.assertIn("folder 'Test Movie (2020) [imdbid-tt0000001]'", messages[-1])
 
@@ -244,6 +245,18 @@ class AnalyzeDiscTests(unittest.TestCase):
         self.assertTrue(any("no fingerprintable layout" in message for message in messages))
         self.assertEqual(len(thediscdb.calls), 1)
         self.assertIsNone(thediscdb.calls[0][1])
+
+    def test_pairings_that_name_no_title_count_as_paired_but_not_named(self):
+        # TheDiscDB pairs rows that carry no description: the disc is identified title for title,
+        # but those rows are clutter as far as naming goes, so the summary must not read as though
+        # every title came back with a name.
+        catalog = _FakeCatalog()
+        thediscdb = _FakeDiscDb(item=_item(), described=False)
+        analysis, messages = self._run(source="file:/movies/some-folder", catalog=catalog, thediscdb=thediscdb)
+
+        assert analysis.match is not None
+        self.assertEqual(analysis.match.confidence, CONF_HIGH)
+        self.assertTrue(messages[-1].startswith("analysis: confidence high; 2/2 title(s) paired, 0 named;"))
 
     def test_thediscdb_failure_does_not_sink_the_analysis(self):
         catalog = _FakeCatalog(

@@ -2,9 +2,10 @@
 
 The matcher is a funnel (docs/auto-naming-plan.md, Approach 3): search the disc's title for candidate
 film pages, rank them by how well their titles match the query — the disc's format and, when the
-precision layer hit, the work's year narrow them further — choose a release and a disc, then pair each
-scanned title to a catalog feature by runtime. It produces proposals, never selections — the review UI
-and the user decide which match carries (docs/naming-integration.md).
+precision layer hit, the work's year narrow them further — pair the scan against the best few pages and
+keep the pairing that placed the most, then choose a release and a disc and pair each scanned title to
+a catalog feature by runtime. It produces proposals, never selections — the review UI and the user
+decide which match carries (docs/naming-integration.md).
 
 DVDCompare is comprehensive but imprecise: it lists features with runtimes but not the per-title source
 file or segment map a disc actually carries, so pairing here is runtime-based and says so. The
@@ -78,6 +79,11 @@ AMBIGUITY_MARGIN_SECONDS = 5
 
 # A candidate page that 404s is skipped, not fatal; try this many before giving up on the search.
 MAX_PAGE_FETCHES = 3
+
+# How far a candidate page's year may sit from the work's when the precision layer names it. Pages
+# date a film by its copyright or release year, so the same film lands a year or two off; a page
+# further out is another film however well its title matches, and is not worth a fetch.
+_WORK_YEAR_WINDOW = 2
 
 # How many close features a single title lists as candidates, so an extras-heavy disc stays readable.
 MAX_CANDIDATES = 4
@@ -197,7 +203,7 @@ def _match_via_catalog(
     format_hint: Optional[str] = None,
     precision: Optional[Sequence[TheDiscDbMatch]] = None,
 ) -> DiscMatch:
-    """The DVDCompare funnel alone: search, rank, fetch a page, pair by runtime."""
+    """The DVDCompare funnel alone: search, rank, pair the best of a few pages by runtime."""
     search_query = (query or _derive_query(disc)).strip()
     if not search_query:
         return DiscMatch(
@@ -228,8 +234,8 @@ def _match_via_catalog(
     work = precision[0].item if precision else None
     ranked = _rank_candidates(results, disc_format, search_query, work=work)
 
-    film, fetch_evidence = _fetch_film(catalog, ranked)
-    if film is None:
+    outcome, failure = _pair_best_page(disc, catalog, ranked, work)
+    if outcome is None:
         return DiscMatch(
             query=search_query,
             candidates=ranked,
@@ -238,22 +244,19 @@ def _match_via_catalog(
             disc=None,
             title_matches=tuple(_unmatched(title) for title in disc.titles),
             confidence=CONF_NONE,
-            evidence=fetch_evidence,
+            evidence=failure,
         )
 
-    release, release_evidence = _select_release(film)
-    matched_disc, title_matches, match_evidence = _match_against_release(disc, release, film)
-
-    confidence = _disc_confidence(disc_format, film, title_matches)
+    confidence = _disc_confidence(disc_format, outcome.film, outcome.title_matches)
     return DiscMatch(
         query=search_query,
         candidates=ranked,
-        film=film,
-        release=release,
-        disc=matched_disc,
-        title_matches=title_matches,
+        film=outcome.film,
+        release=outcome.release,
+        disc=outcome.disc,
+        title_matches=outcome.title_matches,
         confidence=confidence,
-        evidence=tuple(fetch_evidence + release_evidence + match_evidence),
+        evidence=outcome.evidence,
     )
 
 
@@ -542,17 +545,49 @@ def _rank_candidates(
 # -- page and release selection ------------------------------------------------------------------
 
 
-def _fetch_film(
-    catalog: CatalogSource, ranked: Sequence[SearchResult]
-) -> Tuple[Optional[FilmComparison], Tuple[str, ...]]:
-    """Fetch the first candidate page that exists; a page that 404s is skipped, not fatal.
+@dataclass(frozen=True)
+class _PageOutcome:
+    """One candidate page paired against the scan, and how well that pairing went."""
 
-    CatalogUnavailable is deliberately not caught here — a source that could not be reached is a
-    failure the pipeline must report, never a silent fall-through to the next candidate.
+    film: FilmComparison
+    release: Optional[Release]
+    disc: Optional[Disc]
+    title_matches: Tuple[TitleMatch, ...]
+    evidence: Tuple[str, ...]
+    placed_main: bool
+    paired: int
+    delta: int
+
+
+def _pair_best_page(
+    disc: DiscFacts,
+    catalog: CatalogSource,
+    ranked: Sequence[SearchResult],
+    work: Optional[DiscDbItem],
+) -> Tuple[Optional[_PageOutcome], Tuple[str, ...]]:
+    """Pair the scan against the best of the ranked pages rather than the first one that fetches.
+
+    A page that lists the extras without the film's runtime pairs nothing that matters, and the
+    funnel used to commit to it before looking anywhere else. So pages are fetched and paired in
+    rank order and the best outcome carries — the page that places the disc's main feature first,
+    then the one pairing more titles at closer runtimes. Fetching stops at the first page that
+    places the main feature, since that is the disc placed, and at MAX_PAGE_FETCHES.
+
+    Candidates the precision work's year rules out are not fetched at all: the DiscDB record names
+    the work, so a page dated decades away is another film however well its title matches. When
+    that would leave nothing to try, the ranking stands unfiltered.
+
+    CatalogUnavailable is deliberately not caught — a source that could not be reached is a failure
+    the pipeline must report, never a silent fall-through to the next candidate.
     """
+    longest = max(disc.titles, key=lambda title: title.duration_seconds or 0, default=None)
+    longest_key = longest.scan_local_key if longest is not None else None
     evidence: List[str] = []
+    verdicts: List[str] = []
+    best: Optional[_PageOutcome] = None
+    best_key: Optional[Tuple[int, int, int, int]] = None
     tried = 0
-    for result in ranked:
+    for index, result in enumerate(_fetchable(ranked, work)):
         if result.film_id is None or tried >= MAX_PAGE_FETCHES:
             continue
         tried += 1
@@ -561,10 +596,61 @@ def _fetch_film(
         except CatalogMiss:
             evidence.append("candidate page {} no longer exists; trying the next".format(result.film_id))
             continue
-        return film, tuple(evidence + ["matched film page {} ({})".format(film.film_id, film.title)])
-    if tried == 0:
-        return None, ("no candidate page carried a film id to fetch",)
-    return None, ("none of the candidate film pages could be fetched",)
+        release, release_evidence = _select_release(film)
+        matched_disc, title_matches, match_evidence = _match_against_release(disc, release, film)
+        placed, paired, delta = _page_fit(longest_key, title_matches)
+        outcome = _PageOutcome(
+            film=film,
+            release=release,
+            disc=matched_disc,
+            title_matches=title_matches,
+            evidence=tuple(
+                evidence
+                + ["matched film page {} ({})".format(film.film_id, film.title)]
+                + list(release_evidence)
+                + list(match_evidence)
+            ),
+            placed_main=placed,
+            paired=paired,
+            delta=delta,
+        )
+        unplaced = "" if placed else ", main feature unplaced"
+        verdicts.append("page {} placed {:d}/{:d} title(s){:s}".format(film.film_id, paired, len(title_matches), unplaced))
+        key = (1 if placed else 0, paired, -delta, -index)
+        if best_key is None or key > best_key:
+            best, best_key = outcome, key
+        if placed:
+            break
+    if best is None:
+        if tried == 0:
+            return None, ("no candidate page carried a film id to fetch",)
+        return None, ("none of the candidate film pages could be fetched",)
+    if len(verdicts) > 1:
+        compared = "compared {:d} page(s): {:s} — chose page {}".format(len(verdicts), "; ".join(verdicts), best.film.film_id)
+        best = replace(best, evidence=best.evidence + (compared,))
+    return best, ()
+
+
+def _fetchable(ranked: Sequence[SearchResult], work: Optional[DiscDbItem]) -> Tuple[SearchResult, ...]:
+    """The candidates worth fetching, best first: those the precision work's year does not rule out.
+
+    A page with no year is kept — an unknown year rules nothing out — and when every candidate is
+    ruled out the ranking stands, because a page we cannot place is still better than no page.
+    """
+    if work is None or work.year is None:
+        return tuple(ranked)
+    close = tuple(
+        result for result in ranked if result.year is None or abs(result.year - work.year) <= _WORK_YEAR_WINDOW
+    )
+    return close or tuple(ranked)
+
+
+def _page_fit(longest_key: Optional[str], title_matches: Sequence[TitleMatch]) -> Tuple[bool, int, int]:
+    """How well a page's pairing did: whether it placed the disc's longest title, how many titles it
+    placed at all, and the seconds those runtimes were off by."""
+    placed = [match for match in title_matches if match.feature is not None]
+    main = any(match.scan_local_key == longest_key for match in placed)
+    return main, len(placed), sum(match.runtime_delta or 0 for match in placed)
 
 
 def _select_release(film: FilmComparison) -> Tuple[Optional[Release], Tuple[str, ...]]:

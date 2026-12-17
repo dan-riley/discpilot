@@ -182,8 +182,13 @@ def _summary(
     parts: List[str] = []
     if match is not None:
         paired = sum(1 for tm in match.title_matches if tm.selected is not None)
+        named = sum(1 for tm in match.title_matches if tm.selected is not None and tm.selected.named)
+        # The named count sits beside the paired one because TheDiscDB pairs rows that name no title:
+        # a disc can be paired title for title and still be mostly clutter as far as naming goes.
         parts.append(
-            "confidence {}; {:d}/{:d} title(s) paired".format(match.confidence, paired, len(match.title_matches))
+            "confidence {}; {:d}/{:d} title(s) paired, {:d} named".format(
+                match.confidence, paired, len(match.title_matches), named
+            )
         )
         if match.film is not None and match.film.title:
             page = "page '{:s}'".format(match.film.title)
