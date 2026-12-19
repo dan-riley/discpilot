@@ -1,5 +1,6 @@
 """Settings wiring tests: the main window loads the settings at startup, persists
-changes, and keeps the worker's naming style current.
+changes, keeps the worker's naming style current, and re-renders the scan on screen
+under a naming change without waiting for a rescan.
 """
 
 import os
@@ -12,7 +13,11 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtWidgets import QApplication, QMessageBox
 
+from builders import make_disc, make_title
+from discpilot.analysis import DiscAnalysis
+from discpilot.classify import KEEP, MAIN_FEATURE, REVIEW, TRAILERS, TitleAssessment
 from discpilot.engine.adapter import ScannedTitle
+from discpilot.naming import JELLYFIN, WorkInfo, propose_names
 from discpilot.settings import (
     DEFAULT_OUTPUT_FOLDER,
     AppSettings,
@@ -33,6 +38,35 @@ _MOVIE = ScannedTitle(
     tracks=[],
     tree_info="Title 0: The Movie",
 )
+
+_TRAILER = ScannedTitle(
+    number=1,
+    name="Raw trailer title",
+    duration="0:02:00",
+    size="300 MB",
+    chapters="2",
+    source="00501.mpls",
+    output_name="Raw trailer title.mkv",
+    selected=True,
+    tracks=[],
+    tree_info="Title 1: Raw trailer title",
+)
+
+_WORK = WorkInfo(title="The Example Movie", year=1999, external_id="123", external_source="tmdb")
+
+
+def _analysis():
+    """A Jellyfin analysis of a 1999 TheDiscDB-identified example film with a trailer extra."""
+    facts = make_disc(
+        [make_title(0, "Raw movie title", duration=5400), make_title(1, "Raw trailer title", duration=120)],
+        label="The Example Movie",
+    )
+    assessments = (
+        TitleAssessment(scan_local_key="scan-1:0", classification=MAIN_FEATURE, selection_recommendation=KEEP),
+        TitleAssessment(scan_local_key="scan-1:1", classification=TRAILERS, selection_recommendation=REVIEW),
+    )
+    naming = propose_names(facts, assessments, JELLYFIN, work=_WORK)
+    return DiscAnalysis(facts=facts, match=None, assessments=assessments, naming=naming, work=_WORK)
 
 
 class SettingsWiringTests(unittest.TestCase):
@@ -101,6 +135,68 @@ class SettingsWiringTests(unittest.TestCase):
         before = self.settings_path.read_bytes()
         window._output_folder_edited()
         self.assertEqual(self.settings_path.read_bytes(), before)
+
+    # -- re-rendering the current scan --------------------------------------------------------------
+
+    def _open_analyzed(self, settings=None):
+        window = self._open(settings)
+        window._show_titles([_MOVIE, _TRAILER])
+        window._show_analysis(_analysis())
+        self.app.processEvents()
+        return window
+
+    def test_saving_a_new_style_rerenders_the_naming_on_screen(self):
+        window = self._open_analyzed(AppSettings(naming_style="jellyfin"))
+        self.assertEqual(window._library_folder(), "The Example Movie (1999) [tmdbid-123]")
+        window._apply_settings(AppSettings(naming_style="kodi"))
+        # Kodi files no id tag by default: the folder and the rip's names follow at once, no rescan.
+        self.assertEqual(window._library_folder(), "The Example Movie (1999)")
+        _, _, _, output_names, title_folders = window._rip_edits([0])
+        self.assertEqual(output_names[0], "The Example Movie (1999).mkv")
+        self.assertEqual(title_folders[0], "The Example Movie (1999)")
+
+    def test_a_knob_change_rerenders_on_screen(self):
+        window = self._open_analyzed(AppSettings())
+        window._apply_settings(AppSettings(include_id=False, year_in_folder=False))
+        # The folder template carries the year and the id only: both knobs off, the folder is the bare title.
+        self.assertEqual(window._library_folder(), "The Example Movie")
+        _, _, _, output_names, _ = window._rip_edits([0])
+        # The file keeps its year: year_in_file is untouched.
+        self.assertEqual(output_names[0], "The Example Movie (1999).mkv")
+
+    def test_the_movie_field_rerenders_under_the_new_style(self):
+        window = self._open_analyzed(AppSettings())
+        window._apply_settings(AppSettings(naming_style="kodi"))
+        window.movie_edit.setText("A Better Movie")
+        window._movie_name_edited()
+        # The re-render stands under the new preset, not the one the scan proposed under.
+        self.assertEqual(window._library_folder(), "A Better Movie (1999)")
+        _, _, _, output_names, _ = window._rip_edits([0])
+        self.assertEqual(output_names[0], "A Better Movie (1999).mkv")
+
+    def test_an_edited_main_feature_keeps_its_label_under_the_new_style(self):
+        window = self._open_analyzed(AppSettings())
+        window.title_tree.topLevelItem(0).setText(0, "The Example Movie - Theatrical Cut")
+        window._apply_settings(AppSettings(naming_style="kodi"))
+        # The row re-parses to the same text; the rip re-renders it without the id tag.
+        self.assertEqual(window.title_tree.topLevelItem(0).text(0), "The Example Movie - Theatrical Cut")
+        _, _, _, output_names, _ = window._rip_edits([0])
+        self.assertEqual(output_names[0], "The Example Movie (1999) - Theatrical Cut.mkv")
+
+    def test_an_analysis_landing_under_an_old_style_renders_under_the_current_one(self):
+        window = self._open(AppSettings())
+        # Settings moved on while the scan ran: the analysis carries the old style.
+        window._apply_settings(AppSettings(naming_style="kodi"))
+        window._show_titles([_MOVIE, _TRAILER])
+        window._show_analysis(_analysis())
+        self.app.processEvents()
+        self.assertEqual(window._library_folder(), "The Example Movie (1999)")
+
+    def test_saving_settings_without_a_scan_changes_no_naming(self):
+        window = self._open(AppSettings())
+        window._apply_settings(AppSettings(naming_style="kodi"))
+        self.assertEqual(window._library_folder(), "")
+        self.assertEqual(window._worker.naming_style.key, "kodi")
 
     # -- ripping ---------------------------------------------------------------------------------
 

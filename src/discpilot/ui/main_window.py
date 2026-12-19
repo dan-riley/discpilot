@@ -50,11 +50,20 @@ from PySide6.QtWidgets import (
 
 from discpilot.analysis import DiscAnalysis
 from discpilot.application.worker import EngineWorker, RipRequest
-from discpilot.classify import SKIP, TitleAssessment
+from discpilot.classify import MAIN_FEATURE, SKIP, TitleAssessment
 from discpilot.matcher import MatchCandidate
-from discpilot.naming import NameProposal, dedupe_output_names
+from discpilot.naming import (
+    DiscNaming,
+    NameProposal,
+    WorkInfo,
+    dedupe_output_names,
+    propose_names,
+    rename_proposal,
+    separate_label,
+    split_version_label,
+)
 from discpilot.paths import portable_data_dir
-from discpilot.review import ReviewSession
+from discpilot.review import EDITED, PROPOSED, ReviewSession
 from discpilot.settings import (
     DEFAULT_OUTPUT_FOLDER,
     AppSettings,
@@ -595,6 +604,11 @@ class MainWindow(QMainWindow):
         self._review: Optional[ReviewSession] = None
         # The current scan's analysis; the rip plan reads its proposals and library folder from here
         self._analysis: Optional[DiscAnalysis] = None
+        # The naming the rows and the rip stand under: the analysis's proposals, or re-rendered ones
+        # after the Movie field overrides the detected work title. `_naming_by_key` indexes it.
+        self._naming: Optional[DiscNaming] = None
+        self._naming_by_key: Dict[str, NameProposal] = {}
+        self._classified_count = 0
         # True while _show_analysis writes proposed names into the rows: those writes are the
         # analysis speaking, not the user editing, so they record no decisions
         self._applying_analysis = False
@@ -645,6 +659,20 @@ class MainWindow(QMainWindow):
         # What the user types here is the setting; the rip gate still validates it at rip time.
         self.output_edit.editingFinished.connect(self._output_folder_edited)
         layout.addLayout(output_row)
+
+        # The work's name over every title: the detected main-feature name, editable. Changing it
+        # re-renders the library folder and every row still standing at its proposal.
+        movie_row = QHBoxLayout()
+        movie_row.addWidget(QLabel("Movie"))
+        self.movie_edit = QLineEdit()
+        self.movie_edit.setPlaceholderText("Detected after scan")
+        self.movie_edit.setToolTip(
+            "The detected movie name; editing it renames the library folder and the main feature's proposed names."
+        )
+        self.movie_edit.setEnabled(False)
+        self.movie_edit.editingFinished.connect(self._movie_name_edited)
+        movie_row.addWidget(self.movie_edit, 1)
+        layout.addLayout(movie_row)
 
         self.title_tree = QTreeWidget()
         # Source and output filename live in the Details panel, not the tree.
@@ -805,6 +833,9 @@ class MainWindow(QMainWindow):
         # Decisions attach to one scan: a new scan starts a new session, dropping the old verdicts.
         self._review = None
         self._analysis = None
+        self._set_naming(None)
+        self.movie_edit.clear()
+        self.movie_edit.setEnabled(False)
         self._suppress_progress = False
         self._reset_progress()
         self.status_label.setText("Scanning {}…".format(source))
@@ -833,8 +864,10 @@ class MainWindow(QMainWindow):
             self._apply_settings(replace(self._settings, output_folder=folder))
 
     def _apply_settings(self, settings: AppSettings) -> None:
-        """Adopt and persist new settings. A naming change reaches the next analysis; names
-        already standing in the field keep the preset they were proposed for until the next scan."""
+        """Adopt and persist new settings. A naming change reaches the scan on screen at once: the
+        folder, the proposed names and the rip stand under the new style; a scan under way picks
+        the new style up when it lands."""
+        previous = self._settings.resolved_style()
         self._settings = settings
         try:
             save_settings(self._settings_path, settings)
@@ -843,9 +876,14 @@ class MainWindow(QMainWindow):
         if settings.output_folder and settings.output_folder != self.output_edit.text().strip():
             self.output_edit.setText(settings.output_folder)
         self._worker.naming_style = settings.resolved_style()
+        if settings.resolved_style() != previous:
+            self._rerender_naming()
 
     @Slot()
     def _rip(self) -> None:
+        # A Movie-field edit may not have fired editingFinished yet (a click on this button need
+        # not move focus first); re-render so the rip stands under what the field shows.
+        self._movie_name_edited()
         selected = self._selected_title_numbers()
         output_folder = self.output_edit.text().strip()
         if not selected:
@@ -1018,6 +1056,8 @@ class MainWindow(QMainWindow):
 
         The Name field is the review surface: the proposal stands there by default and what is visible
         is what rips, until the user edits it — every edit records a decision in the review session.
+        The Movie field above the tree seeds the detected work title; editing it re-renders the
+        folder and the rows the naming governs (`_movie_name_edited`).
         The row's check state follows the recommendation: keep and review check the title, skip unchecks it. Titles
         are matched by their MakeMKV number, which is what the rows carry; the analysis keys its
         titles by a scan id of its own that the pane never sees. A rescan rebuilds the rows and so
@@ -1025,10 +1065,23 @@ class MainWindow(QMainWindow):
         """
         keys = {title.make_mkv_number: title.scan_local_key for title in analysis.facts.titles}
         assessments = {assessment.scan_local_key: assessment for assessment in analysis.assessments}
-        proposals = {proposal.scan_local_key: proposal for proposal in analysis.naming.proposals}
+        # Settings changed while the scan ran leave the analysis under the old style: the rows
+        # stand under the current one.
+        naming = analysis.naming
+        if naming.style != self._settings.resolved_style():
+            naming = propose_names(
+                analysis.facts, analysis.assessments, self._settings.resolved_style(), work=analysis.work
+            )
+        proposals = {proposal.scan_local_key: proposal for proposal in naming.proposals}
         # A fresh session per analysis: the previous scan's decisions do not carry over.
         self._review = ReviewSession(analysis)
         self._analysis = analysis
+        self._set_naming(naming)
+        # The Movie field seeds the detected work title — the naming's own best authored name —
+        # and stands down (empty, disabled) until an analysis has one to detect.
+        work = analysis.work
+        self.movie_edit.setText((work.title if work is not None and work.title else "") or analysis.facts.disc_label)
+        self.movie_edit.setEnabled(True)
         classified = 0
         self._applying_analysis = True
         try:
@@ -1052,13 +1105,102 @@ class MainWindow(QMainWindow):
                 classified += 1
         finally:
             self._applying_analysis = False
-        folder = analysis.naming.folder
+        self._classified_count = classified
+        self._update_analysis_status()
+        self._update_details_panel(self.title_tree.currentItem(), None)
+
+    def _set_naming(self, naming: Optional[DiscNaming]) -> None:
+        """Make `naming` the naming the rows, folder and rip stand under, indexed for key lookups."""
+        self._naming = naming
+        self._naming_by_key = {proposal.scan_local_key: proposal for proposal in naming.proposals} if naming else {}
+
+    def _effective_work(self) -> Optional[WorkInfo]:
+        """The work info naming renders from: the analysis's own, with the Movie field's text as the
+        title when it holds one. Empty field, no override — the detected title stands."""
+        analysis = self._analysis
+        if analysis is None:
+            return None
+        override = self.movie_edit.text().strip()
+        if not override:
+            return analysis.work
+        if analysis.work is None:
+            return WorkInfo(title=override)
+        return replace(analysis.work, title=override)
+
+    def _rerender_naming(self) -> None:
+        """Re-run the analysis's proposals under the current settings' style and the Movie field's
+        title, and put the result into the rows, the status line and the rip."""
+        analysis = self._analysis
+        if analysis is None:
+            return
+        naming = propose_names(
+            analysis.facts, analysis.assessments, self._settings.resolved_style(), work=self._effective_work()
+        )
+        self._set_naming(naming)
+        self._refresh_rows_for_naming()
+        self._update_analysis_status()
+        self._update_details_panel(self.title_tree.currentItem(), None)
+
+    @Slot()
+    def _movie_name_edited(self) -> None:
+        """Re-render the analysis under the Movie field (`_rerender_naming`): the folder and every
+        row still standing at its proposal follow the new title — the unnamed extras among them; an
+        edited main feature re-parses so its title part takes the new name and its label stands.
+        Other rows the user decided keep their text."""
+        self._rerender_naming()
+
+    def _refresh_rows_for_naming(self) -> None:
+        """Put the current naming into the rows: every row's analysis pairs, the Name field of every
+        row whose decision is still the proposal's, and an edited main feature re-parsed around the
+        new title so the label it carries survives the rename."""
+        analysis = self._analysis
+        review = self._review
+        if analysis is None or review is None or self._naming is None:
+            return
+        assessments = {assessment.scan_local_key: assessment for assessment in analysis.assessments}
+        keys = {title.make_mkv_number: title.scan_local_key for title in analysis.facts.titles}
+        style = self._naming.style
+        work = self._effective_work()
+        base = (work.title if work is not None and work.title else "") or analysis.facts.disc_label
+        self._applying_analysis = True
+        try:
+            for index in range(self.title_tree.topLevelItemCount()):
+                item = self.title_tree.topLevelItem(index)
+                if item is None:
+                    continue
+                key = keys.get(item.data(0, Qt.ItemDataRole.UserRole))
+                if key is None:
+                    continue
+                proposal = self._naming_by_key.get(key)
+                if proposal is None:
+                    continue
+                item.setData(0, _ANALYSIS_ROLE, _analysis_pairs(assessments.get(key), proposal))
+                decision = review.decision(key)
+                if decision.name_status == PROPOSED:
+                    item.setText(0, proposal.display_name)
+                elif base and decision.name_status == EDITED and proposal.category == MAIN_FEATURE:
+                    # The main feature follows the Movie field even under an edit: the text splits
+                    # at the style's separator, the title part takes the new name, the label stands.
+                    _, label = split_version_label(style.tag_separator, decision.name or "")
+                    renamed = (base + separate_label(style.tag_separator, label)) if label else base
+                    item.setText(0, renamed)
+                    if renamed == proposal.display_name:
+                        review.reset_name(key)
+                    else:
+                        review.edit(key, renamed)
+        finally:
+            self._applying_analysis = False
+
+    def _update_analysis_status(self) -> None:
+        """The status line's analysis summary, carrying the current naming's library folder."""
+        if self._analysis is None:
+            return
+        folder = self._naming.folder if self._naming is not None else ""
         self.status_label.setText(
             "Analysis complete. {:d} title(s) classified{:s}.".format(
-                classified, "; folder '{}'".format(folder) if folder else ""
+                self._classified_count, "; folder '{}'".format(folder) if folder else ""
             )
         )
-        self._update_details_panel(self.title_tree.currentItem(), None)
 
     def _details_for(self, item: QTreeWidgetItem) -> Tuple[Tuple[str, str], ...]:
         """The item's detail pairs, led by the live Name so edits show up immediately, with the derived
@@ -1090,24 +1232,38 @@ class MainWindow(QMainWindow):
 
     def _wired_destination(self, item: QTreeWidgetItem) -> Optional[Tuple[str, str]]:
         """The (destination folder relative to the output folder, filename) this title rips to: the
-        proposal's stem when the Name field is unedited, the edited text derived through the
-        engine's filename rules otherwise. None when no analysis has seen the title — the engine's
-        own naming stands. Raises ValueError when an edited name cannot produce a filename."""
+        proposal's stem when the Name field is unedited; an edited main feature re-renders the
+        style's file template around the edit, keeping the disc's year, edition, id and tags; any
+        other edit derives through the engine's filename rules. None when no analysis has seen the
+        title — the engine's own naming stands. Raises ValueError when an edited name cannot
+        produce a filename."""
         key = item.data(0, _REVIEW_KEY_ROLE)
         if self._review is None or key is None:
             return None
-        proposal = self._review.proposal(key)
+        proposal = self._naming_by_key.get(key)
+        if proposal is None:
+            return None
         text = item.text(0)
         if not text.strip() or text == proposal.display_name:
             filename = proposal.filename_stem + ".mkv"
+        elif proposal.category == MAIN_FEATURE and self._analysis is not None and self._naming is not None:
+            renamed = rename_proposal(
+                self._analysis.facts,
+                self._analysis.assessments,
+                self._naming.style,
+                self._effective_work(),
+                proposal.scan_local_key,
+                text,
+            )
+            filename = renamed.filename_stem + ".mkv"
         else:
             filename = filename_from_title_name(text)
         parts = [part for part in (self._library_folder(), proposal.output_subfolder) if part]
         return (os.path.join(*parts) if parts else ""), filename
 
     def _library_folder(self) -> str:
-        """The analysis's library folder for the disc, or "" without one."""
-        return self._analysis.naming.folder if self._analysis is not None else ""
+        """The current naming's library folder for the disc, or "" without one."""
+        return self._naming.folder if self._naming is not None else ""
 
     def _derived_output_name(self, item: QTreeWidgetItem) -> str:
         """The output path the current title rips to, relative to the output folder, or "" when
@@ -1159,7 +1315,9 @@ class MainWindow(QMainWindow):
             if text in (candidate.label, _candidate_display(candidate)):
                 review.resolve_match(key, candidate)
                 break
-        proposal = review.proposal(key)
+        proposal = self._naming_by_key.get(key)
+        if proposal is None:
+            return
         original = item.data(0, Qt.ItemDataRole.UserRole + 4)
         if not text.strip() or text == proposal.display_name:
             review.reset_name(key)
@@ -1286,7 +1444,7 @@ class MainWindow(QMainWindow):
 
         The Name metadata carries a title's text only when it differs from the engine's, as
         before. Output filenames and destinations follow `_wired_destination`: with an analysis every
-        selected title carries its proposal's stem or its edit's derived name under the library
+        selected title carries its proposal's stem or its edit's re-rendered name under the library
         folder (and the extras subfolder); without one, only edited titles carry a name and every
         title rips flat, as it always did.
         """

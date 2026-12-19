@@ -3,23 +3,35 @@ from dataclasses import replace
 
 from builders import make_disc, make_title
 from discpilot.classify import DELETED_SCENES, EXTRA, KEEP, MAIN_FEATURE, REVIEW, TitleAssessment, classify_disc
+from discpilot.discinfo import TrackFacts
 from discpilot.matcher import SOURCE_DVDIGNORE, SOURCE_THEDISCDB, MatchCandidate
 from discpilot.naming import (
+    BOTH,
     JELLYFIN,
     KODI,
     KODI_EXTRAS_FOLDER,
     PLEX,
+    SEPARATOR_BRACES,
+    SEPARATOR_BRACKETS,
+    SEPARATOR_DOT,
+    SEPARATOR_HYPHEN,
     SUFFIX,
     DiscNaming,
     WorkInfo,
+    audio_tag,
     dedupe_output_names,
     extras_folder,
     extras_suffix,
     format_edition,
     format_id_tag,
     get_style,
+    preview,
     propose_names,
+    rename_proposal,
+    resolution_tag,
     sanitize_stem,
+    separate_label,
+    split_version_label,
 )
 
 
@@ -61,7 +73,9 @@ class TagFormattingTests(unittest.TestCase):
     def test_id_tags_follow_the_server(self):
         self.assertEqual(format_id_tag(PLEX, "tmdb", "603"), " {tmdb-603}")
         self.assertEqual(format_id_tag(JELLYFIN, "tmdb", "603"), " [tmdbid-603]")
-        self.assertEqual(format_id_tag(KODI, "tmdb", "603"), "")
+        # Kodi's scrapers read the bracketed shape since v21 Omega; the preset keeps it off
+        # by default, but the format serves the knob when a user turns it on.
+        self.assertEqual(format_id_tag(KODI, "tmdb", "603"), " [tmdbid-603]")
 
     def test_no_id_tags_nothing(self):
         self.assertEqual(format_id_tag(PLEX, "tmdb", None), "")
@@ -71,6 +85,7 @@ class TagFormattingTests(unittest.TestCase):
         self.assertEqual(format_edition(PLEX, "Extended"), " {edition-Extended}")
         self.assertEqual(format_edition(JELLYFIN, "Extended"), " - Extended")
         self.assertEqual(format_edition(KODI, "Extended"), " - Extended")
+        self.assertEqual(format_edition(replace(JELLYFIN, tag_separator=SEPARATOR_DOT), "Extended"), ".Extended")
 
     def test_no_edition_adds_nothing(self):
         self.assertEqual(format_edition(PLEX, None), "")
@@ -115,15 +130,21 @@ class FolderAndStemTests(unittest.TestCase):
 
         naming = propose_names(disc, _assessments(disc.titles), JELLYFIN, work)
 
+        # Jellyfin's docs file the id on folder and file: its multiple-versions rule needs the
+        # file to begin with the folder's name, id included.
         self.assertEqual(naming.folder, "Movie (1999) [tmdbid-603]")
+        self.assertEqual(naming.proposals[0].filename_stem, "Movie (1999) [tmdbid-603]")
 
-    def test_kodi_has_no_id_tag(self):
+    def test_kodi_has_no_id_tag_by_default_but_can_carry_one(self):
         disc = make_disc([make_title(0, "Movie")], label="MOVIE")
         work = WorkInfo(title="Movie", year=1999, external_id="603")
 
         naming = propose_names(disc, _assessments(disc.titles), KODI, work)
-
         self.assertEqual(naming.folder, "Movie (1999)")
+
+        tagged = propose_names(disc, _assessments(disc.titles), replace(KODI, include_id=True), work)
+        self.assertEqual(tagged.folder, "Movie (1999) [tmdbid-603]")
+        self.assertEqual(tagged.proposals[0].filename_stem, "Movie (1999) [tmdbid-603]")
 
     def test_an_unknown_year_leaves_no_empty_parentheses(self):
         disc = make_disc([make_title(0, "Movie")], label="MOVIE")
@@ -143,6 +164,89 @@ class FolderAndStemTests(unittest.TestCase):
 
         jellyfin = propose_names(disc, _assessments(disc.titles), JELLYFIN, work)
         self.assertEqual(jellyfin.proposals[0].filename_stem, "Movie (1999) - Extended")
+
+    def test_the_edition_also_rides_in_the_main_feature_name(self):
+        disc = make_disc([make_title(0, "Movie")], label="MOVIE")
+        work = WorkInfo(title="Movie", year=1999, edition="Extended")
+
+        jellyfin = propose_names(disc, _assessments(disc.titles), JELLYFIN, work)
+        self.assertEqual(jellyfin.proposals[0].display_name, "Movie - Extended")
+
+        off = propose_names(disc, _assessments(disc.titles), replace(JELLYFIN, edition_in_file=False), work)
+        self.assertEqual(off.proposals[0].display_name, "Movie")
+
+
+class RenameProposalTests(unittest.TestCase):
+    def test_an_edited_main_title_re_renders_the_template_with_its_tags(self):
+        disc = make_disc([make_title(0, "Movie")], label="MOVIE")
+        work = WorkInfo(title="Movie", year=1999, external_id="603")
+
+        renamed = rename_proposal(disc, _assessments(disc.titles), JELLYFIN, work, "scan-1:0", "Movie Revisited")
+
+        self.assertEqual(renamed.filename_stem, "Movie Revisited (1999) [tmdbid-603]")
+
+    def test_an_edition_stays_a_tag_when_the_title_is_edited(self):
+        disc = make_disc([make_title(0, "Movie")], label="MOVIE")
+        work = WorkInfo(title="Movie", year=1999, edition="Extended")
+
+        renamed = rename_proposal(disc, _assessments(disc.titles), JELLYFIN, work, "scan-1:0", "Movie Revisited")
+
+        self.assertEqual(renamed.filename_stem, "Movie Revisited (1999) - Extended")
+
+    def test_an_edit_without_identification_stands_alone(self):
+        disc = make_disc([make_title(0, "Movie")], label="MOVIE")
+
+        renamed = rename_proposal(disc, _assessments(disc.titles), PLEX, None, "scan-1:0", "My Cut")
+
+        self.assertEqual(renamed.filename_stem, "My Cut")
+
+    def test_a_typed_label_keeps_the_year_and_id_between_title_and_label(self):
+        disc = make_disc([make_title(0, "Movie")], label="MOVIE")
+        work = WorkInfo(title="Movie", year=1999, external_id="603")
+
+        renamed = rename_proposal(
+            disc, _assessments(disc.titles), JELLYFIN, work, "scan-1:0", "Movie - Theatrical Cut"
+        )
+
+        # The file still begins with the folder's name: year and id land right after the title.
+        self.assertEqual(renamed.filename_stem, "Movie (1999) [tmdbid-603] - Theatrical Cut")
+
+    def test_a_typed_label_replaces_the_works_edition(self):
+        disc = make_disc([make_title(0, "Movie")], label="MOVIE")
+        work = WorkInfo(title="Movie", year=1999, edition="Extended")
+
+        renamed = rename_proposal(disc, _assessments(disc.titles), JELLYFIN, work, "scan-1:0", "Movie - Extended")
+
+        self.assertEqual(renamed.filename_stem, "Movie (1999) - Extended")
+
+    def test_the_split_follows_the_selected_separator(self):
+        disc = make_disc([make_title(0, "Movie")], label="MOVIE")
+        work = WorkInfo(title="Movie", year=1999)
+        style = replace(JELLYFIN, tag_separator=SEPARATOR_BRACKETS)
+
+        renamed = rename_proposal(disc, _assessments(disc.titles), style, work, "scan-1:0", "Movie [Theatrical Cut]")
+
+        self.assertEqual(renamed.filename_stem, "Movie (1999) [Theatrical Cut]")
+
+
+class SplitVersionLabelTests(unittest.TestCase):
+    def test_the_separator_splits_a_typed_label_from_the_title(self):
+        self.assertEqual(
+            split_version_label(SEPARATOR_HYPHEN, "Movie - Theatrical Cut"), ("Movie", "Theatrical Cut")
+        )
+        self.assertEqual(split_version_label(SEPARATOR_DOT, "Movie.Theatrical Cut"), ("Movie", "Theatrical Cut"))
+        self.assertEqual(
+            split_version_label(SEPARATOR_BRACKETS, "Movie [Theatrical Cut]"), ("Movie", "Theatrical Cut")
+        )
+        self.assertEqual(split_version_label(SEPARATOR_BRACES, "Movie {Theatrical Cut}"), ("Movie", "Theatrical Cut"))
+
+    def test_text_without_a_split_is_all_title(self):
+        # A hyphen inside the title is not the " - " label opener.
+        self.assertEqual(split_version_label(SEPARATOR_HYPHEN, "Spider-Man"), ("Spider-Man", ""))
+        self.assertEqual(split_version_label(SEPARATOR_DOT, "Movie"), ("Movie", ""))
+        # Nothing before the opener, or nothing after it, leaves the text alone.
+        self.assertEqual(split_version_label(SEPARATOR_HYPHEN, " - Theatrical Cut"), (" - Theatrical Cut", ""))
+        self.assertEqual(split_version_label(SEPARATOR_HYPHEN, "Movie - "), ("Movie - ", ""))
 
 
 class FallbackNameTests(unittest.TestCase):
@@ -184,6 +288,15 @@ class ExtrasTests(unittest.TestCase):
         self.assertIsNone(naming.proposals[1].output_subfolder)
         self.assertEqual(naming.proposals[1].filename_stem, "Making Of-other")
 
+    def test_both_style_files_extras_in_a_folder_and_suffixes_the_name(self):
+        style = replace(PLEX, extras_style=BOTH)
+        disc = make_disc([make_title(0, "Movie"), make_title(1, "Making Of", duration=1800)])
+
+        naming = propose_names(disc, _assessments(disc.titles), style)
+
+        self.assertEqual(naming.proposals[1].output_subfolder, "Other")
+        self.assertEqual(naming.proposals[1].filename_stem, "Making Of-other")
+
     def test_extras_keep_their_working_name(self):
         disc = make_disc([make_title(0, "Movie"), make_title(1, "SF_02_AltEnding", duration=600)])
 
@@ -216,6 +329,47 @@ class ExtrasTests(unittest.TestCase):
         self.assertEqual(naming.proposals[1].display_name, "SF_12_Credits")
         self.assertEqual(naming.proposals[1].filename_stem, "SF_12_Credits")
 
+    def test_an_unnamed_extra_takes_the_works_title(self):
+        # An extra the catalog left unnamed stands under the work's title — the same name the main
+        # feature carries — so renaming the work carries through to it.
+        disc = make_disc([make_title(0, "Movie"), make_title(1, "SF_12_Credits", duration=600)])
+
+        naming = propose_names(disc, _assessments(disc.titles), PLEX, WorkInfo(title="Some Movie", year=1999))
+
+        self.assertEqual(naming.proposals[1].display_name, "Some Movie")
+        self.assertEqual(naming.proposals[1].filename_stem, "Some Movie")
+
+    def test_a_named_extra_ignores_the_works_title(self):
+        disc = make_disc([make_title(0, "Movie"), make_title(1, "SF_12_Credits", duration=600)])
+        assessments = _named(_assessments(disc.titles), 1, MatchCandidate(source=SOURCE_DVDIGNORE, label="Credits"))
+
+        naming = propose_names(disc, assessments, PLEX, WorkInfo(title="Some Movie", year=1999))
+
+        self.assertEqual(naming.proposals[1].display_name, "Credits")
+        self.assertEqual(naming.proposals[1].filename_stem, "Credits")
+
+    def test_an_unnamed_extra_takes_the_disc_label_without_identification(self):
+        disc = make_disc([make_title(0, "Movie"), make_title(1, "Making Of", duration=1800)], label="SOME_MOVIE")
+
+        naming = propose_names(disc, _assessments(disc.titles), PLEX)
+
+        self.assertEqual(naming.proposals[1].display_name, "SOME_MOVIE")
+
+    def test_unnamed_extras_sharing_the_works_title_take_title_numbers_on_the_file(self):
+        disc = make_disc([
+            make_title(0, "Movie"),
+            make_title(1, "Making Of", duration=1800),
+            make_title(2, "Making Of", duration=1700),
+        ])
+
+        naming = propose_names(disc, _assessments(disc.titles), PLEX, WorkInfo(title="Some Movie", year=1999))
+
+        # Both carry the work's title as their name; only the filenames take the title numbers.
+        self.assertEqual(naming.proposals[1].display_name, "Some Movie")
+        self.assertEqual(naming.proposals[2].display_name, "Some Movie")
+        self.assertEqual(naming.proposals[1].filename_stem, "Some Movie")
+        self.assertEqual(naming.proposals[2].filename_stem, "Some Movie_t02")
+
     def test_the_main_feature_ignores_its_feature_match(self):
         # The work's own title names the main feature; a catalog feature matched to it changes
         # nothing about that.
@@ -246,6 +400,192 @@ class ExtrasTests(unittest.TestCase):
         suffix = replace(PLEX, extras_style=SUFFIX)
         naming = propose_names(disc, assessments, suffix)
         self.assertEqual(naming.proposals[1].filename_stem, "DS_01-deleted")
+
+
+class TagHelperTests(unittest.TestCase):
+    def test_separators_shape_each_style(self):
+        self.assertEqual(separate_label(SEPARATOR_HYPHEN, "2160p"), " - 2160p")
+        self.assertEqual(separate_label(SEPARATOR_DOT, "2160p"), ".2160p")
+        self.assertEqual(separate_label(SEPARATOR_BRACKETS, "2160p"), " [2160p]")
+        self.assertEqual(separate_label(SEPARATOR_BRACES, "2160p"), " {2160p}")
+
+    def test_resolution_tags_name_the_pixel_height(self):
+        self.assertEqual(resolution_tag("3840x2160"), " - 2160p")
+        self.assertEqual(resolution_tag("4096x2160"), " - 2160p")
+        self.assertEqual(resolution_tag("1920x1080"), " - 1080p")
+        self.assertEqual(resolution_tag("1280x720"), " - 720p")
+        self.assertEqual(resolution_tag("720x480"), " - 480p")
+
+    def test_a_resolution_below_the_bands_or_without_a_pair_tags_nothing(self):
+        self.assertEqual(resolution_tag("320x240"), "")
+        self.assertEqual(resolution_tag("1080p"), "")
+        self.assertEqual(resolution_tag(""), "")
+
+    def test_audio_tags_come_from_the_first_non_commentary_track(self):
+        title = make_title(
+            0,
+            "Movie",
+            audio_tracks=(
+                TrackFacts(number=0, kind="Audio", name="Commentary", codec="DTS-HD MA", commentary=True),
+                TrackFacts(number=1, kind="Audio", codec="TrueHD"),
+            ),
+        )
+        self.assertEqual(audio_tag(title), " - TrueHD")
+
+    def test_an_empty_codec_or_no_tracks_tags_nothing(self):
+        self.assertEqual(audio_tag(make_title(0, "Movie")), "")
+        self.assertEqual(audio_tag(make_title(0, "Movie", audio_tracks=(TrackFacts(0, "Audio", codec="  "),))), "")
+
+
+class NamingKnobTests(unittest.TestCase):
+    """The per-style knobs: their defaults preserve each preset's stock output (the tests above
+    pin that), and each knob empties the attribute it gates."""
+
+    def test_the_year_can_drop_from_the_folder_only(self):
+        disc = make_disc([make_title(0, "Movie")], label="MOVIE")
+        style = replace(PLEX, year_in_folder=False)
+
+        naming = propose_names(disc, _assessments(disc.titles), style, WorkInfo(title="Movie", year=1999))
+
+        self.assertEqual(naming.folder, "Movie")
+        self.assertEqual(naming.proposals[0].filename_stem, "Movie (1999)")
+
+    def test_the_year_can_drop_from_the_file_only(self):
+        disc = make_disc([make_title(0, "Movie")], label="MOVIE")
+        style = replace(PLEX, year_in_file=False)
+
+        naming = propose_names(disc, _assessments(disc.titles), style, WorkInfo(title="Movie", year=1999))
+
+        self.assertEqual(naming.folder, "Movie (1999)")
+        self.assertEqual(naming.proposals[0].filename_stem, "Movie")
+
+    def test_the_edition_can_drop(self):
+        disc = make_disc([make_title(0, "Movie")], label="MOVIE")
+        style = replace(PLEX, edition_in_file=False)
+        work = WorkInfo(title="Movie", year=1999, edition="Extended")
+
+        naming = propose_names(disc, _assessments(disc.titles), style, work)
+
+        self.assertEqual(naming.proposals[0].filename_stem, "Movie (1999)")
+
+    def test_the_id_tag_can_drop(self):
+        disc = make_disc([make_title(0, "Movie")], label="MOVIE")
+        style = replace(PLEX, include_id=False)
+        work = WorkInfo(title="Movie", year=1999, external_id="603")
+
+        naming = propose_names(disc, _assessments(disc.titles), style, work)
+
+        self.assertEqual(naming.folder, "Movie (1999)")
+
+    def test_resolution_tags_come_from_the_main_feature(self):
+        disc = make_disc([
+            make_title(0, "Movie", video="3840x2160"),
+            make_title(1, "Making Of", duration=600, video="1920x1080"),
+        ])
+        style = replace(PLEX, include_resolution=True)
+
+        naming = propose_names(disc, _assessments(disc.titles), style, WorkInfo(title="Movie", year=2001))
+
+        # The resolution labels the file; the folder carries only the year (and the id).
+        self.assertEqual(naming.folder, "Movie (2001)")
+        self.assertEqual(naming.proposals[0].filename_stem, "Movie (2001) - 2160p")
+
+    def test_resolution_is_off_by_default(self):
+        disc = make_disc([make_title(0, "Movie", video="3840x2160")], label="MOVIE")
+
+        naming = propose_names(disc, _assessments(disc.titles), PLEX, WorkInfo(title="Movie", year=2001))
+
+        self.assertEqual(naming.folder, "Movie (2001)")
+
+    def test_a_title_without_video_tags_no_resolution(self):
+        disc = make_disc([make_title(0, "Movie", video="")])
+        style = replace(PLEX, include_resolution=True)
+
+        naming = propose_names(disc, _assessments(disc.titles), style)
+
+        self.assertEqual(naming.folder, "Movie")
+        self.assertEqual(naming.proposals[0].filename_stem, "Movie")
+
+    def test_an_unplaced_disc_resolves_its_tags_from_the_first_video_title(self):
+        # With no main feature among the assessments (an ambiguous disc), the first title
+        # carrying video stands in for the disc's resolution. The tags label the main feature's
+        # file only, so nothing here carries one — the point is that the stand-in resolves
+        # without a main feature to trip over.
+        disc = make_disc([make_title(0, "A", video="1920x1080"), make_title(1, "B", video="3840x2160")])
+        assessments = _assessments(disc.titles, [EXTRA, EXTRA])
+        style = replace(PLEX, include_resolution=True)
+
+        naming = propose_names(disc, assessments, style, WorkInfo(title="Movie"))
+
+        self.assertEqual(naming.folder, "Movie")
+        # Both titles are unnamed extras, so both stand under the work's title; neither carries a tag.
+        self.assertEqual(naming.proposals[0].filename_stem, "Movie")
+
+    def test_audio_is_off_by_default(self):
+        disc = make_disc([make_title(0, "Movie", audio_tracks=(TrackFacts(0, "Audio", codec="TrueHD"),))])
+
+        naming = propose_names(disc, _assessments(disc.titles), PLEX)
+
+        self.assertEqual(naming.proposals[0].filename_stem, "Movie")
+
+    def test_audio_tags_lands_after_the_resolution(self):
+        tracks = (TrackFacts(0, "Audio", codec="DTS-HD MA"),)
+        disc = make_disc([make_title(0, "Movie", video="3840x2160", audio_tracks=tracks)])
+        style = replace(PLEX, include_resolution=True, include_audio=True)
+
+        naming = propose_names(disc, _assessments(disc.titles), style, WorkInfo(title="Movie", year=2001))
+
+        self.assertEqual(naming.proposals[0].filename_stem, "Movie (2001) - 2160p - DTS-HD MA")
+
+    def test_a_single_extras_folder_name_overrides_the_categories(self):
+        disc = make_disc([make_title(0, "Movie"), make_title(1, "DS_01", duration=1800)])
+        assessments = _assessments(disc.titles, [MAIN_FEATURE, DELETED_SCENES])
+        style = replace(JELLYFIN, extras_folder_name="Extras")
+
+        naming = propose_names(disc, assessments, style)
+
+        self.assertEqual(naming.proposals[1].output_subfolder, "Extras")
+        self.assertEqual(naming.proposals[1].category, DELETED_SCENES)
+
+    def test_the_extras_folder_helper_honors_the_style_field(self):
+        self.assertEqual(extras_folder(replace(PLEX, extras_folder_name="Bonus"), "Featurettes"), "Bonus")
+        self.assertEqual(extras_folder(replace(PLEX, extras_folder_name=""), "Featurettes"), "Featurettes")
+
+
+class PreviewTests(unittest.TestCase):
+    """The settings dialog's example: folder, main file, and where an extra files."""
+
+    def test_the_preview_shows_every_tag_the_work_carries(self):
+        folder, movie, extras = preview(JELLYFIN)
+        self.assertEqual(folder, "Example Movie (1999) [tmdbid-603]")
+        self.assertEqual(movie, "Example Movie (1999) [tmdbid-603] - Director's Cut.mkv")
+        self.assertEqual(extras, "deleted scenes/Deleted Scene.mkv")
+
+    def test_the_extras_path_follows_the_style(self):
+        _, _, kodi = preview(KODI)
+        self.assertEqual(kodi, "Extras/Deleted Scene.mkv")
+        _, _, suffix = preview(replace(PLEX, extras_style=SUFFIX))
+        self.assertEqual(suffix, "Deleted Scene-deleted.mkv")
+        _, _, both = preview(replace(PLEX, extras_style=BOTH))
+        self.assertEqual(both, "deleted scenes/Deleted Scene-deleted.mkv")
+
+    def test_the_tags_appear_when_their_knobs_are_on(self):
+        style = replace(PLEX, include_resolution=True, include_audio=True)
+        folder, movie, _ = preview(style)
+        self.assertEqual(folder, "Example Movie (1999) {tmdb-603}")
+        self.assertEqual(movie, "Example Movie (1999) {edition-Director's Cut} - 2160p - DTS-HD MA.mkv")
+
+    def test_the_separator_shapes_every_file_label(self):
+        style = replace(
+            JELLYFIN, tag_separator=SEPARATOR_DOT, include_resolution=True, include_audio=True
+        )
+        folder, movie, _ = preview(style)
+        self.assertEqual(folder, "Example Movie (1999) [tmdbid-603]")
+        self.assertEqual(movie, "Example Movie (1999) [tmdbid-603].Director's Cut.2160p.DTS-HD MA.mkv")
+
+        style = replace(JELLYFIN, tag_separator=SEPARATOR_BRACKETS, include_resolution=True)
+        _, movie, _ = preview(style)
+        self.assertEqual(movie, "Example Movie (1999) [tmdbid-603] [Director's Cut] [2160p].mkv")
 
 
 class CollisionTests(unittest.TestCase):

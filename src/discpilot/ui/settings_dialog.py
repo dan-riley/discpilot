@@ -4,17 +4,30 @@ The dialog edits a copy of the app settings and hands the result back through `s
 nothing is written until the main window accepts the dialog. The combos only offer the registered
 presets, so the only value worth validating here is the output folder — the rip gate would reject
 an empty one anyway, and rejecting it here keeps the mistake where the user made it.
+
+The Naming tab carries the customization knobs on top of the selected preset and a live preview:
+the library folder, the main file and an extras path, rebuilt from the current widget values through
+`naming.preview()`, so the knobs show what they do without a scan.
+
+The knobs follow the selected preset until the user touches one: each checkbox shows the preset's
+effective value and pins it when toggled. The follow-preset entries name the selected server
+("Jellyfin default"), each group carries a Reset button back to the preset's values, and changing
+the server style releases every pin and resets every group.
 """
 
 from dataclasses import replace
-from typing import Optional
+from typing import Dict, Optional
 
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
+    QCheckBox,
     QComboBox,
     QDialog,
     QDialogButtonBox,
     QFileDialog,
     QFormLayout,
+    QGridLayout,
+    QGroupBox,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -25,8 +38,33 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from discpilot.naming import FOLDERS, STYLES, SUFFIX
-from discpilot.settings import AppSettings
+from discpilot import naming
+from discpilot.naming import (
+    BOTH,
+    FOLDERS,
+    SEPARATOR_BRACES,
+    SEPARATOR_BRACKETS,
+    SEPARATOR_DOT,
+    SEPARATOR_HYPHEN,
+    STYLES,
+    SUFFIX,
+)
+from discpilot.settings import DEFAULT_OUTPUT_FOLDER, NAMING_KNOBS, AppSettings
+
+# The Extras folder combo's data for "one folder with a custom name"; the name itself lives in
+# the adjacent edit and is what gets persisted.
+_SINGLE_FOLDER = "__single__"
+_DEFAULT_EXTRAS_FOLDER = "Extras"
+
+# The attribute checkboxes, in display order: the settings field and the label it carries.
+_KNOB_LABELS = (
+    ("year_in_folder", "Year in the folder name"),
+    ("year_in_file", "Year in the file name"),
+    ("edition_in_file", "Edition in the file name"),
+    ("include_id", "External id tag"),
+    ("include_resolution", "Resolution tag (2160p)"),
+    ("include_audio", "Audio tag (codec)"),
+)
 
 
 class SettingsDialog(QDialog):
@@ -42,6 +80,9 @@ class SettingsDialog(QDialog):
         tabs.addTab(self._metadata_tab(), "Metadata")
         tabs.addTab(self._naming_tab(), "Naming")
         tabs.addTab(self._output_tab(), "Output")
+        # After every tab exists: seeding and the preview read the dialog's widgets through settings().
+        self._seed_knob_checks()
+        self._on_naming_change()
 
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel, parent=self
@@ -54,13 +95,23 @@ class SettingsDialog(QDialog):
         layout.addWidget(buttons)
 
     def settings(self) -> AppSettings:
-        """The edited settings: the opening values with each widget's current text applied."""
+        """The edited settings: the opening values with each widget's current state applied.
+
+        The knob values are the pins, not the checkbox states: an untouched checkbox hands back
+        None (follow the preset), a toggled one its bool.
+        """
+        extras_folder = self.extras_folder_combo.currentData()
+        if extras_folder == _SINGLE_FOLDER:
+            extras_folder = self.extras_folder_edit.text().strip() or _DEFAULT_EXTRAS_FOLDER
         return replace(
             self._settings,
             tmdb_api_key=self.tmdb_key_edit.text().strip(),
             naming_style=self.style_combo.currentData(),
             extras_style=self.extras_combo.currentData(),
+            extras_folder=extras_folder,
+            tag_separator=self._separator_pin,
             output_folder=self.output_edit.text().strip(),
+            **self._knob_pins,
         )
 
     # -- tabs ------------------------------------------------------------------------------------
@@ -81,25 +132,197 @@ class SettingsDialog(QDialog):
 
     def _naming_tab(self) -> QWidget:
         page = QWidget()
-        form = QFormLayout(page)
+        layout = QVBoxLayout(page)
+        form = QFormLayout()
         self.style_combo = QComboBox()
         for style in STYLES.values():
             self.style_combo.addItem(style.server, style.key)
         self.style_combo.setCurrentIndex(max(0, self.style_combo.findData(self._settings.naming_style)))
         form.addRow("Server style", self.style_combo)
+        layout.addLayout(form)
+
+        # The follow-preset entries name the selected server ("Jellyfin default"); their text is
+        # refreshed on build and whenever the server style changes.
+        extras = QGroupBox("Extras")
+        extras_form = QFormLayout(extras)
         self.extras_combo = QComboBox()
-        self.extras_combo.addItem("Follow the server preset", None)
+        self.extras_combo.addItem("default", None)
         self.extras_combo.addItem("Category folders", FOLDERS)
         self.extras_combo.addItem("Inline suffix", SUFFIX)
+        self.extras_combo.addItem("Folder and suffix", BOTH)
         self.extras_combo.setCurrentIndex(max(0, self.extras_combo.findData(self._settings.extras_style)))
-        form.addRow("Extras style", self.extras_combo)
+        extras_form.addRow("Style", self.extras_combo)
+        self.extras_folder_combo = QComboBox()
+        self.extras_folder_combo.addItem("default", None)
+        self.extras_folder_combo.addItem("Category folders", "")
+        self.extras_folder_combo.addItem("One folder", _SINGLE_FOLDER)
+        self.extras_folder_combo.setCurrentIndex(self._extras_folder_index())
+        extras_form.addRow("Folder", self.extras_folder_combo)
+        self.extras_folder_edit = QLineEdit(self._settings.extras_folder or "")
+        self.extras_folder_edit.setPlaceholderText(_DEFAULT_EXTRAS_FOLDER)
+        extras_form.addRow("Folder name", self.extras_folder_edit)
+        self.extras_reset_button = QPushButton("Reset")
+        self.extras_reset_button.setToolTip("Back to the server's extras defaults")
+        self.extras_reset_button.clicked.connect(self._reset_extras)
+        extras_form.addRow(self.extras_reset_button)
+        layout.addWidget(extras)
+
+        attributes = QGroupBox("Attributes in names")
+        box = QVBoxLayout(attributes)
+        grid = QGridLayout()
+        self._knob_checks = {}
+        self._knob_pins = {field: getattr(self._settings, field) for field in NAMING_KNOBS}
+        self._separator_pin = self._settings.tag_separator
+        self._seeding = False
+        for column, (field, label) in enumerate(_KNOB_LABELS):
+            check = QCheckBox(label)
+            check.toggled.connect(lambda checked, name=field: self._on_knob_toggled(name, checked))
+            self._knob_checks[field] = check
+            grid.addWidget(check, column // 2, column % 2)
+        box.addLayout(grid)
+        self.knobs_reset_button = QPushButton("Reset")
+        self.knobs_reset_button.setToolTip("Back to the server's attribute defaults")
+        self.knobs_reset_button.clicked.connect(self._reset_attribute_knobs)
+        box.addWidget(self.knobs_reset_button, alignment=Qt.AlignmentFlag.AlignLeft)
+        # The separator shapes every file-name label; the servers' docs accept hyphen, dot and
+        # square brackets as version-label separators, braces being Plex's tag shape.
+        separator_row = QHBoxLayout()
+        separator_row.addWidget(QLabel("Label separator"))
+        self.separator_combo = QComboBox()
+        self.separator_combo.addItem("default", None)
+        self.separator_combo.addItem("Hyphen  ( - 2160p)", SEPARATOR_HYPHEN)
+        self.separator_combo.addItem("Dot  (.2160p)", SEPARATOR_DOT)
+        self.separator_combo.addItem("Square brackets  ( [2160p])", SEPARATOR_BRACKETS)
+        self.separator_combo.addItem("Curly braces  ( {2160p})", SEPARATOR_BRACES)
+        self.separator_combo.setCurrentIndex(self._separator_index())
+        separator_row.addWidget(self.separator_combo, 1)
+        self.separator_reset_button = QPushButton("Reset")
+        self.separator_reset_button.setToolTip("Back to the server's separator default")
+        self.separator_reset_button.clicked.connect(self._reset_separator)
+        separator_row.addWidget(self.separator_reset_button)
+        box.addLayout(separator_row)
+        layout.addWidget(attributes)
+        self._refresh_default_labels()
+
+        # One caption/value row per line: the captions share a column, so every previewed name
+        # starts at the same x however wide the captions are.
+        preview = QGroupBox("Preview")
+        grid = QGridLayout(preview)
+        # Without stretch factors the grid shares the width equally; the captions want only
+        # their own width and the values everything else.
+        grid.setColumnStretch(0, 0)
+        grid.setColumnStretch(1, 1)
+        self.preview_labels = {}
+        for row, caption in enumerate(("Folder:", "Movie:", "Extras:")):
+            caption_label = QLabel(caption)
+            caption_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignTop)
+            value = QLabel()
+            value.setWordWrap(True)
+            grid.addWidget(caption_label, row, 0)
+            grid.addWidget(value, row, 1)
+            self.preview_labels[caption.rstrip(":")] = value
+        layout.addWidget(preview)
+        layout.addStretch(1)
+
+        # Choosing another server follows that preset: every pin releases and every group
+        # resets to the new preset's effective values.
+        self.style_combo.currentIndexChanged.connect(self._reset_knobs_to_preset)
+        self.extras_combo.currentIndexChanged.connect(self._on_naming_change)
+        self.extras_folder_combo.currentIndexChanged.connect(self._on_naming_change)
+        self.extras_folder_edit.textChanged.connect(self._on_naming_change)
+        self.separator_combo.currentIndexChanged.connect(self._on_separator_changed)
         return page
+
+    def _separator_index(self) -> int:
+        """The combo's index for the persisted separator: None follows the preset's default."""
+        value = self._settings.tag_separator
+        return 0 if value is None else max(0, self.separator_combo.findData(value))
+
+    def _on_separator_changed(self) -> None:
+        self._separator_pin = self.separator_combo.currentData()
+        self._on_naming_change()
+
+    def _extras_folder_index(self) -> int:
+        """The Extras folder combo's index for the persisted value: None follows, "" categorizes."""
+        value = self._settings.extras_folder
+        if value is None:
+            return 0
+        if value == "":
+            return 1
+        return 2
+
+    def _effective_knobs(self) -> Dict[str, bool]:
+        """What each knob resolves to right now: the pin when set, the selected preset's value otherwise."""
+        resolved = self.settings().resolved_style()
+        return {field: bool(getattr(resolved, field)) for field in NAMING_KNOBS}
+
+    def _seed_knob_checks(self) -> None:
+        """Show the effective knob values in the checkboxes without pinning anything."""
+        effective = self._effective_knobs()
+        self._seeding = True
+        try:
+            for field, check in self._knob_checks.items():
+                check.setChecked(effective[field])
+        finally:
+            self._seeding = False
+
+    def _on_knob_toggled(self, field: str, checked: bool) -> None:
+        if self._seeding:
+            return
+        self._knob_pins[field] = checked
+        self._on_naming_change()
+
+    def _reset_knobs_to_preset(self) -> None:
+        """Follow the newly selected server preset: every pin releases and every group resets."""
+        self._refresh_default_labels()
+        self._reset_attribute_knobs()
+        self._reset_separator()
+        self._reset_extras()
+
+    def _refresh_default_labels(self) -> None:
+        """Name the follow-preset entries after the selected server ("Jellyfin default")."""
+        server = STYLES[self.style_combo.currentData()].server
+        for combo in (self.extras_combo, self.extras_folder_combo, self.separator_combo):
+            combo.setItemText(0, "{} default".format(server))
+
+    def _reset_attribute_knobs(self) -> None:
+        """Release every attribute pin: the checkboxes snap back to the preset's values."""
+        self._knob_pins = {field: None for field in NAMING_KNOBS}
+        self._seed_knob_checks()
+        self._on_naming_change()
+
+    def _reset_separator(self) -> None:
+        """Release the separator pin: follow the preset's default."""
+        self._separator_pin = None
+        self.separator_combo.setCurrentIndex(0)
+        self._on_naming_change()
+
+    def _reset_extras(self) -> None:
+        """Follow the preset's extras rules: style and folder back to following, name cleared."""
+        self.extras_combo.setCurrentIndex(0)
+        self.extras_folder_combo.setCurrentIndex(0)
+        self.extras_folder_edit.setText("")
+        self._on_naming_change()
+
+    def _on_naming_change(self) -> None:
+        """Keep the extras-folder controls coherent and rebuild the preview."""
+        single = self.extras_folder_combo.currentData() == _SINGLE_FOLDER
+        suffix = self.extras_combo.currentData() == SUFFIX
+        # The inline suffix style files extras next to the film, so no folder choice applies.
+        self.extras_folder_combo.setEnabled(not suffix)
+        self.extras_folder_edit.setEnabled(single and not suffix)
+        folder, movie, extras = naming.preview(self.settings().resolved_style())
+        self.preview_labels["Folder"].setText(folder)
+        self.preview_labels["Movie"].setText(movie)
+        self.preview_labels["Extras"].setText(extras)
 
     def _output_tab(self) -> QWidget:
         page = QWidget()
         layout = QVBoxLayout(page)
         folder_row = QHBoxLayout()
-        self.output_edit = QLineEdit(self._settings.output_folder)
+        # The same default the main window's output row shows, so opening the dialog and pressing
+        # OK with untouched naming knobs cannot trip the output-folder validation.
+        self.output_edit = QLineEdit(self._settings.output_folder or DEFAULT_OUTPUT_FOLDER)
         folder_row.addWidget(self.output_edit, 1)
         browse = QPushButton("Browse…")
         browse.clicked.connect(self._browse_output)

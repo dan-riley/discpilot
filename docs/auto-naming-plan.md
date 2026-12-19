@@ -22,12 +22,14 @@ surfacing of the analysis in the details pane (step 10b), and the headless revie
 resolve-or-leave-unknown decisions per title, scoped to one scan) and review in the Name field
 (step 11b: the field holds the proposal — what you see is what rips — with ranked match
 candidates in the editor's dropdown; a panel first built the same day was replaced by it after
-Dan's Windows pass), and the settings dialog (step 12: Metadata / Naming / Output tabs over a
+the Windows pass), and the settings dialog (step 12: Metadata / Naming / Output tabs over a
 persisted `settings.json`, with the naming style wired into the pipeline and the rip gate),
 followed by the step 12 follow-up that puts the proposals where they belong: the rip now files
 under the analysis's library folder with the proposed stems, one engine job per destination
 folder — and the 2026-12-18 simplification that makes collision handling one behavior: dedupe
-by title number, and overwrite existing files after one confirmation. Of step 8 only
+by title number, and overwrite existing files after one confirmation. The naming
+customization knobs on the three presets (2026-12-18, step 12's entry) are built end to end —
+the headless knobs and the settings-dialog controls with the live preview. Of step 8 only
 cross-session linking remains.
 
 ## Context
@@ -49,7 +51,7 @@ Decisions:
 | Scope | **Movies first**, TV episodes second |
 | Automation | **Propose, never auto-apply** — *revised 2026-12-16*: the proposal stands in the row's Name field and *what you see is what rips*; reviewing means editing the field, with no separate accept step (step 11b) |
 | Review defaults | The recommendation arrives as the row's check state — keep and review check, skip unchecks (2026-12-16) |
-| Layout | Presets for **Jellyfin, Kodi, Plex** plus a **custom template**; Jellyfin/Kodi primary — the custom template is deferred to the TV work (2026-12-17) |
+| Layout | Presets for **Jellyfin, Kodi, Plex** plus a **custom template**; Jellyfin/Kodi primary — the custom template is deferred to the TV work (2026-12-17) — *revised 2026-12-18*: customization for movies is parameterized knobs layered on the selected preset, not a fourth style; free-form templates stay deferred to the TV work (see the step 12 entry) |
 | Collisions | **One behavior, no setting** (2026-12-18, replacing the 2026-12-17 warn mode): dedupe filenames within a folder by appending the MakeMKV title number (the engine's `_t07` convention); confirm once before overwriting existing files, with the count and up to five filenames |
 | Catalog | **DVDCompare is required** — the most comprehensive source, and the hardest to use |
 | Code layout | Not bound to the `domain/` structure in `docs/architecture.md` — see below |
@@ -139,7 +141,7 @@ Either way the *integration* shape is the same, so the later steps can proceed a
 a thin internal interface (`catalog/dvdcompare.py`) that hides which option won. The
 evaluation is a gate on that one module, not on the rest of the work.
 
-**Resolution (2026-12-13): use the library.** Dan confirmed use is permitted — the
+**Resolution (2026-12-13): use the library.** Use is permitted — the
 author has not published a license, but the README's usage guidance ("Please use
 responsibly and respect their servers") and the package's role as the client powering
 Riplex's disc lookup make the intent clear. Nothing here is easier or better done
@@ -478,6 +480,10 @@ Keep the MakeMKV title `Name` and the output filename distinct, applying the tit
 **before** the filename override — `naming-integration.md:152-155` flags this ordering
 as needing verification against real MakeMKV.
 
+The "custom template" deferred here for the TV work was revisited 2026-12-18: movie
+customization became parameterized knobs on the selected preset instead (the step 12
+entry of 2026-12-18); `episode_code_style` remains TV work.
+
 **Implemented 2026-12-14, proposals only.** `naming.py` holds the three `NamingStyle`
 presets, a `WorkInfo` record for the disc-level identification matching will fill in
 (year, edition, external id — all optional until then, with fallbacks to the disc label
@@ -523,8 +529,10 @@ folder — persisted as JSON, in `data/` next to the executable for a portable b
 the platform's config directory otherwise; a missing or
 corrupt file falls back to defaults rather than blocking startup. `ui/settings_dialog.py` edits a
 copy and hands the result back; the main window persists on accept, seeds the output row from
-the file, and keeps the worker's naming style current (the next analysis proposes for the new
-preset; names already standing in the field keep theirs until the next scan). The output row's
+the file, and keeps the worker's naming style current. A naming change re-renders the scan on
+screen at once (2026-12-18): the folder, every row still standing at its proposal, and the rip's
+names re-run under the new style — no rescan; a scan under way picks the new style up when it
+lands. The output row's
 own edits persist too. Collision handling was built with two modes (auto-dedupe and warn) and
 simplified to one behavior on 2026-12-18 — see the step 12 entry. The custom template stays
 deferred to the TV work.
@@ -595,7 +603,7 @@ functions.
 
 ## Order of work
 
-1. **Licensing `dvdcompare-scraper`** — resolved 2026-12-13: Dan confirmed use is
+1. **Licensing `dvdcompare-scraper`** — resolved 2026-12-13: use is
    permitted (README usage guidance; the package powers Riplex's disc lookup), so
    DiscPilot depends on the library. Still unlicensed at 0.1.20; the decision and its
    basis are recorded in `THIRD_PARTY_NOTICES.md`.
@@ -861,7 +869,7 @@ functions.
        read. No rip behaviour changes: nothing imports the
        session yet. `tests/test_review.py`.
     b. **Review in the Name field, not a panel** — **built** 2026-12-16, twice. A "Naming
-       review" panel landed first, and Dan's Windows pass the same day rejected it: the controls
+       review" panel landed first, and the Windows pass the same day rejected it: the controls
        sat apart from the field users actually look at, and Accept appeared to change nothing.
        The rework (decision 2026-12-16, recorded in the table above) makes the row's Name field
        the review surface: after an analysis it holds the proposal — *what you see is what rips*
@@ -897,17 +905,20 @@ functions.
     platform config directory, defaults for anything missing or invalid) and
     `ui/settings_dialog.py` (three tabs: TMDb key; server style and extras style; output folder
     and collision handling). The main window loads the file at startup, seeds the output row,
-    keeps the worker's naming style current for the next analysis, persists the output row's own
+    keeps the worker's naming style current for the next analysis (superseded 2026-12-18 — a
+    naming change now re-renders the scan on screen; see the customization entry below), persists the output row's own
     edits, and honours the collision setting at rip time: auto-dedupe (default) is unchanged
     behavior, warn asks before ripping over `naming.find_output_conflicts()` — case-insensitive
     duplicates within the selected set and files already in the output folder. The custom
-    template and the episode-code styles stay deferred to the TV work (decision 2026-12-17).
+    template and the episode-code styles stay deferred to the TV work (decision 2026-12-17;
+    superseded for movies by the 2026-12-18 customization entry below — episode-code styles
+    remain TV-only).
     Verified with `tests/test_settings.py`, `tests/test_settings_dialog.py`,
     `tests/test_settings_wiring.py`, and the new conflict/worker-style cases in
     `tests/test_naming.py` and `tests/test_worker_analyze.py`; the Windows pass is the
     acceptance milestone (full scan → review in the field → rip with the dialog).
 
-    **Follow-up, same day — the proposals reach the rip.** Dan's first Windows pass found the
+    **Follow-up, same day — the proposals reach the rip.** The first Windows pass found the
     server-style setting made no visible difference, and the cause ran deeper than the presets:
     the proposal's `filename_stem`, `output_subfolder`, and the disc's library `folder` never
     reached the rip at all. The rip gate derived output names from the Name field through
@@ -927,9 +938,11 @@ functions.
     to the output folder, so the pane, the ask, and the saved files all agree. Known loose end:
     `EXTRAS_FOLDERS` — the canonical title-case folder names — is dead code; `extras_folder`
     returns the classification's own string ("trailers", "deleted scenes") and the tests pin
-    that. Left as is; revisiting it would change existing proposal output.
+    that. Left as is; revisiting it would change existing proposal output. *(Resolved
+    2026-12-18: the tuple is deleted — the customization entry below generalizes extras
+    placement instead, with defaults that keep the classification's own strings.)*
 
-    **Simplified 2026-12-18 — collision handling is one behavior, no setting.** Dan's call
+    **Simplified 2026-12-18 — collision handling is one behavior, no setting.** The call
     after the first Windows pass: the warn mode and its setting are gone. The one behavior:
     filenames dedupe within a folder by appending the MakeMKV title number (the engine's `_t07`
     convention), and files already at a destination are overwritten after one confirmation —
@@ -953,6 +966,162 @@ functions.
     (`~/.MakeMKV/settings.conf`, the registration key) belongs to the engine and stays outside
     the folder. Verified with `tests/test_paths.py`; the Windows check folds into the
     roadmap's portable-release item.
+
+    **Naming customization, 2026-12-18 — knobs on the three presets, not a fourth style.**
+    The ask was a custom option alongside Jellyfin/Kodi/Plex; the shape settled on the same day:
+    customization is parameterized knobs layered on the *selected* preset. A fourth "custom"
+    style would have to pick a server anyway, because the presets encode per-server behavior in
+    code (id-tag shapes, edition markers, single-folder extras), and the settings model already
+    has the pattern — `extras_style` None follows the preset, a set value overrides it. Settings
+    will hold the preset plus overrides, and `resolved_style()` composes the effective
+    `NamingStyle` before `propose_names()` ever sees it; old settings files keep loading, new
+    fields defaulting to "follow preset" so behavior is unchanged until someone touches a knob.
+
+    The knobs, with the data each draws on: **year in folder / year in filename** (separate
+    toggles; `WorkInfo.year`), **edition in filename** (`WorkInfo.edition`), **id tags** on/off
+    (`WorkInfo.external_id` — TheDiscDB's tmdb/imdb, else the page's imdb), **resolution tag**
+    (the main feature's `VideoFacts.resolution`, mapped to "2160p"/"1080p"/"720p"/"576p"/"480p";
+    off by default — Plex's docs discourage resolution in movie names and Kodi never uses it),
+    **audio tag** (the first non-commentary audio track's codec short, e.g. " DTS-HD MA"; off by
+    default — Atmos is not a codec short, so a track carrying it tags as its base codec until a
+    real-disc dump shows where Atmos lives), and **extras placement**: category folders vs. one
+    folder with a custom name, via a new `extras_folder_name` on the style (Kodi's preset carries
+    "Extras"), orthogonal to the existing folders/suffix `extras_style`. The dead `EXTRAS_FOLDERS`
+    tuple is deleted; the extras folder is still the classification's own string by default.
+
+    The headless half is **built 2026-12-18**: the `NamingStyle` knobs (defaults preserve each
+    preset's stock output), `{resolution}`/`{audio}` template placeholders, `resolution_tag()`
+    and `audio_tag()` — tags name the disc through its main feature, or its first video-bearing
+    title when the classifier placed none — and the `extras_folder()` generalization.
+    `tests/test_naming.py` covers each knob, both tag helpers, and the extras override; the full
+    suite passes and mypy is clean. No user-visible change yet.
+
+    **Chunk B built the same day — the settings and the dialog.** `AppSettings` grew the six
+    knobs and `extras_folder`: None follows the preset's choice, "" forces category folders even
+    for a preset that names one (Kodi), and a name forces every extra into that single folder.
+    `resolved_style()` composes all of it. Old settings files load with defaults for the new keys;
+    a corrupt value falls back the same way the existing keys do.
+
+    The knobs are **pins, not values** (`Optional[bool]`, None = follow the preset), because the
+    presets' defaults differ per server and a stored bool cannot tell "user chose" from "preset
+    said". Each dialog checkbox shows the effective value (pin, else the selected preset's) and
+    toggling it pins the new value; changing the server style releases every pin and re-seeds the
+    checkboxes, and the extras-folder controls back to following the new preset — the
+    first build was caught retaining toggles across a style switch and showing identical defaults for all
+    three presets. The per-server defaults come from the servers' own naming docs: year on
+    everywhere (all three recommend it), edition on, id tags on for Jellyfin and Plex but **off
+    for Kodi** — Kodi v21 Omega's scrapers do read the bracketed `[tmdbid-…]` tag the knob turns
+    on, but it is optional there and rare in practice, so the knob exists and the default stays
+    off — and resolution/audio off everywhere (no server's naming docs use them in movie names;
+    Plex's docs actively discourage it). Sources: jellyfin.org's movie-library docs,
+    support.plex.tv's movie naming and local extras articles, and kodi.wiki's Naming video files,
+    Video extras and TMDB scraper pages. The presets encode that split: Kodi carries
+    `include_id=False` and `extras_folder_name="Extras"`.
+
+    The Naming tab gained an "Attributes in names" checkbox group, the Extras folder combo plus
+    name field (the name disabled outside "One folder", both grayed under Inline suffix, which
+    files extras next to the film and no folder choice applies to), and the live preview:
+    `naming.preview()` renders one example — a synthetic 4K/DTS-HD MA disc with a year, an
+    edition, an id and a deleted-scene extra — rebuilt from the current widgets on every change.
+    The first build's two unlabeled lines read as duplicates; the preview is now
+    three labeled lines — **Folder / Movie / Extras** — the last showing where an extra really
+    files: its category folder ("deleted scenes/…"), the style's single folder ("Extras/…"), or
+    the inline suffix next to the film. The preview reads every tab's widgets through
+    `settings()`, so the dialog draws it once all tabs exist. `tests/test_settings.py` and
+    `tests/test_settings_dialog.py` cover the composition, the round trip, the invalid-value
+    fallbacks, the pin/release cycle (untouched knobs hand back None; a style change releases
+    pins and snaps the widgets to the new preset), and the preview following the knobs and the
+    server style; the full suite passes and mypy is clean. The Windows check is the row below:
+    change knobs, re-scan, watch the folder and filenames follow.
+
+    **Same-day polish from the Windows pass.** Fixes: the preview became a caption/value
+    grid (Folder / Movie / Extras rows) so every name starts at the same x — the single
+    space-padded label never lined up in a proportional font, and the grid needed an explicit
+    column stretch because it shared the width equally; extras grew a third style, **folder
+    and suffix** (`BOTH`), so everything can file under one folder (Kodi's "Extras" or a custom
+    name) while each file still carries its category suffix — the style combo's fourth entry,
+    orthogonal to the folder choice; and the dialog's output field now seeds `DEFAULT_OUTPUT_FOLDER`
+    like the main window's output row, because an empty field made OK reject the whole dialog —
+    which is also why an edits session that hit the warning appeared to lose its naming knobs
+    (nothing was ever accepted; a second session's OK is what saved). The follow-preset combo
+    entries were reworded from "Follow the server preset" to name the selected server
+    ("Jellyfin default", refreshed on a style change), and each group — attributes, label
+    separator, extras — carries a Reset button back to the preset's values; a server-style
+    change now resets every group, extras style included.
+
+    **Tag placement and separators, from the servers' docs (2026-12-18).** The id tag now
+    lands on the *file* too for Jellyfin and Kodi, not just the folder: Jellyfin's docs show it
+    on both and require it on both when a folder holds multiple versions (the file must begin
+    character-for-character with the folder name, id included), and Kodi's v21 wiki reads
+    identifiers from folder or filename — its example carries both. Plex's docs file the id on
+    the folder alone, so its file template stays id-free. Resolution and audio tags left the
+    *folder* entirely — no server's docs name anything but title, year and id in a library
+    folder — and gained a **separator choice**: hyphen (the default, the form all three servers'
+    version-label examples use), dot (Kodi's media-flag style), square brackets or curly braces,
+    the four shapes Jellyfin's multiple-versions rule documents (hyphen, dot, underscore and
+    brackets) plus Plex's tag shape. The file template orders the labels edition first, then
+    resolution, then audio — a chosen ordering; no server doc prescribes one,
+    only that the label follows the prefix. The separator is a pin like the knobs (None follows
+    the preset default); Plex's `{edition-…}` tag is metadata, not a label, and the separator
+    never touches it. Jellyfin's file shape is now exactly its documented one:
+    `Example Movie (1999) [tmdbid-603] - Director's Cut - 2160p`.
+    Sources: jellyfin.org's movies and metadata-identifier pages, kodi.wiki's Naming video
+    files/Movies page.
+
+    **A name edit re-renders; it does not replace (2026-12-18).** Renaming the main
+    feature's Name field used to make the edited text the whole output filename, dropping the
+    style's year, id and any resolution/audio tags. An edited main feature now re-renders the
+    preset's file template around the edit: `DiscAnalysis` keeps the `WorkInfo` it named from,
+    and `naming.rename_proposal()` re-runs the proposal with the edit as the work title. An edit
+    carrying the style's separator splits into title and version label
+    (`naming.split_version_label`), so the year and id land right after the title and the file
+    still begins with the folder's name — "Street Fighter - Theatrical Cut" re-renders as
+    "Street Fighter (1994) [tmdbid-…] - Theatrical Cut", not "…- Theatrical Cut (1994)
+    [tmdbid-…]" (found in testing; the mismatch breaks Jellyfin's multiple-versions rule); a typed
+    label also replaces the work's own edition rather than doubling it. Extras edits stand as the
+    whole name — extras never carried tags. A Movie-field rename re-parses an edited main feature
+    the same way: the title part takes the new name, the typed label stands (below). The library
+    folder stays as proposed: it identifies the work, and when a disc carries competing cuts the
+    one folder must serve all of them, so a per-title edit must not move it. The edition also rides in the main feature's *internal*
+    name now (`display_name`, hence the Name field and the MakeMKV title metadata) — "Movie -
+    Extended" — gated by the edition knob and inert until the cut-selection work fills
+    `WorkInfo.edition`.
+
+    **The Movie field (2026-12-18).** A "Movie" row above the title tree carries the work's
+    name over every title: the detected work title (the disc label when unidentified), editable.
+    Editing it re-renders the analysis under the overridden title — the library folder follows, and
+    so do the unnamed extras: an extra the catalog left unnamed takes the disc's authored title
+    (the work's, or the volume label when unidentified) as its name — the same name the main
+    feature gets initially, and what makemkvcon effectively reports on real discs, whose raw title
+    names often read as the movie's — so a rename carries through to them (2026-12-18,
+    superseding the earlier "Title N" call; "Title N" stands only when no authored title and no
+    working name exist). The MakeMKV title number rides on the filename alone when those shared
+    stems collide, never on the internal name. Named extras keep their catalog name. An edited
+    main feature re-parses instead of standing aside: its text splits at the style's separator, the
+    title part takes the new movie name and the typed label stands — "Street Fighter - Theatrical
+    Cut" becomes "Street Fighter II - Theatrical Cut" (an edit carrying no label is all
+    title, so the movie name replaces it). Kept-original rows keep their text. An empty field falls
+    back to the detected title, the Name field's own convention. The rip re-renders first, so a
+    field edit that never fired editingFinished still stands under the rip. This is also where a
+    manual "which movie should this match" select will land its pick when that work starts.
+
+    **Saving the settings re-renders the scan on screen (2026-12-18).** A scan's names used
+    to stand under the style the scan proposed under until the next scan, even after Settings
+    changed the preset or a knob. Accepting the dialog now re-renders at once when the resolved
+    style changed (an output-folder-only edit changes nothing): the library folder, every row
+    still standing at its proposal, and the rip's names re-run under the new style, with the
+    Movie field's title as before — the Movie field's own re-render and the settings re-render
+    share one path. Rows the user decided (edited extras, kept originals) keep their text; an
+    edited main feature re-parses under the new separator like any rename. An analysis landing
+    while the settings were mid-change (a scan under way) re-proposes under the current style
+    before it reaches the field. Known edge: switching the separator between edits can drop a
+    typed label, the re-parse only knowing the new style's opener.
+
+    Edition, for when the cut-selection work lands (2026-12-18): the edition matters most
+    when a disc carries more than one cut — two more main features — and the knob ships inert
+    until something fills `WorkInfo.edition`. Sources to investigate then: TheDiscDB's item
+    data, TMDb, and dvdcompare-scraper — the latter likely needing another parser fix from us,
+    since release-header and `Notes:` lines do not enter the model today (the known gaps above).
 13. Real-disc validation and the coverage measurement.
 
 ## Cadence: chunks and Windows checkpoints
@@ -960,9 +1129,9 @@ functions.
 Agreed 2026-12-12. The work proceeds in small chunks so each one is tested before
 the next starts:
 
-1. A chunk is code + tests + mypy green, left as one coherent set of changes. Dan
-   commits it himself (Claude drafts the commit message, never stages or commits).
-2. After each chunk, Dan is told explicitly whether it is ready to try on Windows
+1. A chunk is code + tests + mypy green, left as one coherent set of changes. Each
+   chunk is committed manually (Claude drafts the commit message, never stages or commits).
+2. After each chunk, it is stated explicitly whether it is ready to try on Windows
    and what to run. A chunk that changes no user-visible behaviour says so plainly;
    a chunk that can be exercised against a real disc lists the commands or the UI
    path. This replaces the single up-front "real-disc acceptance" gate in
@@ -987,4 +1156,5 @@ Windows checkpoints per step:
 | 10a worker `analyze()` | yes | scan a disc — the message log shows a one-line match/classify summary (no UI surfacing yet); the chain under it was exercised on Linux 2026-12-16 over the Vanilla Sky folder rip, the worker path itself awaits Windows |
 | 10b read-only surfacing | yes | run the app, scan a disc, select a title — the details pane shows Classification, Recommendation, Confidence, Match, Proposed name and Proposed filename under the scan's facts; nothing is editable and no name or check state changes |
 | 11 review in the Name field | yes | run the app, scan a disc — the Name column shows the proposed names; click one to edit it, and a multi-candidate title's editor offers a dropdown of the ranked match labels with their runtimes ("Credits (0:56)") — picking one saves the label without the runtime suffix — unnamed TheDiscDB pairings left out; keep/review titles arrive checked and skip-recommended ones arrive unchecked; then rip and confirm the files carry the names the field showed |
-| 12 settings + rip wiring | yes — the acceptance milestone (built 2026-12-17, simplified 2026-12-18, awaiting the Windows pass) | full scan → review in the field → rip, with the settings dialog on Windows/MakeMKV 1.18.4: open Settings…, change the server style and re-scan — the library folder in the status line and the "Output path" rows follow the new preset, and the rip files under it; rip the same disc a second time over the same output folder — the second rip asks before overwriting (the count and the first few filenames appear; Yes replaces them, No cancels); then confirm the settings survive a restart |
+| 12 settings + rip wiring | yes — the acceptance milestone (built 2026-12-17, simplified 2026-12-18, awaiting the Windows pass) | full scan → review in the field → rip, with the settings dialog on Windows/MakeMKV 1.18.4: open Settings…, change the server style — with a scan on screen the library folder in the status line and the "Output path" rows follow the new preset at once, no re-scan (built 2026-12-18), and the rip files under it; rename the main feature's Name — the "Output path" keeps the year and id right after the title while the library folder stays put, including when the edit carries a separator label ("Movie - Theatrical Cut" lands the label after the id, so the file still begins with the folder's name); edit the Movie field — the status line's folder, the "Output path" rows and the Names of the untouched main feature and the unnamed extras follow the new title, an edited main feature's row keeping its typed label under the new name ("… - Theatrical Cut" stands after the rename) while edited extras and kept-original rows keep their text; rip the same disc a second time over the same output folder — the second rip asks before overwriting (the count and the first few filenames appear; Yes replaces them, No cancels); then confirm the settings survive a restart |
+| 12 naming customization | yes (built 2026-12-18) | Settings… → Naming: toggle the attribute checkboxes, pick a label separator (hyphen/dot/brackets/braces) and the Extras folder choice (including "Folder and suffix") and watch the three aligned preview rows change with them; open Settings with no output folder picked and confirm OK accepts (the field seeds the default); with a scan on screen, accept — the library folder and rows re-render at once under the new knobs (no re-scan): the folder stays year+id only while the file names carry them (resolution/audio tags appear only when checked), and the rip files under the new layout; switch the server style and confirm the id-tag format, separator and knobs follow the preset; confirm the pins survive a restart |

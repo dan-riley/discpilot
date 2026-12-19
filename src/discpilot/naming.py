@@ -1,43 +1,47 @@
 """Naming: turn a classified scan into the names DiscPilot proposes for each title.
 
-One layout preset (Jellyfin, Kodi, Plex) decides the folder, the filename, and where extras land;
-the disc-level identification (WorkInfo) supplies the film title, year, edition and external id.
-Matching fills WorkInfo in once it can place the disc; until then naming falls back to the disc's
-own label and title names, and every proposal stays a proposal — nothing reaches the rip plan
-until the user accepts it (docs/naming-integration.md).
+One layout preset (Jellyfin, Kodi, Plex) decides the folder, the filename, and where extras land,
+with per-style knobs customizing which attributes each name carries (year, edition, external id,
+resolution, audio codec, extras placement); the disc-level identification (WorkInfo) supplies the
+film title, year, edition and external id. Matching fills WorkInfo in once it can place the disc;
+until then naming falls back to the disc's own label and title names, and every proposal stays a
+proposal — nothing reaches the rip plan until the user accepts it (docs/naming-integration.md).
 """
 
 import re
 from dataclasses import dataclass, replace
 from typing import Dict, List, Optional, Sequence, Set, Tuple
 
-from .classify import MAIN_FEATURE, TitleAssessment
+from .classify import DELETED_SCENES, KEEP, MAIN_FEATURE, TitleAssessment
 from .matcher import MatchCandidate
-from .discinfo import DiscFacts, TitleFacts
+from .discinfo import DiscFacts, TitleFacts, TrackFacts, VideoFacts
 from .engine.adapter import filename_from_title_name
 
 # -- extras styles and episode code styles --------------------------------------
 
 # "folders": extras go in category folders inside the movie folder (Kodi: one Extras folder).
 # "suffix": extras sit next to the film as "<name>-<suffix>.mkv".
+# "both": extras file in a folder AND carry the suffix on their name — everything in one place,
+# each file still telling its category.
 FOLDERS = "folders"
 SUFFIX = "suffix"
+BOTH = "both"
 
 EPISODE_LOWER = "lower"
 EPISODE_UPPER = "upper"
 
-# Canonical Jellyfin/Plex extras folder names. Kodi reads every extra from a single folder
-# instead, and an extras category we cannot name yet files under "Other".
-EXTRAS_FOLDERS = (
-    "Behind the Scenes",
-    "Deleted Scenes",
-    "Featurettes",
-    "Interviews",
-    "Scenes",
-    "Shorts",
-    "Trailers",
-    "Other",
-)
+# How a label (edition, resolution, audio) separates from the name before it. Jellyfin's
+# multiple-versions rule documents hyphen, dot, underscore and square brackets; Kodi's media-flag
+# style is dots and its version labels hyphens; the brace style is Plex's tag shape. The default
+# is the hyphen all three servers' own examples use.
+SEPARATOR_HYPHEN = "hyphen"      # " - 2160p"
+SEPARATOR_DOT = "dot"            # ".2160p"
+SEPARATOR_BRACKETS = "brackets"  # " [2160p]"
+SEPARATOR_BRACES = "braces"      # " {2160p}"
+TAG_SEPARATORS = (SEPARATOR_HYPHEN, SEPARATOR_DOT, SEPARATOR_BRACKETS, SEPARATOR_BRACES)
+
+# Kodi reads every extra from a single folder instead of Jellyfin/Plex category folders, and an
+# extras category we cannot name yet files under "Other".
 KODI_EXTRAS_FOLDER = "Extras"
 UNKNOWN_CATEGORY_FOLDER = "Other"
 
@@ -69,10 +73,19 @@ RESERVED_NAMES = frozenset(
 class NamingStyle:
     """One layout preset: which server the output is filed for, and how names are built.
 
-    `folder_template` and `file_template` are format strings over {title}, {year}, {edition}
-    and {id}; {edition} and {id} are pre-rendered per server (format_edition/format_id_tag),
-    so a preset only says where its pieces sit. `episode_code_style` is carried for the TV
-    work that has not landed yet.
+    `folder_template` and `file_template` are format strings over {title}, {year}, {edition},
+    {resolution}, {audio} and {id}; the tag placeholders are pre-rendered per server
+    (format_edition/format_id_tag) and gated by the knobs below, so a preset only says where its
+    pieces sit. Folder templates use {title}, {year} and {id} only — the servers' docs name
+    nothing else in a library folder. `episode_code_style` is carried for the TV work that has
+    not landed yet.
+
+    The knobs customize which attributes names carry; their defaults preserve each preset's stock
+    output, and the settings dialog overrides them per install. `extras_folder_name` set means
+    every extra files in that one folder instead of category folders — Kodi's preset carries
+    "Extras". `edition_in_file` gates a tag nothing populates yet: the edition arrives with the
+    competing-cuts work. `tag_separator` picks how file-name labels separate from the name before
+    them (TAG_SEPARATORS).
     """
 
     key: str
@@ -81,11 +94,42 @@ class NamingStyle:
     file_template: str
     extras_style: str = FOLDERS
     episode_code_style: str = EPISODE_LOWER
+    year_in_folder: bool = True
+    year_in_file: bool = True
+    edition_in_file: bool = True
+    include_id: bool = True
+    include_resolution: bool = False
+    include_audio: bool = False
+    extras_folder_name: Optional[str] = None
+    tag_separator: str = SEPARATOR_HYPHEN
 
 
-JELLYFIN = NamingStyle("jellyfin", "Jellyfin", "{title} ({year}){id}", "{title} ({year}){edition}")
-KODI = NamingStyle("kodi", "Kodi", "{title} ({year})", "{title} ({year}){edition}")
-PLEX = NamingStyle("plex", "Plex", "{title} ({year}){id}", "{title} ({year}){edition}")
+# Folder templates carry only the year and the id: the servers' docs name nothing else in a
+# library folder ("Movie Name (year) [metadata provider id]"), and version labels belong to the
+# file. File templates carry the tags after the year — Jellyfin's docs show the id right after
+# the year and version labels separated ("Movie (2021) [imdbid-…] - Directors Cut.mkv") — with
+# the edition before resolution/audio so the disc's cuts come before its technical tags. Jellyfin
+# and Kodi file the id on folder and file (Jellyfin's multiple-versions rule requires it on both,
+# Kodi reads either); Plex's docs file it on the folder alone.
+JELLYFIN = NamingStyle(
+    "jellyfin", "Jellyfin",
+    "{title} ({year}){id}",
+    "{title} ({year}){id}{edition}{resolution}{audio}",
+)
+KODI = NamingStyle(
+    "kodi", "Kodi",
+    "{title} ({year}){id}",
+    "{title} ({year}){id}{edition}{resolution}{audio}",
+    # Kodi's scrapers read bracketed id tags since v21, but they are optional there and rare in
+    # practice — the knob exists, the default stays off, and the bracket tag serves it when on.
+    include_id=False,
+    extras_folder_name=KODI_EXTRAS_FOLDER,
+)
+PLEX = NamingStyle(
+    "plex", "Plex",
+    "{title} ({year}){id}",
+    "{title} ({year}){edition}{resolution}{audio}",
+)
 
 STYLES: Dict[str, NamingStyle] = {style.key: style for style in (JELLYFIN, KODI, PLEX)}
 
@@ -101,29 +145,129 @@ def get_style(key: str) -> NamingStyle:
 def format_id_tag(style: NamingStyle, source: str, value: Optional[str]) -> str:
     """The server's external-id tag with its leading space, or "" when there is no tag.
 
-    Plex files the id in braces ({tmdb-603}), Jellyfin brackets it ([tmdbid-603]), Kodi has
-    no tag; an unknown id tags nothing.
+    Plex files the id in braces ({tmdb-603}); Jellyfin and Kodi bracket it ([tmdbid-603]) —
+    Kodi's scrapers read that shape since v21 Omega, though it is optional there and off by
+    default; an unknown id tags nothing.
     """
     if not value:
         return ""
     if style.key == "plex":
         return " {{{}-{:s}}}".format(source, value)
-    if style.key == "jellyfin":
+    if style.key in ("jellyfin", "kodi"):
         return " [{:s}id-{:s}]".format(source, value)
     return ""
 
 
-def format_edition(style: NamingStyle, edition: Optional[str]) -> str:
-    """The edition marker with its leading space, or "" when the film has no edition.
+def separate_label(separator: str, label: str) -> str:
+    """One label as it separates from the name before it, under the chosen separator style."""
+    if separator == SEPARATOR_DOT:
+        return ".{:s}".format(label)
+    if separator == SEPARATOR_BRACKETS:
+        return " [{:s}]".format(label)
+    if separator == SEPARATOR_BRACES:
+        return " {{{:s}}}".format(label)
+    return " - {:s}".format(label)
 
-    Plex tags the edition in the filename ({edition-Extended}); Jellyfin and Kodi write it
-    as a plain suffix (" - Extended").
+
+# The opener that introduces a version label under each separator style — an edited name carrying
+# one splits into title and label, so the year and id land right after the title, the label after
+# them, and the file still begins with the folder's name.
+_LABEL_OPENERS = {
+    SEPARATOR_HYPHEN: " - ",
+    SEPARATOR_DOT: ".",
+    SEPARATOR_BRACKETS: "[",
+    SEPARATOR_BRACES: "{",
+}
+
+
+def split_version_label(separator: str, text: str) -> Tuple[str, str]:
+    """An edited name as (title, version label), split at the style's separator.
+
+    "Movie - Theatrical Cut" under the hyphen style is a title plus a version label: the servers'
+    convention puts the year and id between them, not after the label. Text without the opener —
+    or with nothing before or after it — is all title; a wrapped label's closing bracket drops.
+    """
+    opener = _LABEL_OPENERS.get(separator)
+    if opener is None:
+        return text, ""
+    index = text.find(opener)
+    if index <= 0:
+        return text, ""
+    title, label = text[:index].strip(), text[index + len(opener):].strip()
+    if separator == SEPARATOR_BRACKETS and label.endswith("]"):
+        label = label[:-1].strip()
+    elif separator == SEPARATOR_BRACES and label.endswith("}"):
+        label = label[:-1].strip()
+    if not label:
+        return text, ""
+    return title, label
+
+
+def format_edition(style: NamingStyle, edition: Optional[str]) -> str:
+    """The edition label, or "" when the film has no edition.
+
+    Plex tags the edition in the filename ({edition-Extended}); Jellyfin and Kodi write it as a
+    plain label under the style's separator (" - Extended", ".Extended", " [Extended]").
     """
     if not edition:
         return ""
     if style.key == "plex":
         return " {{edition-{:s}}}".format(edition)
-    return " - {:s}".format(edition)
+    return separate_label(style.tag_separator, edition)
+
+
+# Height bands for the resolution tag, highest first; anything below 480p tags nothing.
+_RESOLUTION_BANDS = ((2100, "2160p"), (1000, "1080p"), (700, "720p"), (570, "576p"), (470, "480p"))
+
+
+def _pixel_height(resolution: str) -> Optional[int]:
+    """The height from an engine resolution string like "3840x2160"; None when it holds no pair."""
+    digits = ""
+    numbers: List[int] = []
+    for char in resolution:
+        if char.isdigit():
+            digits += char
+        elif digits:
+            numbers.append(int(digits))
+            digits = ""
+            if len(numbers) == 2:
+                break
+    if digits and len(numbers) < 2:
+        numbers.append(int(digits))
+    if len(numbers) < 2:
+        return None
+    return numbers[1]
+
+
+def resolution_tag(resolution: str, separator: str = SEPARATOR_HYPHEN) -> str:
+    """The resolution label (" - 2160p" by default), or "" when no pixel pair is found.
+
+    The label names the pixel height, so 3840x2160 and 4096x2160 are both "2160p".
+    """
+    height = _pixel_height(resolution)
+    if height is None:
+        return ""
+    for minimum, label in _RESOLUTION_BANDS:
+        if height >= minimum:
+            return separate_label(separator, label)
+    return ""
+
+
+def audio_tag(title: TitleFacts, separator: str = SEPARATOR_HYPHEN) -> str:
+    """The audio label from the first non-commentary track's codec (" - DTS-HD MA" by default).
+
+    The label is the engine's codec short as reported; Atmos is not a codec short, so a track
+    carrying it tags as its base codec until a real-disc dump shows where Atmos lives. Commentary
+    tracks describe themselves, not the feature's audio, and never tag it.
+    """
+    for track in title.audio_tracks:
+        if track.commentary or not track.codec.strip():
+            continue
+        try:
+            return separate_label(separator, sanitize_stem(track.codec))
+        except ValueError:
+            continue
+    return ""
 
 
 # -- proposals --------------------------------------------------------------------
@@ -223,10 +367,10 @@ def _base_title(
 
 
 def extras_folder(style: NamingStyle, category: Optional[str]) -> str:
-    """Where an extra of a known category lands: one Extras folder for Kodi, category folders
-    elsewhere, and an unnamed category files under "Other"."""
-    if style.key == "kodi":
-        return KODI_EXTRAS_FOLDER
+    """Where an extra lands: the style's single folder when it names one (Kodi's "Extras"),
+    otherwise category folders, and an unnamed category files under "Other"."""
+    if style.extras_folder_name:
+        return style.extras_folder_name
     return category or UNKNOWN_CATEGORY_FOLDER
 
 
@@ -290,47 +434,92 @@ def propose_names(
 ) -> DiscNaming:
     """One name proposal per title, in title order.
 
-    The main feature takes the work's title, year, edition and id; an extra takes the catalog's name
-    for it when its match named one and keeps its working name otherwise, filing under the style's
-    extras rules — a known category's folder or suffix when a catalog match named one. Nothing here
-    selects or applies — these are proposals for the review UI (docs/naming-integration.md).
+    The main feature takes the work's title, year, edition and id, plus the disc's resolution and
+    audio tags when the style carries them; an extra takes the catalog's name for it when its match
+    named one and the disc's authored title otherwise, filing under the style's extras rules — a
+    known category's folder or suffix. Nothing here selects or applies — these are proposals for
+    the review UI (docs/naming-integration.md).
     """
     if len(assessments) != len(disc.titles):
         raise ValueError("one assessment per title is required")
     titles = disc.titles
     base_title, base_evidence = _base_title(disc, titles, assessments, work)
-    values = {
-        "title": sanitize_stem(base_title) if base_title else "",
-        "year": str(work.year) if work is not None and work.year else "",
-        "edition": format_edition(style, work.edition if work is not None else None),
-        "id": format_id_tag(
+
+    # Resolution and audio describe the disc through its main feature; on a disc the classifier
+    # placed no main feature, the first title carrying video stands in.
+    source_title = next(
+        (
+            titles[index]
+            for index, assessment in enumerate(assessments)
+            if assessment.classification == MAIN_FEATURE
+        ),
+        next((title for title in titles if title.video is not None), None),
+    )
+    resolution = (
+        resolution_tag(source_title.video.resolution, style.tag_separator)
+        if style.include_resolution and source_title is not None and source_title.video is not None
+        else ""
+    )
+    audio = audio_tag(source_title, style.tag_separator) if style.include_audio and source_title is not None else ""
+
+    year = str(work.year) if work is not None and work.year else ""
+    edition = format_edition(style, work.edition if work is not None else None) if style.edition_in_file else ""
+    external_id = (
+        format_id_tag(
             style,
             work.external_source if work is not None else "tmdb",
             work.external_id if work is not None else None,
-        ),
+        )
+        if style.include_id
+        else ""
+    )
+    title_value = sanitize_stem(base_title) if base_title else ""
+    # The folder template carries only the year and the id (the servers' docs name nothing else
+    # there); the file template sees every tag, emptied by the knobs this style omits, and each
+    # location asks for the year on its own terms.
+    folder_values = {
+        "title": title_value,
+        "year": year if style.year_in_folder else "",
+        "id": external_id,
     }
-    folder = sanitize_stem(_render(style.folder_template, values)) if values["title"] else ""
+    file_values = {
+        "title": title_value,
+        "year": year if style.year_in_file else "",
+        "edition": edition,
+        "resolution": resolution,
+        "audio": audio,
+        "id": external_id,
+    }
+    folder = sanitize_stem(_render(style.folder_template, folder_values)) if title_value else ""
     base_evidence_tuple = (base_evidence,) if base_evidence else ()
 
     raw: List[Tuple[NameProposal, int]] = []
     for title, assessment in zip(titles, assessments):
         evidence = list(base_evidence_tuple)
         if assessment.classification == MAIN_FEATURE:
-            stem = sanitize_stem(_render(style.file_template, values)) if values["title"] else ""
+            stem = sanitize_stem(_render(style.file_template, file_values)) if title_value else ""
+            # The edition also rides in the internal name, so the Name field and the title's
+            # metadata say which cut this is — not just the output filename.
             display = base_title
+            if work is not None and work.edition and style.edition_in_file:
+                display = "{} - {:s}".format(base_title, work.edition)
             subfolder: Optional[str] = None
         else:
             named = _named_match(assessment)
-            display = (named.label if named is not None else "") or title.original_name
-            stem = sanitize_stem(display) if display else ""
             if named is not None:
+                display = named.label
                 evidence.append("named from the {:s} match: {:s}".format(named.source, named.label))
-            category = assessment.classification if assessment.classification in EXTRA_SUFFIXES else None
-            if style.extras_style == SUFFIX:
-                stem = "{}-{:s}".format(stem, extras_suffix(category)) if stem else ""
-                subfolder = None
             else:
-                subfolder = extras_folder(style, category)
+                # An extra the catalog left unnamed takes the disc's authored title — the work's,
+                # or its volume label — the name the main feature stands under, so a rename of the
+                # work carries through; its working name stands only when no authored title exists.
+                authored = (work.title if work is not None and work.title else "") or disc.disc_label
+                display = authored or title.original_name
+            stem = sanitize_stem(display) if display else ""
+            category = assessment.classification if assessment.classification in EXTRA_SUFFIXES else None
+            if style.extras_style in (SUFFIX, BOTH):
+                stem = "{}-{:s}".format(stem, extras_suffix(category)) if stem else ""
+            subfolder = None if style.extras_style == SUFFIX else extras_folder(style, category)
         if not stem:
             # A title with no nameable content keeps its scan identity for the review UI.
             stem = "Title {:d}".format(title.make_mkv_number)
@@ -349,6 +538,101 @@ def propose_names(
             )
         )
     return DiscNaming(folder=folder, style=style, proposals=_resolve_collisions(raw))
+
+
+def rename_proposal(
+    disc: DiscFacts,
+    assessments: Sequence[TitleAssessment],
+    style: NamingStyle,
+    work: Optional[WorkInfo],
+    scan_local_key: str,
+    new_title: str,
+) -> NameProposal:
+    """One title's proposal as it would name itself under an edited main-feature title.
+
+    The edit becomes the work title, so the file template re-renders around it with the disc's own
+    year, edition, id and tag values intact — an edit refines the name, it does not replace the
+    whole filename. An edit carrying the style's separator ("Movie - Theatrical Cut") splits into
+    title and version label: the label fills the edition slot, so the year and id land right after
+    the title and a typed label replaces the work's own edition instead of doubling it. Raises
+    ValueError when the edited text cannot produce a filename.
+    """
+    title, label = split_version_label(style.tag_separator, new_title)
+    if work is None:
+        work = WorkInfo()
+    renamed = replace(work, title=title, edition=label or work.edition)
+    naming = propose_names(disc, assessments, style, work=renamed)
+    for proposal in naming.proposals:
+        if proposal.scan_local_key == scan_local_key:
+            return proposal
+    raise KeyError(scan_local_key)
+
+
+def preview(style: NamingStyle, work: Optional[WorkInfo] = None) -> Tuple[str, str, str]:
+    """One example for the settings dialog's preview: (library folder, main file, extras path).
+
+    The example disc carries a 4K video track, a DTS-HD MA audio track and one deleted-scene
+    extra, so the resolution and audio tags appear when their knobs are on and the extras line
+    shows where an extra really files — its category folder, the style's single folder, or the
+    inline suffix next to the film. The default work carries a year, an edition and an id so
+    every tag placeholder has something to show. The extras path is relative to the library folder.
+    """
+    work = work or WorkInfo(
+        title="Example Movie", year=1999, edition="Director's Cut", external_id="603"
+    )
+    movie = TitleFacts(
+        scan_local_key="preview:0",
+        make_mkv_number=0,
+        original_name=work.title or "Example Movie",
+        duration_seconds=7200,
+        size_bytes=None,
+        chapter_count=None,
+        source_file="",
+        segment_map="",
+        video=VideoFacts(resolution="3840x2160"),
+        audio_tracks=(TrackFacts(number=0, kind="Audio", codec="DTS-HD MA"),),
+        subtitle_tracks=(),
+    )
+    extra = TitleFacts(
+        scan_local_key="preview:1",
+        make_mkv_number=1,
+        original_name="Deleted Scene",
+        duration_seconds=600,
+        size_bytes=None,
+        chapter_count=None,
+        source_file="",
+        segment_map="",
+        video=None,
+        audio_tracks=(),
+        subtitle_tracks=(),
+    )
+    assessments = (
+        TitleAssessment(
+            scan_local_key=movie.scan_local_key,
+            classification=MAIN_FEATURE,
+            selection_recommendation=KEEP,
+        ),
+        TitleAssessment(
+            scan_local_key=extra.scan_local_key,
+            classification=DELETED_SCENES,
+            selection_recommendation=KEEP,
+            # The sample extra is one the catalog named, so the preview shows a named extra's
+            # path; an unnamed one would stand under the work's title instead.
+            selected_match=MatchCandidate(source="preview", label="Deleted Scene"),
+        ),
+    )
+    naming = propose_names(DiscFacts(
+        scan_id="preview", source_kind="file", disc_label="", disc_type="",
+        titles=(movie, extra),
+    ), assessments, style, work)
+    main = naming.proposals[0]
+    extras = naming.proposals[1]
+    if style.extras_style == SUFFIX:
+        extras_path = "{}.mkv".format(extras.filename_stem)
+    else:
+        prefix = "{:s}/".format(extras.output_subfolder) if extras.output_subfolder else ""
+        extras_path = "{:s}{:s}.mkv".format(prefix, extras.filename_stem)
+    return naming.folder, "{:s}.mkv".format(main.filename_stem), extras_path
 
 
 def dedupe_output_names(entries: Sequence[Tuple[str, int]]) -> Tuple[str, ...]:

@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from discpilot.naming import FOLDERS, JELLYFIN, KODI, SUFFIX
+from discpilot.naming import BOTH, FOLDERS, JELLYFIN, KODI, PLEX, SEPARATOR_DOT, SEPARATOR_HYPHEN, SUFFIX
 from discpilot.settings import AppSettings, load_settings, save_settings
 
 
@@ -61,6 +61,7 @@ class SettingsTests(unittest.TestCase):
                     "tmdb_api_key": 42,
                     "naming_style": "emby",
                     "extras_style": "folders-ish",
+                    "tag_separator": "slashes",
                     "output_folder": None,
                 }
             ),
@@ -85,6 +86,15 @@ class SettingsTests(unittest.TestCase):
         self.assertEqual(style.key, "plex")
         self.assertEqual(style.extras_style, SUFFIX)
 
+    def test_the_folder_and_suffix_style_resolves(self):
+        settings = AppSettings(naming_style="plex", extras_style=BOTH)
+        self.assertEqual(settings.resolved_style().extras_style, BOTH)
+
+    def test_the_separator_pin_overrides_the_preset_default(self):
+        self.assertEqual(AppSettings().resolved_style().tag_separator, SEPARATOR_HYPHEN)
+        pinned = AppSettings(tag_separator=SEPARATOR_DOT).resolved_style()
+        self.assertEqual(pinned.tag_separator, SEPARATOR_DOT)
+
     def test_an_unknown_style_key_resolves_to_jellyfin(self):
         # load_settings already filters unknown keys; resolved_style is the second line of
         # defence for settings built in code.
@@ -101,6 +111,77 @@ class SettingsTests(unittest.TestCase):
         style = settings.resolved_style()
         self.assertEqual(style.key, "kodi")
         self.assertEqual(style.extras_style, FOLDERS)
+
+
+class NamingKnobTests(unittest.TestCase):
+    """The customization knobs: defaults resolve to the bare preset, set values override it."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.path = Path(self._tmp.name) / "settings.json"
+
+    def test_the_default_settings_resolve_to_the_bare_preset(self):
+        self.assertEqual(AppSettings().resolved_style(), JELLYFIN)
+        self.assertEqual(AppSettings(naming_style="kodi").resolved_style(), KODI)
+
+    def test_the_knobs_override_the_preset(self):
+        settings = AppSettings(
+            naming_style="plex", year_in_file=False, include_resolution=True, include_audio=True
+        )
+        style = settings.resolved_style()
+        self.assertEqual(style.key, "plex")
+        self.assertFalse(style.year_in_file)
+        self.assertTrue(style.include_resolution)
+        self.assertTrue(style.include_audio)
+
+    def test_the_extras_folder_none_follows_the_preset(self):
+        # Kodi's preset names a single "Extras" folder; an unset override keeps it.
+        self.assertEqual(AppSettings(naming_style="kodi").resolved_style().extras_folder_name, "Extras")
+        self.assertIsNone(AppSettings().resolved_style().extras_folder_name)
+
+    def test_the_extras_folder_empty_string_forces_category_folders(self):
+        style = AppSettings(naming_style="kodi", extras_folder="").resolved_style()
+        self.assertIsNone(style.extras_folder_name)
+
+    def test_a_named_extras_folder_overrides_any_preset(self):
+        style = AppSettings(naming_style="jellyfin", extras_folder="Bonus").resolved_style()
+        self.assertEqual(style.extras_folder_name, "Bonus")
+
+    def test_the_knobs_survive_a_round_trip(self):
+        settings = AppSettings(
+            naming_style="kodi",
+            extras_folder="Bonus",
+            year_in_folder=False,
+            include_resolution=True,
+            include_audio=True,
+        )
+        save_settings(self.path, settings)
+        self.assertEqual(load_settings(self.path), settings)
+
+    def test_invalid_knob_values_fall_back_to_following_the_preset(self):
+        self.path.write_text(
+            json.dumps({"year_in_folder": "yes", "extras_folder": 42, "include_id": None}),
+            encoding="utf-8",
+        )
+        settings = load_settings(self.path)
+        self.assertIsNone(settings.year_in_folder)
+        self.assertIsNone(settings.include_id)
+        self.assertIsNone(settings.extras_folder)
+
+    def test_the_presets_differ_where_the_servers_differ(self):
+        # Jellyfin and Plex docs recommend the id tag; Kodi's scrapers read it since v21 but
+        # rarely use it, so its preset keeps the tag off.
+        self.assertTrue(JELLYFIN.include_id)
+        self.assertTrue(PLEX.include_id)
+        self.assertFalse(KODI.include_id)
+
+    def test_an_unpinned_knob_resolves_to_the_selected_preset(self):
+        self.assertFalse(AppSettings(naming_style="kodi").resolved_style().include_id)
+        self.assertTrue(AppSettings().resolved_style().include_id)
+        # A pin beats the preset either way.
+        pinned = AppSettings(naming_style="kodi", include_id=True)
+        self.assertTrue(pinned.resolved_style().include_id)
 
 
 if __name__ == "__main__":

@@ -40,6 +40,7 @@ class DiscAnalysis:
     match: Optional[DiscMatch]
     assessments: Tuple[TitleAssessment, ...]
     naming: DiscNaming
+    work: Optional[WorkInfo] = None
 
 
 def analyze_disc(
@@ -68,9 +69,10 @@ def analyze_disc(
     precision = _precision_lookup(source, facts, cache, thediscdb, report)
     match = _run_match(facts, cache, catalog, query, precision, report)
     assessments = classify_disc(facts, match)
-    naming = propose_names(facts, assessments, style or DEFAULT_STYLE, work=_work_info(match))
+    work = _work_info(match)
+    naming = propose_names(facts, assessments, style or DEFAULT_STYLE, work=work)
     report(_summary(match, assessments, naming))
-    return DiscAnalysis(facts=facts, match=match, assessments=assessments, naming=naming)
+    return DiscAnalysis(facts=facts, match=match, assessments=assessments, naming=naming, work=work)
 
 
 # -- the pipeline's stages ------------------------------------------------------------------------

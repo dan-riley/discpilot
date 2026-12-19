@@ -186,12 +186,13 @@ class AnalyzeDiscTests(unittest.TestCase):
         self.assertEqual(analysis.assessments[0].classification, MAIN_FEATURE)
         self.assertEqual(analysis.assessments[1].classification, BEHIND_THE_SCENES)
 
-        # The film page names the work: jellyfin folder with year and the page's imdb id.
+        # The film page names the work: jellyfin files the year and the page's imdb id on folder
+        # and file alike.
         self.assertEqual(analysis.naming.style.key, "jellyfin")
         self.assertEqual(analysis.naming.folder, "Test Movie (2020) [imdbid-tt0000001]")
         main = analysis.naming.proposals[0]
         self.assertEqual(main.display_name, "Test Movie")
-        self.assertEqual(main.filename_stem, "Test Movie (2020)")
+        self.assertEqual(main.filename_stem, "Test Movie (2020) [imdbid-tt0000001]")
 
         # The summary line carries confidence, pairing count and how many of those pairings name a
         # title, the chosen page and release, the category tally and the folder.
