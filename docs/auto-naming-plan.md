@@ -32,7 +32,11 @@ customization knobs on the three presets (2026-12-18, step 12's entry) are built
 the headless knobs and the settings-dialog controls with the live preview — followed by the
 movie/release selection on the Movie row and the analysis progress reporting (both 2026-12-19,
 step 12's entries): the user can correct a wrong page or release pick and re-match against it,
-and the catalog phase after a scan reports its stage instead of sitting still. Of step 8 only
+and the catalog phase after a scan reports its stage instead of sitting still. The decision log
+(2026-12-19, step 13's entry) appends one JSON record per rip — the pipeline's proposals against
+the user's final selects, the re-match pick and the Movie-field override included — beside
+`settings.json`, the comparison material the algorithm refinement reads; the same pass fixed the
+rip dropping a label-less main-feature edit its re-render used to reset. Of step 8 only
 cross-session linking remains.
 
 ## Context
@@ -563,8 +567,9 @@ with `tests/test_fingerprint.py`, and `catalog/thediscdb.py` with
 `settings.py` with `tests/test_settings.py` plus `ui/settings_dialog.py` with
 `tests/test_settings_dialog.py` and `tests/test_settings_wiring.py` (step 12),
 `tests/test_rip_wiring.py` (the step 12 follow-up), and `paths.py` with
-`tests/test_paths.py` (the portable data directory, 2026-12-18), plus
-`tests/test_selection_wiring.py` (the Movie row's selection combos, 2026-12-19).
+`tests/test_paths.py` (the portable data directory, 2026-12-18),
+`tests/test_selection_wiring.py` (the Movie row's selection combos, 2026-12-19), and
+`decision_log.py` with `tests/test_decision_log.py` (the rip-time decision log, 2026-12-19).
 
 Modified: `engine/adapter.py` (parsed numerics + structured track facts),
 `application/worker.py` (catalog + analysis slots on the existing QThread),
@@ -600,7 +605,9 @@ functions.
    for menus/warnings, and that a multi-title rip produces distinct files.
 5. **Coverage measurement**, since source thinness is the open risk: run the pipeline
    over ~10 real discs and record which source answered and whether the match was
-   accepted as-is. That number decides how much TheDiscDB work is worth.
+   accepted as-is. That number decides how much TheDiscDB work is worth. The decision
+   log (step 13's entry) appends exactly this per rip, so the measurement reads off
+   the log file.
 6. **Offline check:** with no network and a cold cache, the app must still scan, show
    original names, and rip — with lookup failures reported clearly and never presented
    as a confident match (`naming-integration.md:97-99`).
@@ -1224,6 +1231,21 @@ functions.
     since release-header and `Notes:` lines do not enter the model today (the known gaps above).
 13. Real-disc validation and the coverage measurement.
 
+    **The decision log built 2026-12-19** — the coverage measurement's data. `decision_log.py`
+    appends one JSON record per rip to `decision-log.jsonl` beside `settings.json` (the portable
+    build's `data/` folder, so the file travels with the app): the disc's match outcome (query,
+    page, release, confidence, the TheDiscDB hit and how it was found, named/paired counts), the
+    user's re-match pick and Movie-field override, the naming configuration behind the names (the
+    preset plus only the knobs the user pinned), and one entry per title pairing what the pipeline
+    proposed — classification, recommendation, confidence, selected match, evidence, proposed name
+    and stem — against what the user finally chose: kept or dropped, the review session's name
+    status and match resolution, the final name and the wired filename/folder.
+    Nothing is sent anywhere and no credential enters a record; a write failure is reported on
+    the message log and never sinks the rip. Records join to a scan by scan_id and re-ripping
+    appends another, so the comparison reads as a tally: accepted-per-classification, keep→drop
+    and skip→keep overrides, and picks that differ from the combined default.
+    `tests/test_decision_log.py` covers the record's shape and the window's wiring.
+
 ## Cadence: chunks and Windows checkpoints
 
 Agreed 2026-12-12. The work proceeds in small chunks so each one is tested before
@@ -1259,3 +1281,4 @@ Windows checkpoints per step:
 | 12 settings + rip wiring | yes — the acceptance milestone (built 2026-12-17, simplified 2026-12-18, awaiting the Windows pass) | full scan → review in the field → rip, with the settings dialog on Windows/MakeMKV 1.18.4: open Settings…, change the server style — with a scan on screen the library folder in the status line and the "Output path" rows follow the new preset at once, no re-scan (built 2026-12-18), and the rip files under it; rename the main feature's Name — the "Output path" keeps the year and id right after the title while the library folder stays put, including when the edit carries a separator label ("Movie - Theatrical Cut" lands the label after the id, so the file still begins with the folder's name); edit the Movie field — the status line's folder, the "Output path" rows and the Names of the untouched main feature and the unnamed extras follow the new title, an edited main feature's row keeping its typed label under the new name ("… - Theatrical Cut" stands after the rename) while edited extras and kept-original rows keep their text; rip the same disc a second time over the same output folder — the second rip asks before overwriting (the count and the first few filenames appear; Yes replaces them, No cancels); then confirm the settings survive a restart |
 | 12 naming customization | yes (built 2026-12-18) | Settings… → Naming: toggle the attribute checkboxes, pick a label separator (hyphen/dot/brackets/braces) and the Extras folder choice (including "Folder and suffix") and watch the three aligned preview rows change with them; open Settings with no output folder picked and confirm OK accepts (the field seeds the default); with a scan on screen, accept — the library folder and rows re-render at once under the new knobs (no re-scan): the folder stays year+id only while the file names carry them (resolution/audio tags appear only when checked), and the rip files under the new layout; switch the server style and confirm the id-tag format, separator and knobs follow the preset; confirm the pins survive a restart |
 | 12 selection + progress | yes (built 2026-12-19) | scan a disc — during the analysis the status line reports each lookup stage ("Checking TheDiscDB…", the DVDCompare search, each page fetch) with the progress bar busy instead of sitting still, and the message log's summary line leads with how many titles were named; the Movie row's page combo leads with the combined match — the default matching rolling TheDiscDB and the DVDCompare funnel into one best result — then the TheDiscDB entry (on a hit) and the candidate pages — shown whenever there is a page or TheDiscDB entry to compare against the combined match, a lone page included — each page label showing its year once, and the release combo stays for the combined and pinned matches — pick an entry and the re-match re-runs on it: a pinned page lands on that page's raw result alone (no precision layer riding on top, so the raw source result compares against the combined match), TheDiscDB lands on its pairing alone, and a release pick under the combined entry biases the funnel toward that release with the runtime evidence still deciding — the status line and the log name what the scan matched, and the titles, the Movie field, the library folder and the names re-render under it, and the rip files under it. What a release pick does not change when TheDiscDB hit under the combined match: the names come from the precision pairing and stand across releases — the pick shows in the status line, the log and the combo's position, not in the names. A page title's AKA alias chain shows in the combos in full, but the work name, folder, proposed names and status line default to the page's own name. The Movie row spans the window — the page combo its uncapped stretch item — and the Movie field keeps a floor so a long page title cannot starve it, the TheDiscDB dropdown entry survives a page pin — the scan's hit rides the worker across re-matches — until a fresh scan, and the runtime pairing tolerance is also a quarter of the feature's own length, so a short stub never bridges to a longer extra |
+| 13 decision log | yes (built 2026-12-19) | scan a disc, review in the field, rip — `decision-log.jsonl` appears beside `settings.json` (the portable build's `data/` next to the executable), one JSON line per rip carrying the match, the pick and every title's proposal against its kept/edited/dropped final state; edit a main feature's Name to a bare title and rip — the record shows the edit standing (the rip's re-render used to reset it to the proposal); rip a second time and confirm a second line appends |

@@ -54,6 +54,7 @@ from discpilot.application.worker import EngineWorker, RipRequest
 from discpilot.catalog.base import SearchResult
 from discpilot.catalog.thediscdb import TheDiscDbMatch
 from discpilot.classify import MAIN_FEATURE, SKIP, TitleAssessment
+from discpilot.decision_log import RipRow, append_record, build_rip_record, log_path_for
 from discpilot.matcher import MatchCandidate, MatchSelection, first_title
 from discpilot.naming import (
     DiscNaming,
@@ -634,6 +635,11 @@ class MainWindow(QMainWindow):
         # The pick the current analysis was re-matched on: the page combo stands at it. None — a
         # fresh scan — stands at the combined entry, the default matching.
         self._pick: Optional[MatchSelection] = None
+        # The Movie field text the current naming was rendered under. The rip re-renders only when
+        # the field stands somewhere else, so an uncommitted Movie edit still reaches the rip while
+        # an unconditional re-render would not re-parse an edited main feature and drop a
+        # label-less edit.
+        self._rendered_movie: str = ""
         # The scan's TheDiscDB hit, outliving the analyses that ride under it: a pinned-page result
         # carries no precision of its own, but the dropdown's TheDiscDB entry stays the disc's hit.
         # A fresh scan clears it.
@@ -896,6 +902,7 @@ class MainWindow(QMainWindow):
         self._precision = None
         self._set_naming(None)
         self.movie_edit.clear()
+        self._rendered_movie = ""
         self.movie_edit.setEnabled(False)
         self._clear_selection_combos()
         self._suppress_progress = False
@@ -944,8 +951,12 @@ class MainWindow(QMainWindow):
     @Slot()
     def _rip(self) -> None:
         # A Movie-field edit may not have fired editingFinished yet (a click on this button need
-        # not move focus first); re-render so the rip stands under what the field shows.
-        self._movie_name_edited()
+        # not move focus first); re-render so the rip stands under what the field shows — but only
+        # when the field stands somewhere the naming has not been rendered under yet. An
+        # unconditional re-render re-parses an edited main feature around the unchanged title and
+        # drops a label-less edit the user made after the analysis landed.
+        if self.movie_edit.text().strip() != self._rendered_movie:
+            self._movie_name_edited()
         selected = self._selected_title_numbers()
         output_folder = self.output_edit.text().strip()
         if not selected:
@@ -975,6 +986,7 @@ class MainWindow(QMainWindow):
             )
             if answer != QMessageBox.StandardButton.Yes:
                 return
+        self._log_rip_decision(str(folder), output_names, title_folders, selected)
         self._reset_progress()
         self.status_label.setText("Ripping {} selected title(s)…".format(len(selected)))
         self._set_busy(True)
@@ -989,6 +1001,59 @@ class MainWindow(QMainWindow):
                 title_folders=title_folders,
             )
         )
+
+    def _log_rip_decision(
+        self,
+        output_folder: str,
+        output_names: Dict[int, str],
+        title_folders: Dict[int, str],
+        selected: List[int],
+    ) -> None:
+        """Append this rip's decision record — the pipeline's proposals against what the user
+        finally chose. A failure is reported on the message log and never sinks the rip."""
+        rows: List[RipRow] = []
+        for index in range(self.title_tree.topLevelItemCount()):
+            item = self.title_tree.topLevelItem(index)
+            if item is None:
+                continue
+            number = int(item.data(0, Qt.ItemDataRole.UserRole))
+            rows.append(
+                RipRow(
+                    number=number,
+                    scan_local_key=item.data(0, _REVIEW_KEY_ROLE) or None,
+                    final_name=item.text(0),
+                    kept=number in selected,
+                    filename=output_names.get(number),
+                    folder=title_folders.get(number),
+                )
+            )
+        record = build_rip_record(
+            rows,
+            analysis=self._analysis,
+            naming=self._naming,
+            review=self._review,
+            pick=self._pick,
+            precision=self._precision,
+            movie_override=self._movie_override(),
+            output_folder=output_folder,
+            settings=self._settings,
+        )
+        path = log_path_for(self._settings_path)
+        if not append_record(path, record):
+            self._append_message("Decision log: could not write {}".format(path))
+
+    def _movie_override(self) -> Optional[str]:
+        """The Movie field's text when the user renamed the work away from what the analysis
+        detected — the field standing at its seeded text is not an override."""
+        field = self.movie_edit.text().strip()
+        if not field:
+            return None
+        analysis = self._analysis
+        seeded = ""
+        if analysis is not None:
+            work = analysis.work
+            seeded = (work.title if work is not None and work.title else "") or analysis.facts.disc_label
+        return field if field != seeded else None
 
     @Slot()
     def _cancel_operation(self) -> None:
@@ -1150,6 +1215,7 @@ class MainWindow(QMainWindow):
         # and stands down (empty, disabled) until an analysis has one to detect.
         work = analysis.work
         self.movie_edit.setText((work.title if work is not None and work.title else "") or analysis.facts.disc_label)
+        self._rendered_movie = self.movie_edit.text().strip()
         self.movie_edit.setEnabled(True)
         classified = 0
         self._applying_analysis = True
@@ -1206,6 +1272,7 @@ class MainWindow(QMainWindow):
             analysis.facts, analysis.assessments, self._settings.resolved_style(), work=self._effective_work()
         )
         self._set_naming(naming)
+        self._rendered_movie = self.movie_edit.text().strip()
         self._refresh_rows_for_naming()
         self._update_analysis_status()
         self._update_details_panel(self.title_tree.currentItem(), None)
