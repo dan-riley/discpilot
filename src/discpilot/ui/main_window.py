@@ -1594,12 +1594,18 @@ class MainWindow(QMainWindow):
         if proposal is None:
             return
         original = item.data(0, Qt.ItemDataRole.UserRole + 4)
+        prior = review.decision(key).name_status
         if not text.strip() or text == proposal.display_name:
             review.reset_name(key)
         elif text == original:
             review.keep_original(key)
         else:
             review.edit(key, text)
+        # A name decision that moves off the proposal is intent to keep: an unchecked title the
+        # user renamed becomes checked. Unchecking afterwards stands — the status does not move.
+        status = review.decision(key).name_status
+        if status != prior and status != PROPOSED and item.checkState(0) != Qt.CheckState.Checked:
+            item.setCheckState(0, Qt.CheckState.Checked)
 
     @Slot(object)
     def _rip_succeeded(self, paths: List[str]) -> None:

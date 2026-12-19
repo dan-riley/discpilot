@@ -669,8 +669,7 @@ def _pair_best_page(
     CatalogUnavailable is deliberately not caught — a source that could not be reached is a failure
     the pipeline must report, never a silent fall-through to the next candidate.
     """
-    longest = max(disc.titles, key=lambda title: title.duration_seconds or 0, default=None)
-    longest_key = longest.scan_local_key if longest is not None else None
+    longest_key = _longest_key(disc)
     evidence: List[str] = []
     verdicts: List[str] = []
     best: Optional[_PageOutcome] = None
@@ -687,30 +686,26 @@ def _pair_best_page(
         except CatalogMiss:
             evidence.append("candidate page {} no longer exists; trying the next".format(result.film_id))
             continue
-        release, release_evidence = _select_release(film, preferred=preferred_release)
-        matched_disc, title_matches, match_evidence = _match_against_release(disc, release, film)
-        placed, paired, delta = _page_fit(longest_key, title_matches)
-        outcome = _PageOutcome(
-            film=film,
-            release=release,
-            disc=matched_disc,
-            title_matches=title_matches,
+        pool, basis = _release_candidates(film, preferred_release)
+        outcome = _pair_best_release(disc, film, pool, basis, longest_key)
+        outcome = replace(
+            outcome,
             evidence=tuple(
                 evidence
                 + ["matched film page {} ({})".format(film.film_id, film.title)]
-                + list(release_evidence)
-                + list(match_evidence)
+                + list(outcome.evidence)
             ),
-            placed_main=placed,
-            paired=paired,
-            delta=delta,
         )
-        unplaced = "" if placed else ", main feature unplaced"
-        verdicts.append("page {} placed {:d}/{:d} title(s){:s}".format(film.film_id, paired, len(title_matches), unplaced))
-        key = (1 if placed else 0, paired, -delta, -index)
+        unplaced = "" if outcome.placed_main else ", main feature unplaced"
+        verdicts.append(
+            "page {} placed {:d}/{:d} title(s){:s}".format(
+                film.film_id, outcome.paired, len(outcome.title_matches), unplaced
+            )
+        )
+        key = (1 if outcome.placed_main else 0, outcome.paired, -outcome.delta, -index)
         if best_key is None or key > best_key:
             best, best_key = outcome, key
-        if placed:
+        if outcome.placed_main:
             break
     if best is None:
         if tried == 0:
@@ -753,20 +748,19 @@ def _match_pinned(
         film = catalog.get_film(page_id)
     except CatalogMiss:
         return _none_match(disc, query, candidates, ("the chosen film page {:d} no longer exists".format(page_id),))
-    release, release_evidence = _select_release(film, preferred=selection.release)
-    matched_disc, title_matches, match_evidence = _match_against_release(disc, release, film)
-    confidence = _disc_confidence(_resolve_disc_format(disc, None), film, title_matches)
+    pool, basis = _release_candidates(film, preferred=selection.release)
+    outcome = _pair_best_release(disc, film, pool, basis, _longest_key(disc))
+    confidence = _disc_confidence(_resolve_disc_format(disc, None), film, outcome.title_matches)
     chosen = "user chose film page {:d} ({:s})".format(film.film_id or page_id, film.title)
-    evidence: Tuple[str, ...] = (chosen,) + release_evidence + match_evidence
     return DiscMatch(
         query=query,
         candidates=tuple(candidates),
         film=film,
-        release=release,
-        disc=matched_disc,
-        title_matches=title_matches,
+        release=outcome.release,
+        disc=outcome.disc,
+        title_matches=outcome.title_matches,
         confidence=confidence,
-        evidence=evidence,
+        evidence=(chosen,) + outcome.evidence,
     )
 
 
@@ -792,33 +786,94 @@ def _page_fit(longest_key: Optional[str], title_matches: Sequence[TitleMatch]) -
     return main, len(placed), sum(match.runtime_delta or 0 for match in placed)
 
 
-def _select_release(
-    film: FilmComparison, preferred: Optional[str] = None
-) -> Tuple[Optional[Release], Tuple[str, ...]]:
-    """The release to pair against: the user's pick when one is given, else the first American one
-    the page lists, else the first.
+def _longest_key(disc: DiscFacts) -> Optional[str]:
+    """The scan's longest title — the main feature the pairing is judged on placing."""
+    longest = max(disc.titles, key=lambda title: title.duration_seconds or 0, default=None)
+    return longest.scan_local_key if longest is not None else None
 
-    A preferred name the page no longer lists falls back to the automatic choice, cited in the
-    evidence rather than silently dropped.
-    """
+
+def _release_candidates(
+    film: FilmComparison, preferred: Optional[str] = None
+) -> Tuple[Tuple[Optional[Release], ...], Tuple[str, ...]]:
+    """The releases the pairing is tried against, in page order: the user's pick when the page lists
+    it, else the page's American releases, else every release. A single candidate is cited here;
+    several are ranked by the pairing they place. A preferred name the page no longer lists falls
+    back to that pool, cited in the evidence rather than silently dropped."""
     releases = film.releases
     if not releases:
-        return None, ("the film page lists no releases",)
+        return (None,), ("the film page lists no releases",)
     if preferred:
         for release in releases:
             if release.name.casefold() == preferred.casefold():
-                return release, ("user chose the release: {:s}".format(release.name),)
-    american = [release for release in releases if _PREFERRED_RELEASE_WORD in release.name.casefold()]
-    selected = american[0] if american else releases[0]
-    if preferred:
-        return selected, (
-            "the release '{:s}' is no longer on the page; chose {:s}".format(
-                preferred, "the American release" if american else "the first: {:s}".format(selected.name)
+                return (release,), ("user chose the release: {:s}".format(release.name),)
+        american = [release for release in releases if _PREFERRED_RELEASE_WORD in release.name.casefold()]
+        pool = tuple(american or releases)
+        return pool, (
+            "the release '{:s}' is no longer on the page; ranked the {:d} {:s}".format(
+                preferred, len(pool), "American release(s)" if american else "release(s)"
             ),
         )
-    if american:
-        return selected, ("chose the American release: {:s}".format(selected.name),)
-    return selected, ("no American release listed; chose the first: {:s}".format(selected.name),)
+    american = [release for release in releases if _PREFERRED_RELEASE_WORD in release.name.casefold()]
+    if len(american) == 1:
+        return tuple(american), ("chose the American release: {:s}".format(american[0].name),)
+    if not american and len(releases) == 1:
+        return releases, ("no American release listed; chose the first: {:s}".format(releases[0].name),)
+    return tuple(american or releases), ()
+
+
+def _pair_best_release(
+    disc: DiscFacts,
+    film: FilmComparison,
+    candidates: Tuple[Optional[Release], ...],
+    basis: Tuple[str, ...],
+    longest_key: Optional[str],
+) -> _PageOutcome:
+    """Pair the scan against each candidate release and keep the one placing the most titles at the
+    closest runtimes — the fit the pages rank on — ties to the earlier release on the page. A page
+    listing one release pairs against it as it always did; several cite the comparison the way the
+    pages do, so the record says why one edition beat another."""
+    best: Optional[_PageOutcome] = None
+    best_key: Optional[Tuple[int, int, int, int]] = None
+    verdicts: List[str] = []
+    for position, release in enumerate(candidates):
+        matched_disc, title_matches, match_evidence = _match_against_release(disc, release, film)
+        placed, paired, delta = _page_fit(longest_key, title_matches)
+        verdicts.append(
+            "release {:s} placed {:d}/{:d} title(s){:s}".format(
+                release.name if release is not None else "none",
+                paired,
+                len(title_matches),
+                "" if placed else ", main feature unplaced",
+            )
+        )
+        key = (1 if placed else 0, paired, -delta, -position)
+        if best_key is None or key > best_key:
+            best = _PageOutcome(
+                film=film,
+                release=release,
+                disc=matched_disc,
+                title_matches=title_matches,
+                evidence=basis + match_evidence,
+                placed_main=placed,
+                paired=paired,
+                delta=delta,
+            )
+            best_key = key
+    if best is None:  # the candidate pool is never empty; the type checker cannot see that
+        raise AssertionError("a film page always carries a release candidate")
+    if len(candidates) > 1:
+        best = replace(
+            best,
+            evidence=best.evidence
+            + (
+                "compared {:d} release(s): {:s} — chose {:s}".format(
+                    len(candidates),
+                    "; ".join(verdicts),
+                    best.release.name if best.release is not None else "none",
+                ),
+            ),
+        )
+    return best
 
 
 # -- title pairing --------------------------------------------------------------------------------

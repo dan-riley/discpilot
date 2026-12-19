@@ -11,6 +11,7 @@ from dataclasses import replace
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication, QComboBox, QLineEdit, QStyleOptionViewItem
 
 from discpilot.analysis import DEFAULT_STYLE, DiscAnalysis
@@ -185,6 +186,20 @@ class ReviewFieldTests(unittest.TestCase):
         decision = window._review.decision("scan-1:0")
         self.assertEqual(decision.name_status, ORIGINAL)
         self.assertEqual(decision.name, "Raw movie title")
+
+    def test_renaming_an_unselected_title_checks_it(self):
+        window = self._open(_analysis())
+        row = window.title_tree.topLevelItem(1)
+        self.assertEqual(row.checkState(0).name, "Unchecked")
+        row.setText(0, "My Own Cut")
+        self.assertEqual(row.checkState(0).name, "Checked")
+
+    def test_unchecking_a_renamed_title_stays_unchecked(self):
+        window = self._open(_analysis())
+        row = window.title_tree.topLevelItem(1)
+        row.setText(0, "My Own Cut")
+        row.setCheckState(0, Qt.CheckState.Unchecked)
+        self.assertEqual(row.checkState(0).name, "Unchecked")
 
     def test_reverting_to_the_proposal_or_clearing_the_field_is_undecided_again(self):
         window = self._open(_analysis())

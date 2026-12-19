@@ -1231,6 +1231,61 @@ class ManualSelectionTests(unittest.TestCase):
         self.assertEqual(result.release.name, "Blu-ray ALL America - Test")
         self.assertTrue(any("no longer on the page" in line for line in result.evidence))
 
+    def test_several_american_releases_rank_by_the_pairing_they_place(self):
+        # The sibling rescue fills a release's missing runtimes from the page, so what separates
+        # releases is their own listing: a runtime outside tolerance places nothing.
+        thin = _release(name="Blu-ray ALL America - Thin", discs=[_disc_entry(features=[_feature("Movie", 3600), _feature("Making Of", 600)])])
+        rich = _release(
+            name="Blu-ray ALL America - Rich",
+            discs=[_disc_entry(features=[_feature("Movie", 7200), _feature("Making Of", 600)])],
+        )
+        film = _film(film_id=1, releases=[thin, rich])
+        catalog = _FakeCatalog([_search_result(film_id=1)], {1: film})
+        disc = make_disc([make_title(0, "Movie", duration=7200), make_title(1, "Making Of", duration=600)])
+
+        result = match_disc(disc, catalog)
+
+        self.assertEqual(result.release.name, "Blu-ray ALL America - Rich")
+        self.assertTrue(any("compared 2 release(s)" in line for line in result.evidence))
+
+    def test_a_tie_between_american_releases_keeps_the_earlier_one(self):
+        first = _release(name="Blu-ray ALL America - First", discs=[_disc_entry(features=[_feature("Movie", 7200)])])
+        second = _release(name="Blu-ray ALL America - Second", discs=[_disc_entry(features=[_feature("Movie", 7200)])])
+        film = _film(film_id=1, releases=[first, second])
+        catalog = _FakeCatalog([_search_result(film_id=1)], {1: film})
+
+        result = match_disc(make_disc([make_title(0, "Movie", duration=7200)]), catalog)
+
+        self.assertEqual(result.release.name, "Blu-ray ALL America - First")
+
+    def test_the_users_release_pick_wins_even_when_it_places_less(self):
+        thin = _release(name="Blu-ray ALL America - Thin", discs=[_disc_entry(features=[_feature("Making Of", 600)])])
+        rich = _release(
+            name="Blu-ray ALL America - Rich",
+            discs=[_disc_entry(features=[_feature("Movie", 7200), _feature("Making Of", 600)])],
+        )
+        film = _film(film_id=1, releases=[thin, rich])
+        catalog = _FakeCatalog([], {1: film})
+        disc = make_disc([make_title(0, "Movie", duration=7200), make_title(1, "Making Of", duration=600)])
+
+        result = match_disc(disc, catalog, selection=MatchSelection(page_id=1, release=thin.name))
+
+        self.assertEqual(result.release.name, thin.name)
+
+    def test_with_no_american_release_every_release_on_the_page_is_ranked(self):
+        australia = _release(
+            name="Blu-ray ALL Australia - Test",
+            discs=[_disc_entry(features=[_feature("Movie", 7200), _feature("Making Of", 600)])],
+        )
+        canada = _release(name="Blu-ray ALL Canada - Test", discs=[_disc_entry(features=[_feature("Movie", 3600)])])
+        film = _film(film_id=1, releases=[australia, canada])
+        catalog = _FakeCatalog([_search_result(film_id=1)], {1: film})
+        disc = make_disc([make_title(0, "Movie", duration=7200), make_title(1, "Making Of", duration=600)])
+
+        result = match_disc(disc, catalog)
+
+        self.assertEqual(result.release.name, australia.name)
+
     def test_a_pinned_page_that_no_longer_exists_is_a_none_match(self):
         catalog = _FakeCatalog([], {})
 

@@ -342,9 +342,12 @@ narrows the field before the next:
    4K vs. Blu-ray can mean a different page, not just a different release. The scan already
    knows the disc's format (UHD/BD/DVD), so candidates can be filtered before asking anyone.
 3. **Release within the page.** A film page lists regional releases, each with discs and
-   features. Choosing the exact release is its own step; a preference such as "prefer the
-   first American release" is a sensible default, and a preview of each release's disc/feature
-   list lets the user override.
+   features. Choosing the exact release is its own step: the user's pick wins, else the page's
+   American releases — every release when none carries the region — ranked by the pairing they
+   place (the most titles at the closest runtimes, ties in page order), and a preview of each
+   release's disc/feature list lets the user override. The sibling rescue fills a release's
+   missing runtimes from the page, so what separates releases in that ranking is their own
+   listing — the edition's cut (2026-12-19).
 4. **Match.** Scanned titles then pair to the chosen release's features by runtime, which is
    what classification and the review UI consume.
 
@@ -647,8 +650,9 @@ functions.
 7. **Matching — the DVDCompare funnel** (`matcher.py`) — **built** 2026-12-14: search
    the disc's title to candidate film pages, filter by the scan's format (UHD/BD/DVD,
    inferred from the longest title's video resolution because `disc_type` is unpopulated
-   in the pipeline), pick a release (American first), pick the disc that fits the titles
-   best, and pair titles to features by runtime — the funnel Approach 3 describes.
+   in the pipeline), pick a release (American first, then the one the scan pairs best with),
+   pick the disc that fits the titles best, and pair titles to features by runtime — the
+   funnel Approach 3 describes.
    **Candidate ranking replaced 2026-12-16** (step 8's Street Fighter observation): the
    format partition alone preserved the search's order — alphabetical here — so a page
    whose title merely contains the query won. Candidates now rank by relevance to the
@@ -1245,6 +1249,23 @@ functions.
     appends another, so the comparison reads as a tally: accepted-per-classification, keep→drop
     and skip→keep overrides, and picks that differ from the combined default.
     `tests/test_decision_log.py` covers the record's shape and the window's wiring.
+
+    **The first wide test's observations (2026-12-19)** — from a full Street Fighter rip whose
+    selects stand as the user would set them by hand: unnamed trailers of other films stand at the
+    engine's name, where the user's convention prepends "Trailers - " to all of them; a commentary
+    track the pipeline left unnamed went in by hand; the storyboards group paired to neither source
+    — nothing in it carries a runtime, only image counts — and "Video Game Sequences" paired but
+    did not group. The disc's correct DVDCompare release is the page's second, its "Extreme
+    Edition", while release choice was the first American release on the page: positional, and
+    edition-blind until something fills `WorkInfo.edition`, the gap above. Release choice now
+    ranks the page's American releases by the pairing they place (the most titles at the closest
+    runtimes, ties in page order), so an edition wins by its own listing's runtimes rather than by
+    being known as an edition, and the record's evidence cites the comparison. The scraper exposes
+    both groupings — one entry carrying two times, and a parent heading with children — through
+    `Feature.children`, and the pairing folds children in; the image count itself reaches the
+    model only as feature_type text ("(16 images)"), a fork-fix candidate to carry it as a number.
+    A renamed title now checks itself: a name decision that moves off the proposal is intent to
+    keep.
 
 ## Cadence: chunks and Windows checkpoints
 
