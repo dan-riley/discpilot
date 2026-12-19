@@ -6,8 +6,10 @@ from typing import Dict, List, Optional, Tuple
 
 from PySide6.QtCore import QObject, Signal, Slot
 
-from discpilot.analysis import analyze_disc
+from discpilot.analysis import DiscAnalysis, analyze_disc
+from discpilot.catalog.thediscdb import TheDiscDbMatch
 from discpilot.engine.adapter import DiscDrive, EngineAdapter, ScannedTitle
+from discpilot.matcher import MatchSelection
 from discpilot.naming import JELLYFIN, NamingStyle
 
 
@@ -32,12 +34,19 @@ class EngineWorker(QObject):
     operation_finished = Signal()
     message_received = Signal(str)
     progress_changed = Signal(object)
+    analysis_progress = Signal(str)
     shutdown_complete = Signal()
 
     def __init__(self) -> None:
         super().__init__()
         self._adapter: Optional[EngineAdapter] = None
         self._last_scan: Optional[Tuple[str, List[ScannedTitle]]] = None
+        # The last analysis this worker produced; a re-match reuses its scan and precision hit.
+        self._last_analysis: Optional[DiscAnalysis] = None
+        # The scan's TheDiscDB hit, kept across re-matches: a pinned-page analysis stands alone and
+        # carries no precision, but the disc's own hit survives it, so the next combined re-match
+        # still rolls the layer in. A fresh analyze() sets it from the new analysis or clears it.
+        self._last_precision: Optional[TheDiscDbMatch] = None
         # The naming preset analyses propose for; the main window sets it from the settings before
         # each job starts, so analyze() reads it at job start rather than at construction.
         self.naming_style: NamingStyle = JELLYFIN
@@ -85,11 +94,57 @@ class EngineWorker(QObject):
             return
         try:
             analysis = analyze_disc(
-                source, self._last_scan[1], style=self.naming_style, on_message=self.message_received.emit
+                source,
+                self._last_scan[1],
+                style=self.naming_style,
+                on_message=self.message_received.emit,
+                on_progress=self.analysis_progress.emit,
             )
+            self._last_analysis = analysis
+            precision = analysis.match.precision if analysis.match is not None else None
+            self._last_precision = precision
             self.analysis_completed.emit(analysis)
         except Exception as error:
             self.message_received.emit("analysis failed: {:s}".format(str(error)))
+
+    @Slot(object)
+    def rematch(self, selection: MatchSelection) -> None:
+        """Re-run the pipeline pinned to what the user chose: a film page (and optionally a
+        release on it), or the TheDiscDB pairing alone.
+
+        No search and no TheDiscDB round trip: the scan's titles, the scan's own TheDiscDB hit and
+        the scan's id are reused, so a re-match is one page fetch (cached from the first analysis
+        when the page was already fetched) plus local pairing, classification and naming. The hit
+        rides from `_last_precision`, not the last analysis — a pinned-page result carries no
+        precision of its own, but the disc's hit survives the pin. The scan id matters because the
+        precision pairings are keyed by it — under a fresh id every pairing would be dropped.
+        """
+        if self._last_scan is None or self._last_analysis is None:
+            self.operation_failed.emit("scan a source before re-matching it")
+            # A refused re-match still ends its operation: the UI waits busy on this one.
+            self.operation_finished.emit()
+            return
+        source, titles = self._last_scan
+        previous = self._last_analysis
+        match = previous.match
+        try:
+            analysis = analyze_disc(
+                source,
+                titles,
+                style=self.naming_style,
+                on_message=self.message_received.emit,
+                on_progress=self.analysis_progress.emit,
+                selection=selection,
+                candidates=match.candidates if match is not None else (),
+                precision=(self._last_precision,) if self._last_precision is not None else (),
+                scan_id=previous.facts.scan_id,
+            )
+            self._last_analysis = analysis
+            self.analysis_completed.emit(analysis)
+        except Exception as error:
+            self.message_received.emit("re-match failed: {:s}".format(str(error)))
+        finally:
+            self.operation_finished.emit()
 
     @Slot(object)
     def rip(self, request: RipRequest) -> None:

@@ -36,6 +36,8 @@ from discpilot.matcher import (
     CONF_NONE,
     SOURCE_DVDIGNORE,
     SOURCE_THEDISCDB,
+    MatchSelection,
+    first_title,
     match_disc,
 )
 
@@ -232,6 +234,92 @@ class RelevanceRankingTests(unittest.TestCase):
         self.assertEqual([c.film_id for c in result.candidates], [502, 501, 504, 503])
 
 
+class FirstTitleTests(unittest.TestCase):
+    """The page title's own name for display: names and the status line default to the first name
+    while the combos carry the full alias chain."""
+
+    def test_the_alias_chain_cuts_at_the_first_aka(self):
+        self.assertEqual(first_title("Name AKA Alias One AKA Alias Two"), "Name")
+
+    def test_a_title_without_aliases_comes_back_unchanged(self):
+        self.assertEqual(first_title("Plain Movie Name"), "Plain Movie Name")
+
+    def test_a_case_variant_of_aka_cuts_too(self):
+        self.assertEqual(first_title("Name aka Alias"), "Name")
+
+    def test_a_title_of_only_aliases_keeps_its_text_rather_than_going_empty(self):
+        self.assertEqual(first_title("AKA Only Alias"), "AKA Only Alias")
+
+
+class SearchFallbackTests(unittest.TestCase):
+    """An edition word in the disc's label finds no DVDCompare page — the search drops its tail
+    and searches again rather than leaving the disc without pages to compare."""
+
+    class _TailCatalog:
+        """A CatalogSource whose search answers only the queries it was scripted with."""
+
+        def __init__(self, answers, films=None):
+            self._answers = answers
+            self._films = dict(films or {})
+            self.searches: list = []
+
+        def search(self, query):
+            self.searches.append(query)
+            return self._answers.get(query, ())
+
+        def get_film(self, film_id):
+            if film_id in self._films:
+                return self._films[film_id]
+            raise CatalogMiss("no page {:d}".format(film_id))
+
+    def _disc(self):
+        return make_disc([make_title(0, "Movie", duration=7200)])
+
+    def _film_page(self):
+        return _film(
+            film_id=5,
+            releases=[_release(discs=[_disc_entry(features=[_feature("Movie", 7200)])])],
+        )
+
+    def test_the_full_query_wins_and_no_retry_runs(self):
+        catalog = self._TailCatalog({"Test Movie": (_search_result(film_id=5),)}, {5: self._film_page()})
+        result = match_disc(self._disc(), catalog, query="Test Movie")
+        self.assertEqual(catalog.searches, ["Test Movie"])
+        self.assertEqual(result.film.film_id, 5)
+
+    def test_an_edition_word_that_finds_nothing_is_dropped_and_searched_again(self):
+        catalog = self._TailCatalog({"Test Movie": (_search_result(film_id=5),)}, {5: self._film_page()})
+        result = match_disc(self._disc(), catalog, query="Test Movie Remastered")
+        self.assertEqual(catalog.searches, ["Test Movie Remastered", "Test Movie"])
+        self.assertEqual(result.query, "Test Movie")
+        self.assertEqual(result.film.film_id, 5)
+
+    def test_the_tail_drops_one_word_at_a_time(self):
+        catalog = self._TailCatalog({"Test Movie": (_search_result(film_id=5),)}, {5: self._film_page()})
+        match_disc(self._disc(), catalog, query="Test Movie Extended Remastered Edition")
+        self.assertEqual(
+            catalog.searches,
+            [
+                "Test Movie Extended Remastered Edition",
+                "Test Movie Extended Remastered",
+                "Test Movie Extended",
+                "Test Movie",
+            ],
+        )
+
+    def test_every_shortening_misses_leaves_the_none_match_on_the_original_query(self):
+        catalog = self._TailCatalog({})
+        result = match_disc(self._disc(), catalog, query="Test Movie Remastered")
+        self.assertEqual(catalog.searches, ["Test Movie Remastered", "Test Movie"])
+        self.assertEqual(result.query, "Test Movie Remastered")
+        self.assertEqual(result.confidence, CONF_NONE)
+
+    def test_a_two_word_query_never_shortens(self):
+        catalog = self._TailCatalog({})
+        match_disc(self._disc(), catalog, query="Test Movie")
+        self.assertEqual(catalog.searches, ["Test Movie"])
+
+
 class CrossPageFallbackTests(unittest.TestCase):
     """The Street Fighter ISO shape again, one step further: the ranked page was fetched, paired
     nothing that mattered, and the funnel committed to it anyway — the page that lists the film was
@@ -404,6 +492,45 @@ class TitlePairingTests(unittest.TestCase):
         self.assertEqual(match.candidates, ())
         self.assertIsNone(match.selected)
         self.assertEqual(result.confidence, CONF_NONE)
+
+    def test_the_absolute_bound_alone_does_not_bridge_a_stub_to_a_longer_extra(self):
+        # 71s of slack is inside the flat 120s bound but is three times the stub's own length: on a
+        # short feature the bound only pairs a delta that is also a fraction of the feature's runtime.
+        features = [_feature("Test Movie", 7200), _feature("Interview", 94)]
+        film = _film(releases=[_release(discs=[_disc_entry(features=features)])])
+        catalog = _FakeCatalog([_search_result()], {1: film})
+
+        result = match_disc(make_disc([make_title(0, "Stub", duration=23)]), catalog)
+
+        match = result.title_matches[0]
+        self.assertEqual(match.candidates, ())
+        self.assertIsNone(match.selected)
+
+    def test_a_short_feature_still_pairs_at_a_near_length(self):
+        # The ratio bound tightens short features, it does not close them: 5s of slack on a 100s
+        # feature passes both bounds.
+        features = [_feature("Test Movie", 7200), _feature("Teaser", 100)]
+        film = _film(releases=[_release(discs=[_disc_entry(features=features)])])
+        catalog = _FakeCatalog([_search_result()], {1: film})
+
+        result = match_disc(make_disc([make_title(0, "Teaser", duration=105)]), catalog)
+
+        match = result.title_matches[0]
+        self.assertIsNotNone(match.selected)
+        self.assertEqual(match.feature.title, "Teaser")
+        self.assertEqual(match.runtime_delta, 5)
+
+    def test_a_long_feature_keeps_the_absolute_bound(self):
+        # 120s of slack on a two-hour feature is inside the bound and a rounding error against the
+        # runtime: the long-feature behaviour is unchanged.
+        film = _film(releases=[_release(discs=[_disc_entry(features=[_feature("Test Movie", 7200)])])])
+        catalog = _FakeCatalog([_search_result()], {1: film})
+
+        result = match_disc(make_disc([make_title(0, "Movie", duration=7320)]), catalog)
+
+        match = result.title_matches[0]
+        self.assertIsNotNone(match.selected)
+        self.assertEqual(match.runtime_delta, 120)
 
     def test_runtime_band_sets_candidate_confidence(self):
         film = _film(releases=[_release(discs=[_disc_entry(features=[_feature("Test Movie", 7200)])])])
@@ -761,6 +888,30 @@ class SiblingRescueTests(unittest.TestCase):
         self.assertEqual(by_key["scan-1:2"].feature.title, "Intro")
         self.assertIn("2 title(s) matched from sibling discs", " ".join(result.evidence))
 
+    def test_rescue_does_not_bridge_a_stub_to_a_longer_sibling_feature(self):
+        # The same ratio bound guards the rescue: a 23s title is inside the flat 120s bound of a
+        # 94s sibling feature but three times its own length, so nothing is rescued.
+        america = _release(
+            name="Blu-ray ALL America - Test",
+            discs=[_disc_entry(number=1, features=[_feature("Test Movie", 7200)])],
+        )
+        europe = _release(
+            name="Blu-ray ALL Europe - Test",
+            discs=[_disc_entry(number=1, features=[_feature("Interview", 94)])],
+        )
+        film = _film(releases=[america, europe])
+        catalog = _FakeCatalog([_search_result()], {1: film})
+
+        result = match_disc(
+            make_disc([make_title(0, "Movie", duration=7200), make_title(1, "Stub", duration=23)]), catalog
+        )
+
+        by_key = {match.scan_local_key: match for match in result.title_matches}
+        self.assertEqual(by_key["scan-1:0"].feature.title, "Test Movie")
+        self.assertEqual(by_key["scan-1:1"].selected, None)
+        self.assertEqual(by_key["scan-1:1"].candidates, ())
+        self.assertNotIn("matched from sibling", " ".join(result.evidence))
+
     def test_a_sibling_feature_goes_to_the_closest_title(self):
         # Two scan titles sit near one sibling feature; the closer takes it and the other stays
         # unmatched — a feature is not handed to a worse fit just because it is free.
@@ -1013,8 +1164,176 @@ class MissHandlingTests(unittest.TestCase):
 
         match_disc(make_disc([make_title(0, "Movie", duration=7200)], label="TEST_MOVIE_2"), catalog)
 
-        # The label is normalized and the sequel number kept: the film, not disc 2 of another.
-        self.assertEqual(catalog.searches, ["TEST MOVIE 2"])
+        # The label is normalized and the sequel number kept: the film, not disc 2 of another. The
+        # search finds nothing, so the retry shortens the title to its first two words.
+        self.assertEqual(catalog.searches, ["TEST MOVIE 2", "TEST MOVIE"])
+
+
+class ManualSelectionTests(unittest.TestCase):
+    """The user's pick: a page or TheDiscDB selection skips the search and the ranking, with the
+    pinned page's result standing alone; a release-only selection biases the combined match."""
+
+    def test_a_pinned_page_is_fetched_without_a_search(self):
+        first = _film(
+            film_id=1,
+            title="First Movie",
+            releases=[_release(discs=[_disc_entry(features=[_feature("First Movie", 3600)])])],
+        )
+        second = _film(
+            film_id=2,
+            title="Second Movie",
+            releases=[_release(discs=[_disc_entry(features=[_feature("Second Movie", 7200)])])],
+        )
+        candidates = (_search_result(title="First Movie", film_id=1), _search_result(title="Second Movie", film_id=2))
+        catalog = _FakeCatalog(list(candidates), {1: first, 2: second})
+
+        result = match_disc(
+            make_disc([make_title(0, "Movie", duration=7200)]),
+            catalog,
+            selection=MatchSelection(page_id=2),
+            candidates=candidates,
+        )
+
+        self.assertEqual(catalog.searches, [])
+        self.assertEqual(catalog.fetched, [2])
+        self.assertEqual(result.film.film_id, 2)
+        self.assertIsNotNone(result.title_matches[0].selected)
+        # The search results the pick came from carry into the result for the UI's lists.
+        self.assertEqual(result.candidates, candidates)
+        self.assertTrue(any("user chose film page 2" in line for line in result.evidence))
+
+    def test_a_pinned_release_wins_over_the_american_preference(self):
+        american = _release(name="Blu-ray ALL America - Test", discs=[_disc_entry(features=[_feature("Movie", 7200)])])
+        german = _release(name="Blu-ray ALL Germany - Test", discs=[_disc_entry(features=[_feature("Movie", 7200)])])
+        film = _film(film_id=1, releases=[american, german])
+        catalog = _FakeCatalog([], {1: film})
+
+        result = match_disc(
+            make_disc([make_title(0, "Movie", duration=7200)]),
+            catalog,
+            selection=MatchSelection(page_id=1, release="Blu-ray ALL Germany - Test"),
+        )
+
+        self.assertEqual(result.release.name, "Blu-ray ALL Germany - Test")
+        self.assertTrue(any("user chose the release" in line for line in result.evidence))
+
+    def test_a_release_the_page_no_longer_lists_falls_back_citing_it(self):
+        american = _release(name="Blu-ray ALL America - Test", discs=[_disc_entry(features=[_feature("Movie", 7200)])])
+        film = _film(film_id=1, releases=[american])
+        catalog = _FakeCatalog([], {1: film})
+
+        result = match_disc(
+            make_disc([make_title(0, "Movie", duration=7200)]),
+            catalog,
+            selection=MatchSelection(page_id=1, release="Blu-ray ALL Nowhere - Test"),
+        )
+
+        self.assertEqual(result.release.name, "Blu-ray ALL America - Test")
+        self.assertTrue(any("no longer on the page" in line for line in result.evidence))
+
+    def test_a_pinned_page_that_no_longer_exists_is_a_none_match(self):
+        catalog = _FakeCatalog([], {})
+
+        result = match_disc(
+            make_disc([make_title(0, "Movie", duration=7200)]), catalog, selection=MatchSelection(page_id=9)
+        )
+
+        self.assertEqual(result.confidence, CONF_NONE)
+        self.assertIsNone(result.film)
+        self.assertEqual(len(result.title_matches), 1)
+        self.assertIsNone(result.title_matches[0].selected)
+
+    def test_a_pinned_page_stands_alone_without_the_precision_layer(self):
+        # The pinned page shows its own pairing: the precision layer does not ride on top, so the
+        # raw DVDCompare result can be compared against the combined match.
+        film = _film(film_id=1, releases=[_release(discs=[_disc_entry(features=[_feature("Movie", 7200)])])])
+        catalog = _FakeCatalog([_search_result(film_id=1)], {1: film})
+        precision = _precision_match([_pairing("scan-1:0")])
+
+        result = match_disc(
+            make_disc([make_title(0, "Movie", duration=7200)]),
+            catalog,
+            selection=MatchSelection(page_id=1),
+            precision=(precision,),
+        )
+
+        self.assertEqual(catalog.searches, [])
+        self.assertEqual(catalog.fetched, [1])
+        self.assertIsNone(result.precision)
+        self.assertIsNone(result.title_matches[0].precision)
+        self.assertEqual(result.title_matches[0].selected.source, SOURCE_DVDIGNORE)
+
+    def test_a_release_only_selection_biases_the_combined_match(self):
+        # A release pick with no page biases the combined match instead of pinning: the search and
+        # the ranking run, the chosen release wins over the American preference, and the precision
+        # layer still rides on top.
+        american = _release(name="Blu-ray ALL America - Test", discs=[_disc_entry(features=[_feature("Movie", 7200)])])
+        german = _release(name="Blu-ray ALL Germany - Test", discs=[_disc_entry(features=[_feature("Movie", 7200)])])
+        film = _film(film_id=1, releases=[american, german])
+        catalog = _FakeCatalog([_search_result(film_id=1)], {1: film})
+        precision = _precision_match([_pairing("scan-1:0")])
+
+        result = match_disc(
+            make_disc([make_title(0, "Movie", duration=7200)]),
+            catalog,
+            selection=MatchSelection(release="Blu-ray ALL Germany - Test"),
+            precision=(precision,),
+        )
+
+        self.assertEqual(catalog.searches, ["Movie"])
+        self.assertEqual(result.release.name, "Blu-ray ALL Germany - Test")
+        self.assertEqual(result.precision, precision)
+        self.assertEqual(result.title_matches[0].selected.source, SOURCE_THEDISCDB)
+
+    def test_the_stage_report_names_the_search_and_each_fetch(self):
+        film = _film(film_id=1, releases=[_release(discs=[_disc_entry(features=[_feature("Movie", 7200)])])])
+        catalog = _FakeCatalog([_search_result()], {1: film})
+        stages: list = []
+
+        match_disc(make_disc([make_title(0, "Movie", duration=7200)]), catalog, report=stages.append)
+
+        self.assertEqual(len(stages), 2)
+        self.assertIn("Searching DVDCompare", stages[0])
+        self.assertIn("Fetching film page 1", stages[1])
+
+    def test_thediscdb_selection_matches_on_the_pairing_alone(self):
+        # The user chose the TheDiscDB match: no search and no page fetch. With no precision
+        # candidates to pair, the result is the bare none-match — it says so rather than guessing
+        # at a page.
+        catalog = _FakeCatalog([], {})
+
+        result = match_disc(
+            make_disc([make_title(0, "Movie", duration=7200)]),
+            catalog,
+            selection=MatchSelection(thediscdb=True),
+        )
+
+        self.assertEqual(catalog.searches, [])
+        self.assertEqual(catalog.fetched, [])
+        self.assertIsNone(result.film)
+        self.assertEqual(result.confidence, CONF_NONE)
+        self.assertTrue(any("user chose the TheDiscDB match" in line for line in result.evidence))
+
+    def test_thediscdb_selection_is_lifted_by_the_precision_pairings(self):
+        # The chosen TheDiscDB match carries on its own: the reused precision pairings — keyed by
+        # the scan's title keys — become the selected evidence and lift the bare result to high.
+        catalog = _FakeCatalog([], {})
+        precision = _precision_match([_pairing("scan-1:0")])
+
+        result = match_disc(
+            make_disc([make_title(0, "Movie", duration=7200)]),
+            catalog,
+            selection=MatchSelection(thediscdb=True),
+            precision=(precision,),
+        )
+
+        self.assertEqual(catalog.searches, [])
+        self.assertEqual(catalog.fetched, [])
+        self.assertIsNone(result.film)
+        self.assertEqual(result.confidence, CONF_HIGH)
+        self.assertEqual(result.precision, precision)
+        self.assertIsNotNone(result.title_matches[0].selected)
+        self.assertEqual(result.title_matches[0].selected.source, SOURCE_THEDISCDB)
 
 
 if __name__ == "__main__":

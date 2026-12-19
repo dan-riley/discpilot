@@ -33,7 +33,7 @@ from discpilot.catalog.thediscdb import (
 )
 from discpilot.classify import BEHIND_THE_SCENES, MAIN_FEATURE
 from discpilot.engine.adapter import ScannedTitle, ScannedTrack
-from discpilot.matcher import CONF_HIGH, CONF_MEDIUM
+from discpilot.matcher import CONF_HIGH, CONF_MEDIUM, MatchSelection
 
 
 # -- scan builders -------------------------------------------------------------------------------
@@ -88,6 +88,7 @@ class _FakeCatalog:
         self._films = dict(films or {})
         self._search_error = search_error
         self.searches: List[str] = []
+        self.fetched: List[int] = []
 
     def search(self, query):
         self.searches.append(query)
@@ -96,6 +97,7 @@ class _FakeCatalog:
         return self._search_results
 
     def get_film(self, film_id):
+        self.fetched.append(film_id)
         if film_id in self._films:
             return self._films[film_id]
         raise CatalogMiss("no page {:d}".format(film_id))
@@ -194,11 +196,28 @@ class AnalyzeDiscTests(unittest.TestCase):
         self.assertEqual(main.display_name, "Test Movie")
         self.assertEqual(main.filename_stem, "Test Movie (2020) [imdbid-tt0000001]")
 
-        # The summary line carries confidence, pairing count and how many of those pairings name a
-        # title, the chosen page and release, the category tally and the folder.
-        self.assertTrue(messages[-1].startswith("analysis: confidence medium; 2/2 title(s) paired, 2 named;"))
+        # The summary line leads with how many titles the match named for us, then the paired count,
+        # the chosen page and release, the category tally and the folder.
+        self.assertTrue(messages[-1].startswith("analysis: confidence medium; 2/2 title(s) named, 2/2 paired;"))
         self.assertIn("page 'Test Movie' (2020)", messages[-1])
         self.assertIn("folder 'Test Movie (2020) [imdbid-tt0000001]'", messages[-1])
+
+    def test_an_alias_chain_page_names_the_work_with_its_first_name(self):
+        # A DVDCompare page title carries its whole AKA chain; the work info, the folder and the
+        # summary default to the page's own name, leaving the chain to the combos and any edit.
+        catalog = _FakeCatalog(
+            search_results=(
+                SearchResult(title="Test Movie AKA Alias One", url="", film_id=1, year=2020, disc_format="Blu-ray"),
+            ),
+            films={1: _film_page(title="Test Movie AKA Alias One AKA Alias Two")},
+        )
+        analysis, messages = self._run(catalog=catalog, thediscdb=_FakeDiscDb())
+
+        assert analysis.work is not None
+        self.assertEqual(analysis.work.title, "Test Movie")
+        self.assertEqual(analysis.naming.folder, "Test Movie (2020) [imdbid-tt0000001]")
+        self.assertIn("page 'Test Movie' (2020)", messages[-1])
+        self.assertNotIn("Alias", messages[-1])
 
     def test_precision_identity_wins_over_a_conflicting_film_page(self):
         # The Street Fighter ISO case: the search placed the disc on a page whose title merely
@@ -257,7 +276,7 @@ class AnalyzeDiscTests(unittest.TestCase):
 
         assert analysis.match is not None
         self.assertEqual(analysis.match.confidence, CONF_HIGH)
-        self.assertTrue(messages[-1].startswith("analysis: confidence high; 2/2 title(s) paired, 0 named;"))
+        self.assertTrue(messages[-1].startswith("analysis: confidence high; 0/2 title(s) named, 2/2 paired;"))
 
     def test_thediscdb_failure_does_not_sink_the_analysis(self):
         catalog = _FakeCatalog(
@@ -278,6 +297,138 @@ class AnalyzeDiscTests(unittest.TestCase):
         self._run(source="disc:0", catalog=_FakeCatalog(), thediscdb=thediscdb)
         self.assertEqual(len(thediscdb.calls), 1)
         self.assertIsNone(thediscdb.calls[0][1])
+
+    def test_on_progress_reports_the_lookup_stages(self):
+        # The multi-second catalog phase reports a stage line as it runs, so the UI never looks
+        # frozen between the scan landing and the analysis arriving.
+        catalog = _FakeCatalog(
+            search_results=(SearchResult(title="Test Movie", url="", film_id=1, year=2020, disc_format="Blu-ray"),),
+            films={1: _film_page()},
+        )
+        stages: List[str] = []
+        analyze_disc(
+            "disc:0",
+            _titles(),
+            catalog=catalog,
+            thediscdb=_FakeDiscDb(),
+            on_progress=stages.append,
+        )
+        self.assertTrue(any("TheDiscDB" in stage for stage in stages))
+        self.assertTrue(any("Searching DVDCompare" in stage for stage in stages))
+        self.assertTrue(any("Fetching film page 1" in stage for stage in stages))
+
+    def test_selection_pins_the_match_and_skips_the_search(self):
+        # The user's page pick re-runs the pipeline without a search: the pinned page is fetched
+        # directly and the earlier search's candidates carry into the result.
+        first = _film_page(film_id=1, title="First Movie")
+        second = _film_page(film_id=2, title="Second Movie")
+        candidates = (
+            SearchResult(title="First Movie", url="", film_id=1, year=2020, disc_format="Blu-ray"),
+            SearchResult(title="Second Movie", url="", film_id=2, year=2020, disc_format="Blu-ray"),
+        )
+        catalog = _FakeCatalog(list(candidates), {1: first, 2: second})
+
+        analysis, _ = self._run(
+            catalog=catalog,
+            thediscdb=_FakeDiscDb(),
+            selection=MatchSelection(page_id=2),
+            candidates=candidates,
+            precision=(),
+        )
+
+        self.assertEqual(catalog.searches, [])
+        self.assertEqual(catalog.fetched, [2])
+        assert analysis.match is not None
+        self.assertEqual(analysis.match.film.film_id, 2)
+        self.assertEqual(analysis.match.candidates, candidates)
+
+    def test_given_precision_skips_the_lookup_entirely(self):
+        # A re-match reuses the scan's earlier precision hit: an empty tuple means "no precision
+        # layer, do not look one up", and a given winner is applied as-is.
+        catalog = _FakeCatalog(
+            search_results=(SearchResult(title="Test Movie", url="", film_id=1, year=2020, disc_format="Blu-ray"),),
+            films={1: _film_page()},
+        )
+        thediscdb = _FakeDiscDb(item=_item())
+        winner = TheDiscDbMatch(
+            item=_item(),
+            release=DiscDbRelease(title="Precision Movie", slug="test", year=2019, discs=()),
+            disc=DiscDbDisc(name="Disc 1", format="4K", content_hash="abc", titles=()),
+            found_by=FOUND_BY_FINGERPRINT,
+            pairings=(),
+            exact_size_hits=0,
+        )
+
+        analysis, _ = self._run(catalog=catalog, thediscdb=thediscdb, precision=(winner,))
+
+        self.assertEqual(thediscdb.calls, [])
+        assert analysis.match is not None
+        self.assertIs(analysis.match.precision, winner)
+
+    def test_scan_id_keeps_the_scan_identity(self):
+        # A re-match passes the scan's own id so its titles keep their scan_local_keys; a fresh id
+        # would renumber every key and orphan the reused precision pairings.
+        catalog = _FakeCatalog(
+            search_results=(SearchResult(title="Test Movie", url="", film_id=1, year=2020, disc_format="Blu-ray"),),
+            films={1: _film_page()},
+        )
+        analysis, _ = self._run(catalog=catalog, thediscdb=_FakeDiscDb(), scan_id="fixed-scan")
+        self.assertEqual(analysis.facts.scan_id, "fixed-scan")
+        self.assertEqual(
+            [title.scan_local_key for title in analysis.facts.titles],
+            ["fixed-scan:0", "fixed-scan:1"],
+        )
+
+    def test_thediscdb_selection_matches_on_the_pairing_alone(self):
+        # The user chose the TheDiscDB match: no page is fetched and no search runs. The bare
+        # none-match result is lifted by the reused precision pairings — keyed by this scan's id —
+        # into a full high-confidence hit with no film page at all.
+        catalog = _FakeCatalog()  # nothing to search or fetch
+        winner = TheDiscDbMatch(
+            item=_item(),
+            release=DiscDbRelease(title="Precision Movie", slug="test", year=2019, discs=()),
+            disc=DiscDbDisc(name="Disc 1", format="4K", content_hash="abc", titles=()),
+            found_by=FOUND_BY_FINGERPRINT,
+            pairings=(
+                TitlePairing(
+                    scan_local_key="fixed:0", discdb_title=_discdb_row(0, "The Movie"), matched_by=PAIRED_BY_SIZE
+                ),
+                TitlePairing(
+                    scan_local_key="fixed:1", discdb_title=_discdb_row(1, "Making Of"), matched_by=PAIRED_BY_SIZE
+                ),
+            ),
+            exact_size_hits=2,
+        )
+
+        analysis, _ = self._run(
+            catalog=catalog,
+            thediscdb=_FakeDiscDb(),
+            selection=MatchSelection(thediscdb=True),
+            precision=(winner,),
+            scan_id="fixed",
+        )
+
+        self.assertEqual(catalog.searches, [])
+        self.assertEqual(catalog.fetched, [])
+        assert analysis.match is not None
+        self.assertIsNone(analysis.match.film)
+        self.assertIs(analysis.match.precision, winner)
+        self.assertEqual(analysis.match.confidence, CONF_HIGH)
+
+
+def _discdb_row(index, description):
+    """One TheDiscDB title row for a pairing: the per-title identity the precision layer pairs to."""
+    return DiscDbTitle(
+        index=index,
+        source_file="00800.mpls",
+        segment_map="",
+        duration_seconds=7200,
+        size_bytes=None,
+        item_type="movie",
+        description=description,
+        season=None,
+        episode=None,
+    )
 
 
 if __name__ == "__main__":

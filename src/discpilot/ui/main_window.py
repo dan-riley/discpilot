@@ -33,6 +33,7 @@ from PySide6.QtWidgets import (
     QFileDialog,
     QGroupBox,
     QHBoxLayout,
+    QHeaderView,
     QLabel,
     QLineEdit,
     QMainWindow,
@@ -50,8 +51,10 @@ from PySide6.QtWidgets import (
 
 from discpilot.analysis import DiscAnalysis
 from discpilot.application.worker import EngineWorker, RipRequest
+from discpilot.catalog.base import SearchResult
+from discpilot.catalog.thediscdb import TheDiscDbMatch
 from discpilot.classify import MAIN_FEATURE, SKIP, TitleAssessment
-from discpilot.matcher import MatchCandidate
+from discpilot.matcher import MatchCandidate, MatchSelection, first_title
 from discpilot.naming import (
     DiscNaming,
     NameProposal,
@@ -136,6 +139,18 @@ _HOVER_COLOR = QColor("#e8eef5")
 _BASE_COLOR = QColor("#ffffff")
 # Set the baseline for the first column
 _DEFAULT_COLUMN0_WIDTH = 250
+
+# The release combo's fixed width: wide enough for the longest mainstream release names to read
+# almost in full, so the combo holds one width across discs and matches instead of resizing with
+# its contents; longer names ellipsize in the closed combo and read in full in the drop-down.
+_RELEASE_COMBO_WIDTH = 360
+
+# Sentinel page_combo itemData for the TheDiscDB entry: picking it re-matches on the TheDiscDB
+# pairing alone (no film page), so it carries a marker instead of a film_id.
+_THEDISCDB_ITEM = "thediscdb"
+# Sentinel page_combo itemData for the combined-match entry: the default matching that rolls the
+# precision layer and the DVDCompare funnel together; picking it re-runs that matching.
+_COMBINED_ITEM = "combined"
 
 
 def band_left(tree: "QTreeWidget", row_rect) -> int:
@@ -590,6 +605,7 @@ def _overwrite_message(existing: List[str]) -> str:
 class MainWindow(QMainWindow):
     scan_requested = Signal(str)
     rip_requested = Signal(object)
+    rematch_requested = Signal(object)
     shutdown_requested = Signal()
 
     def __init__(self, auto_scan_drives: bool = True, settings_path: Optional[Path] = None) -> None:
@@ -612,6 +628,16 @@ class MainWindow(QMainWindow):
         # True while _show_analysis writes proposed names into the rows: those writes are the
         # analysis speaking, not the user editing, so they record no decisions
         self._applying_analysis = False
+        # True while the selection combos are populated programmatically, so the fill does not read
+        # as the user picking a new page or release
+        self._applying_selection = False
+        # The pick the current analysis was re-matched on: the page combo stands at it. None — a
+        # fresh scan — stands at the combined entry, the default matching.
+        self._pick: Optional[MatchSelection] = None
+        # The scan's TheDiscDB hit, outliving the analyses that ride under it: a pinned-page result
+        # carries no precision of its own, but the dropdown's TheDiscDB entry stays the disc's hit.
+        # A fresh scan clears it.
+        self._precision: Optional[TheDiscDbMatch] = None
         self._close_requested = False
         self._allow_close = False
         self._auto_scan_drives = auto_scan_drives
@@ -661,7 +687,10 @@ class MainWindow(QMainWindow):
         layout.addLayout(output_row)
 
         # The work's name over every title: the detected main-feature name, editable. Changing it
-        # re-renders the library folder and every row still standing at its proposal.
+        # re-renders the library folder and every row still standing at its proposal. The two
+        # combos beside it are the manual movie/release selection: the page combo appears whenever
+        # a DVDCompare page or a TheDiscDB entry exists to compare against the combined match, and
+        # picking one re-matches against it.
         movie_row = QHBoxLayout()
         movie_row.addWidget(QLabel("Movie"))
         self.movie_edit = QLineEdit()
@@ -670,14 +699,39 @@ class MainWindow(QMainWindow):
             "The detected movie name; editing it renames the library folder and the main feature's proposed names."
         )
         self.movie_edit.setEnabled(False)
+        self.movie_edit.setMinimumWidth(180)
         self.movie_edit.editingFinished.connect(self._movie_name_edited)
-        movie_row.addWidget(self.movie_edit, 1)
+        movie_row.addWidget(self.movie_edit)
+        self.page_combo = QComboBox()
+        self.page_combo.setToolTip(
+            "What the disc matches: the combined match (the default, rolling TheDiscDB and the "
+            "DVDCompare funnel together), the TheDiscDB pairing alone, or a DVDCompare film page; "
+            "pick another to re-match the disc against it."
+        )
+        # The row's stretch item: the page combo takes whatever width the window leaves, so the row
+        # spans the window at any width and the title selection gets the room. The floor keeps a
+        # long matched title from widening the row's minimum — and the window with it — while the
+        # full title stays in the item and the tooltip.
+        self.page_combo.setMinimumWidth(160)
+        self.page_combo.currentIndexChanged.connect(self._page_chosen)
+        self.page_combo.setVisible(False)
+        movie_row.addWidget(self.page_combo, 1)
+        self.release_combo = QComboBox()
+        self.release_combo.setToolTip(
+            "The release on the film page the titles paired against; pick another to re-match against it."
+        )
+        self.release_combo.setFixedWidth(_RELEASE_COMBO_WIDTH)
+        self.release_combo.currentIndexChanged.connect(self._release_chosen)
+        self.release_combo.setVisible(False)
+        movie_row.addWidget(self.release_combo)
         layout.addLayout(movie_row)
 
         self.title_tree = QTreeWidget()
         # Source and output filename live in the Details panel, not the tree.
         self.title_tree.setColumnCount(5)
         self.title_tree.setHeaderLabels(["Name", "Track / detail", "Chapters", "Duration", "Size"])
+        self.title_tree.header().setStretchLastSection(False)
+        self.title_tree.header().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         # The delegate paints every row background itself with uniform colors; keep the tree's
         # alternating rows off so the style does not layer a second shade underneath.
         self.title_tree.setAlternatingRowColors(False)
@@ -739,6 +793,9 @@ class MainWindow(QMainWindow):
         layout.addLayout(action_row)
 
         self.status_label = QLabel("Ready. Enter a MakeMKV source and scan.")
+        # A long matched title or stage line wraps within the window instead of setting a minimum
+        # width the window would grow to; the analysis summary stays readable at any width.
+        self.status_label.setWordWrap(True)
         layout.addWidget(self.status_label)
         self.progress_bar = QProgressBar()
         self._init_progress_bar()
@@ -764,6 +821,7 @@ class MainWindow(QMainWindow):
         self._worker.naming_style = self._settings.resolved_style()
         self.scan_requested.connect(self._worker.scan, Qt.ConnectionType.QueuedConnection)
         self.rip_requested.connect(self._worker.rip, Qt.ConnectionType.QueuedConnection)
+        self.rematch_requested.connect(self._worker.rematch, Qt.ConnectionType.QueuedConnection)
         self.shutdown_requested.connect(self._worker.shutdown, Qt.ConnectionType.QueuedConnection)
         self._worker.drives_listed.connect(self._drives_listed)
         self._worker.scan_completed.connect(self._show_titles)
@@ -773,6 +831,7 @@ class MainWindow(QMainWindow):
         self._worker.operation_finished.connect(self._operation_finished)
         self._worker.message_received.connect(self._append_message)
         self._worker.progress_changed.connect(self._show_progress)
+        self._worker.analysis_progress.connect(self._analysis_stage)
         self._worker.shutdown_complete.connect(self._thread.quit)
         self._thread.finished.connect(self._thread_stopped)
         self._thread.start()
@@ -833,9 +892,12 @@ class MainWindow(QMainWindow):
         # Decisions attach to one scan: a new scan starts a new session, dropping the old verdicts.
         self._review = None
         self._analysis = None
+        # The TheDiscDB hit attaches to one scan too: the next scan looks the layer up anew.
+        self._precision = None
         self._set_naming(None)
         self.movie_edit.clear()
         self.movie_edit.setEnabled(False)
+        self._clear_selection_combos()
         self._suppress_progress = False
         self._reset_progress()
         self.status_label.setText("Scanning {}…".format(source))
@@ -1063,6 +1125,13 @@ class MainWindow(QMainWindow):
         titles by a scan id of its own that the pane never sees. A rescan rebuilds the rows and so
         drops the old analysis with them.
         """
+        # The analysis's catalog lookups are over: the busy bar stands down.
+        self._reset_progress()
+        # The scan's TheDiscDB hit is retained across the analyses that ride under it: a pinned-page
+        # result carries none, yet the dropdown's TheDiscDB entry stays the disc's own hit.
+        if analysis.match is not None and analysis.match.precision is not None:
+            self._precision = analysis.match.precision
+        self._populate_selection_combos(analysis)
         keys = {title.make_mkv_number: title.scan_local_key for title in analysis.facts.titles}
         assessments = {assessment.scan_local_key: assessment for assessment in analysis.assessments}
         # Settings changed while the scan ran leave the analysis under the old style: the rows
@@ -1149,6 +1218,133 @@ class MainWindow(QMainWindow):
         Other rows the user decided keep their text."""
         self._rerender_naming()
 
+    # -- movie/release selection -------------------------------------------------------------------
+
+    @Slot(str)
+    def _analysis_stage(self, stage: str) -> None:
+        """One line of the catalog lookups' progress: the status label plus a busy bar, so the
+        multi-second TheDiscDB/DVDCompare phase after a scan never reads as a frozen window."""
+        self.status_label.setText(stage)
+        self.progress_bar.setRange(0, 0)
+        self.progress_bar.setFormat("")
+
+    def _populate_selection_combos(self, analysis: DiscAnalysis) -> None:
+        """Fill the Movie row's page and release combos from the analysis, and show them only when
+        the analysis left a choice to compare: the TheDiscDB entry beside the pages, or more than
+        one page, or two or more releases on the page it matched.
+
+        The page combo leads with the combined match — the default matching that rolls the precision
+        layer and the DVDCompare funnel together — then the TheDiscDB entry when the scan's retained
+        hit names one (the entry survives a page pin: the pinned result carries no precision but the
+        disc's hit is still the disc's), then the candidate film pages. It stands at the pick that
+        produced this analysis, so a pinned source's raw result and the combined match sit one click
+        apart for comparison. The release combo stands at the release the analysis settled on. The
+        search titles already carry their year (and often their format), so the page label is the
+        title as-is; appending either would double it.
+        """
+        match = analysis.match
+        candidates: Dict[int, SearchResult] = {}
+        for candidate in match.candidates if match is not None else ():
+            if candidate.film_id is not None:
+                candidates.setdefault(candidate.film_id, candidate)
+        releases = match.film.releases if match is not None and match.film is not None else ()
+        matched_release = match.release.name if match is not None and match.release is not None else None
+        precision = self._precision
+        precision_title = precision.item.title if precision is not None else ""
+        self._applying_selection = True
+        try:
+            self.page_combo.clear()
+            self.page_combo.addItem("Combined match", _COMBINED_ITEM)
+            if precision is not None and precision_title:
+                label = "TheDiscDB: {:s}".format(precision_title)
+                if precision.item.year:
+                    label += " ({:d})".format(precision.item.year)
+                self.page_combo.addItem(label, _THEDISCDB_ITEM)
+            for film_id, candidate in candidates.items():
+                self.page_combo.addItem(candidate.title, film_id)
+            self.page_combo.setCurrentIndex(self._pick_index())
+            # Even a single page is worth offering: the user compares the combined match against
+            # the page's raw result. Nothing but the combined entry alone hides the combo.
+            self.page_combo.setVisible(bool(precision_title) or bool(candidates))
+
+            self.release_combo.clear()
+            for release in releases:
+                self.release_combo.addItem(release.name, release.name)
+            chosen = self.release_combo.findData(matched_release)
+            self.release_combo.setCurrentIndex(chosen if chosen >= 0 else 0)
+            self.release_combo.setVisible(len(releases) > 1)
+        finally:
+            self._applying_selection = False
+
+    def _pick_index(self) -> int:
+        """Where the page combo stands: the pick that produced the current analysis — a TheDiscDB
+        pick at its entry, a page pick at its page — else the combined entry, the default matching."""
+        pick = self._pick
+        if pick is not None and pick.thediscdb:
+            chosen = self.page_combo.findData(_THEDISCDB_ITEM)
+        elif pick is not None and pick.page_id is not None:
+            chosen = self.page_combo.findData(pick.page_id)
+        else:
+            chosen = self.page_combo.findData(_COMBINED_ITEM)
+        return chosen if chosen >= 0 else 0
+
+    def _clear_selection_combos(self) -> None:
+        self._pick = None
+        self._applying_selection = True
+        try:
+            self.page_combo.clear()
+            self.page_combo.setVisible(False)
+            self.release_combo.clear()
+            self.release_combo.setVisible(False)
+        finally:
+            self._applying_selection = False
+
+    @Slot(int)
+    def _page_chosen(self, index: int) -> None:
+        """The user picked a different catalog entry: the combined match (re-run the default
+        matching), the TheDiscDB pairing alone, or a DVDCompare film page — re-match against it."""
+        if self._applying_selection or index < 0:
+            return
+        data = self.page_combo.itemData(index)
+        if data == _COMBINED_ITEM:
+            self._start_rematch(MatchSelection())
+        elif data == _THEDISCDB_ITEM:
+            self._start_rematch(MatchSelection(thediscdb=True))
+        elif isinstance(data, int):
+            self._start_rematch(MatchSelection(page_id=data))
+
+    @Slot(int)
+    def _release_chosen(self, index: int) -> None:
+        """The user picked a different release: on the combined entry it biases the combined
+        match's release choice; on a film page it re-pairs against that release alone."""
+        if self._applying_selection or index < 0:
+            return
+        release = self.release_combo.itemData(index)
+        if release is None:
+            return
+        data = self.page_combo.currentData()
+        if data == _COMBINED_ITEM:
+            self._start_rematch(MatchSelection(release=str(release)))
+        elif isinstance(data, int):
+            self._start_rematch(MatchSelection(page_id=data, release=str(release)))
+
+    def _start_rematch(self, selection: MatchSelection) -> None:
+        """Run the pipeline on the user's pick; the new analysis lands through `_show_analysis`
+        like any other, and the page combo stands at the pick it was run on."""
+        if selection.thediscdb:
+            self.status_label.setText("Re-matching against the TheDiscDB pairing…")
+        elif selection.page_id is not None:
+            self.status_label.setText("Re-matching against film page {:d}…".format(selection.page_id))
+        elif selection.release is not None:
+            self.status_label.setText(
+                "Re-running the combined match, release '{:s}' preferred…".format(selection.release)
+            )
+        else:
+            self.status_label.setText("Re-running the combined match…")
+        self._pick = selection
+        self._set_busy(True)
+        self.rematch_requested.emit(selection)
+
     def _refresh_rows_for_naming(self) -> None:
         """Put the current naming into the rows: every row's analysis pairs, the Name field of every
         row whose decision is still the proposal's, and an edited main feature re-parsed around the
@@ -1192,15 +1388,27 @@ class MainWindow(QMainWindow):
             self._applying_analysis = False
 
     def _update_analysis_status(self) -> None:
-        """The status line's analysis summary, carrying the current naming's library folder."""
+        """The status line's analysis summary: what the scan matched — the page and release the
+        titles stand under, so a re-match's pick shows without opening the log — and the folder."""
         if self._analysis is None:
             return
+        info: List[str] = []
+        match = self._analysis.match
+        if match is not None:
+            if match.film is not None and match.film.title:
+                matched = "Matched '{:s}'".format(first_title(match.film.title))
+                if match.film.year:
+                    matched += " ({:d})".format(match.film.year)
+                if match.release is not None:
+                    matched += ", release '{:s}'".format(match.release.name)
+                info.append(matched)
+            elif match.precision is not None and match.precision.item.title:
+                info.append("Matched TheDiscDB '{:s}'".format(match.precision.item.title))
+        info.append("{:d} title(s) classified".format(self._classified_count))
         folder = self._naming.folder if self._naming is not None else ""
-        self.status_label.setText(
-            "Analysis complete. {:d} title(s) classified{:s}.".format(
-                self._classified_count, "; folder '{}'".format(folder) if folder else ""
-            )
-        )
+        if folder:
+            info.append("folder '{:s}'".format(folder))
+        self.status_label.setText("Analysis complete. " + "; ".join(info) + ".")
 
     def _details_for(self, item: QTreeWidgetItem) -> Tuple[Tuple[str, str], ...]:
         """The item's detail pairs, led by the live Name so edits show up immediately, with the derived
@@ -1340,6 +1548,9 @@ class MainWindow(QMainWindow):
     @Slot()
     def _operation_finished(self) -> None:
         self._set_busy(False)
+        if self.progress_bar.maximum() == 0:
+            # The analysis marquee ended without an analysis landing (a failure or a cancel).
+            self._reset_progress()
         if self._close_requested:
             self.shutdown_requested.emit()
         self._update_actions()
@@ -1529,6 +1740,9 @@ class MainWindow(QMainWindow):
         self.browse_button.setEnabled(not busy)
         self.settings_button.setEnabled(not busy)
         self.title_tree.setEnabled(not busy)
+        # The selection combos only carry a choice while an analysis stands to re-match against.
+        self.page_combo.setEnabled(not busy and self._analysis is not None)
+        self.release_combo.setEnabled(not busy and self._analysis is not None)
         self.select_all_button.setEnabled(not busy and self._has_scan)
         self.select_none_button.setEnabled(not busy and self._has_scan)
         self.expand_all_button.setEnabled(not busy and self._has_scan)

@@ -29,7 +29,10 @@ under the analysis's library folder with the proposed stems, one engine job per 
 folder — and the 2026-12-18 simplification that makes collision handling one behavior: dedupe
 by title number, and overwrite existing files after one confirmation. The naming
 customization knobs on the three presets (2026-12-18, step 12's entry) are built end to end —
-the headless knobs and the settings-dialog controls with the live preview. Of step 8 only
+the headless knobs and the settings-dialog controls with the live preview — followed by the
+movie/release selection on the Movie row and the analysis progress reporting (both 2026-12-19,
+step 12's entries): the user can correct a wrong page or release pick and re-match against it,
+and the catalog phase after a scan reports its stage instead of sitting still. Of step 8 only
 cross-session linking remains.
 
 ## Context
@@ -560,7 +563,8 @@ with `tests/test_fingerprint.py`, and `catalog/thediscdb.py` with
 `settings.py` with `tests/test_settings.py` plus `ui/settings_dialog.py` with
 `tests/test_settings_dialog.py` and `tests/test_settings_wiring.py` (step 12),
 `tests/test_rip_wiring.py` (the step 12 follow-up), and `paths.py` with
-`tests/test_paths.py` (the portable data directory, 2026-12-18).
+`tests/test_paths.py` (the portable data directory, 2026-12-18), plus
+`tests/test_selection_wiring.py` (the Movie row's selection combos, 2026-12-19).
 
 Modified: `engine/adapter.py` (parsed numerics + structured track facts),
 `application/worker.py` (catalog + analysis slots on the existing QThread),
@@ -1117,6 +1121,102 @@ functions.
     before it reaches the field. Known edge: switching the separator between edits can drop a
     typed label, the re-parse only knowing the new style's opener.
 
+    **Movie/release selection (2026-12-19).** The manual "which movie should this match" pick the
+    Movie-field entry predicted has landed: the Movie row carries two combos beside the field —
+    the match entries, and the releases on the matched page. The page combo appears whenever there
+    is something to compare against the combined match: at least one DVDCompare page — even a lone
+    one, the raw page result worth picking — or a TheDiscDB entry. The page combo leads with the
+    combined match: the default matching that rolls the TheDiscDB precision layer and the
+    DVDCompare funnel together for one best result.
+    When the precision layer hit, its entry follows the combined one, so a disc TheDiscDB knows can
+    be re-matched on its pairing alone (no film page); then come the DVDCompare candidate pages —
+    found by a search that survives edition words in the disc's label: a full query that finds
+    nothing (labels carry "Remastered" or "Extended Cut" that no page title contains) retries with
+    the tail dropped one word at a time, keeping an edition-laden disc on its film's pages.
+    The entries are four shapes of pick (`matcher.MatchSelection`): the combined match re-runs the
+    full matching, TheDiscDB pairings dominant per title on a hit; a pinned page stands alone — the
+    page fetched directly and paired with no search, no ranking and no precision layer, so the raw
+    source result can be compared against the combined match (a page that no longer exists a
+    none-match, the pick cited in the evidence); TheDiscDB re-matches on the pairing alone; and a
+    release pick biases the combined match — the funnel re-runs with that release's listing chosen
+    where the page lists it, while the runtime evidence still decides per title, so the combined
+    result can settle on the same match whatever the bias. A release pick under a pinned page
+    instead re-pairs against that release alone. The re-match reuses the
+    scan's titles, the scan's TheDiscDB hit and the scan's own id — the hit riding on the worker
+    across re-matches rather than on the last analysis, because a pinned-page result carries no
+    precision of its own and reading it from there would erase the scan's hit after one pin — and
+    the page combo's TheDiscDB entry fills from the same retained hit, so the entry survives a page
+    pin (the pinned result stands alone, but the entry is the disc's hit) until a fresh scan clears
+    it. `analyze_disc`'s `precision`
+    parameter applies a given layer as-is and an empty one skips the lookup entirely, and `scan_id`
+    keeps the identity the precision pairings are keyed by, so a fresh id would drop every pairing —
+    so it is one page fetch, cached from the first analysis when the page was already fetched, plus
+    local pairing, classification and naming; the new analysis lands through the same path as any
+    scan's, re-seeding the Movie field and the rows. Display fixes sharpened the row: DVDCompare
+    search titles already carry their year (and often their format), so the page label is the title
+    as-is rather than appending a second year; the adapter collapses the irregular space/tab runs
+    dvdcompare.net's HTML leaves in every text field, so the combo labels and the status text read
+    evenly; the page combo's width cap doubled, the first cap proving too small for the entries,
+    and the cap came off entirely — the page combo is the row's only stretch item now, uncapped, so
+    it takes whatever width the window leaves and the row spans the window at any width; the
+    release combo holds one fixed width, 360px — a little under the natural width of the longest
+    mainstream release names — so it stops resizing with its contents across discs and matches,
+    longer names ellipsizing in the closed combo and reading in full in the drop-down; the Movie
+    field carries no cap — half the row's old field is plenty for a movie name — but keeps a floor,
+    180px: a long page-combo title's size hint would otherwise starve it, the page combo yielding
+    first; the row ends in no stretch, the page combo absorbing the row's whole leftover so the gap
+    never lands between the Movie label and the field. The window stopped expanding on its own: the
+    status line wraps, the page combo's floor keeps a long title from setting the window's minimum,
+    and the tree's Name column stretches to whatever width the window leaves (the tree's minimum
+    dropping to its four fixed columns, and the header's last-section stretch off — with it on,
+    Size stretched too and the two columns split the leftover, halving the Name column), so long
+    DVDCompare titles elide or wrap instead of setting a minimum the window grows to — remembering
+    the user's window size across launches is a future change (roadmap). The summary line now leads with
+    the named count — "X/X title(s) named, X/X paired" — because that is the number that answers
+    "how many titles are named for us", the paired count trailing as the page-relative figure it
+    is. A re-match's pick had to read as honored: the status line names what the scan matched — the
+    page and release the titles stand under — beside the classified count and the folder. A DVDCompare
+    page title's "AKA" alias chain shows in the combos in full, but the work name, the folder, the
+    proposed names and the status line default to the page's own name — the part before the first
+    alias (`matcher.first_title`) — leaving another name to the user, who picks it from the combos
+    or types it into the Movie field. What the
+    chain tests pin down (`ReleaseChainTests` in `tests/test_selection_wiring.py`, the real pipeline
+    over local fakes): a release pick under the combined entry lands end to end — the re-run funnel
+    prefers the chosen release, pairs against its listing, and the window stands under it — and when
+    the TheDiscDB layer hit, its pairings replace every title's selected match under any bias, so
+    the names, the match rows and the confidence stand as the precision layer's. That dominance in
+    the combined match is by design: TheDiscDB paired the disc's own content exactly, so its record
+    is the disc's identity and no DVDCompare release improves on it — which is exactly why a pinned
+    page skips the layer: its raw result, names included, is what the user is comparing.
+    `tests/test_matcher.py`'s manual-selection cases, `tests/test_analysis.py`'s
+    selection/precision cases, `tests/test_worker_analyze.py`'s rematch cases and
+    `tests/test_selection_wiring.py` cover the four pick shapes, the skipped lookups, the combined
+    entry, the combos and — end to end over the real pipeline — a pick's re-render and the
+    precision layer's dominance under a bias. A search for a title the catalog never returned is
+    not part of this — the Movie field renames, it does not re-search.
+
+    **Runtime pairing tolerance (2026-12-19).** The pairing's runtime tolerance was a flat 120
+    seconds — right for a two-hour feature, where two minutes is a rounding error, but it paired a
+    23-second stub to a 94-second extra: 71 seconds of slack sat inside the bound while being more
+    than three times the stub's own length. The Windows pass saw it on the 4K disc of a two-disc
+    set: the page lists no playlists for the 4K disc and files the extras under the 1080p disc, so
+    the scan pairs against whichever disc of the release fits its titles — by design, the extras
+    being the same content and the evidence citing the disc — and the flat bound was forcing bad
+    pairs across that listing. The tolerance is now also a fraction of the feature's own runtime
+    (a quarter of it): a delta must sit within the absolute bound and within the fraction, so a
+    short feature pairs only at a near length while a long feature keeps the old behaviour. The
+    same guard covers the sibling rescue, so a stub is not rescued from a longer sibling feature
+    either. `tests/test_matcher.py`'s runtime-ratio cases cover both paths.
+
+    **Analysis progress (2026-12-19).** The catalog phase after a scan — the TheDiscDB lookup and
+    the DVDCompare search and page fetches, seconds of paced requests — used to leave the window
+    looking frozen between the scan landing and the analysis arriving. It now reports a stage line
+    as it runs ("Checking TheDiscDB…", 'Searching DVDCompare for "…"…', "Fetching film page …"):
+    `analyze_disc`'s `on_progress` and `match_disc`'s `report` carry them to the worker's new
+    `analysis_progress` signal, which the window shows on the status label with the progress bar in
+    its busy (indeterminate) state until the analysis lands or the operation ends. The scan's
+    engine progress is untouched.
+
     Edition, for when the cut-selection work lands (2026-12-18): the edition matters most
     when a disc carries more than one cut — two more main features — and the knob ships inert
     until something fills `WorkInfo.edition`. Sources to investigate then: TheDiscDB's item
@@ -1158,3 +1258,4 @@ Windows checkpoints per step:
 | 11 review in the Name field | yes | run the app, scan a disc — the Name column shows the proposed names; click one to edit it, and a multi-candidate title's editor offers a dropdown of the ranked match labels with their runtimes ("Credits (0:56)") — picking one saves the label without the runtime suffix — unnamed TheDiscDB pairings left out; keep/review titles arrive checked and skip-recommended ones arrive unchecked; then rip and confirm the files carry the names the field showed |
 | 12 settings + rip wiring | yes — the acceptance milestone (built 2026-12-17, simplified 2026-12-18, awaiting the Windows pass) | full scan → review in the field → rip, with the settings dialog on Windows/MakeMKV 1.18.4: open Settings…, change the server style — with a scan on screen the library folder in the status line and the "Output path" rows follow the new preset at once, no re-scan (built 2026-12-18), and the rip files under it; rename the main feature's Name — the "Output path" keeps the year and id right after the title while the library folder stays put, including when the edit carries a separator label ("Movie - Theatrical Cut" lands the label after the id, so the file still begins with the folder's name); edit the Movie field — the status line's folder, the "Output path" rows and the Names of the untouched main feature and the unnamed extras follow the new title, an edited main feature's row keeping its typed label under the new name ("… - Theatrical Cut" stands after the rename) while edited extras and kept-original rows keep their text; rip the same disc a second time over the same output folder — the second rip asks before overwriting (the count and the first few filenames appear; Yes replaces them, No cancels); then confirm the settings survive a restart |
 | 12 naming customization | yes (built 2026-12-18) | Settings… → Naming: toggle the attribute checkboxes, pick a label separator (hyphen/dot/brackets/braces) and the Extras folder choice (including "Folder and suffix") and watch the three aligned preview rows change with them; open Settings with no output folder picked and confirm OK accepts (the field seeds the default); with a scan on screen, accept — the library folder and rows re-render at once under the new knobs (no re-scan): the folder stays year+id only while the file names carry them (resolution/audio tags appear only when checked), and the rip files under the new layout; switch the server style and confirm the id-tag format, separator and knobs follow the preset; confirm the pins survive a restart |
+| 12 selection + progress | yes (built 2026-12-19) | scan a disc — during the analysis the status line reports each lookup stage ("Checking TheDiscDB…", the DVDCompare search, each page fetch) with the progress bar busy instead of sitting still, and the message log's summary line leads with how many titles were named; the Movie row's page combo leads with the combined match — the default matching rolling TheDiscDB and the DVDCompare funnel into one best result — then the TheDiscDB entry (on a hit) and the candidate pages — shown whenever there is a page or TheDiscDB entry to compare against the combined match, a lone page included — each page label showing its year once, and the release combo stays for the combined and pinned matches — pick an entry and the re-match re-runs on it: a pinned page lands on that page's raw result alone (no precision layer riding on top, so the raw source result compares against the combined match), TheDiscDB lands on its pairing alone, and a release pick under the combined entry biases the funnel toward that release with the runtime evidence still deciding — the status line and the log name what the scan matched, and the titles, the Movie field, the library folder and the names re-render under it, and the rip files under it. What a release pick does not change when TheDiscDB hit under the combined match: the names come from the precision pairing and stand across releases — the pick shows in the status line, the log and the combo's position, not in the names. A page title's AKA alias chain shows in the combos in full, but the work name, folder, proposed names and status line default to the page's own name. The Movie row spans the window — the page combo its uncapped stretch item — and the Movie field keeps a floor so a long page title cannot starve it, the TheDiscDB dropdown entry survives a page pin — the scan's hit rides the worker across re-matches — until a fresh scan, and the runtime pairing tolerance is also a quarter of the feature's own length, so a short stub never bridges to a longer extra |

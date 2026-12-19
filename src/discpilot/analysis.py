@@ -10,14 +10,14 @@ import uuid
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Callable, Dict, List, Optional, Sequence, Tuple
 
-from .catalog.base import CatalogError, CatalogSource
+from .catalog.base import CatalogError, CatalogSource, SearchResult
 from .catalog.cache import FileCache, default_cache_dir
 from .catalog.dvdcompare import DvdCompareCatalog
 from .catalog.thediscdb import TheDiscDbCatalog, TheDiscDbMatch
 from .classify import TitleAssessment, classify_disc
 from .discinfo import DiscFacts, disc_facts
 from .fingerprint import fingerprint_disc
-from .matcher import DiscMatch, match_disc
+from .matcher import DiscMatch, MatchSelection, first_title, match_disc
 from .naming import JELLYFIN, DiscNaming, NamingStyle, WorkInfo, propose_names
 
 if TYPE_CHECKING:
@@ -53,6 +53,11 @@ def analyze_disc(
     style: Optional[NamingStyle] = None,
     query: Optional[str] = None,
     on_message: Optional[Callable[[str], None]] = None,
+    on_progress: Optional[Callable[[str], None]] = None,
+    selection: Optional[MatchSelection] = None,
+    candidates: Sequence[SearchResult] = (),
+    precision: Optional[Sequence[TheDiscDbMatch]] = None,
+    scan_id: Optional[str] = None,
 ) -> DiscAnalysis:
     """Run one scanned source through the full naming pipeline and report the trail.
 
@@ -63,11 +68,27 @@ def analyze_disc(
     them None and real clients are built per call. `query` overrides the film title derived from
     the disc's label. `on_message` receives the one-line summary and any lookup failure — the
     worker's message log is where the checkpoint reads them.
+
+    `on_progress` receives one-line stage messages while the catalog lookups run ("Checking
+    TheDiscDB…", a search, a page fetch) — the UI's status line, so a multi-second lookup never
+    looks like a frozen app. `selection` pins the match to what the user chose — a film page (and
+    optionally a release on it), or the TheDiscDB pairing alone — skipping the search;
+    `candidates` carries the search results the pick came from into the result. `precision` skips
+    the TheDiscDB lookup entirely and uses the given candidates as-is — an empty tuple means "no
+    precision layer, do not look one up", which is how a re-match reuses the scan's earlier hit
+    without another round trip. `scan_id` keeps the scan's identity across a re-match: a reused
+    precision candidate's pairings are keyed by scan_local_key ("scan_id:title number"), so a
+    re-match under a fresh id would drop every pairing.
     """
     report = on_message if on_message is not None else lambda message: None
-    facts = disc_facts(str(uuid.uuid4()), _source_kind(source), titles)
-    precision = _precision_lookup(source, facts, cache, thediscdb, report)
-    match = _run_match(facts, cache, catalog, query, precision, report)
+    progress = on_progress if on_progress is not None else lambda message: None
+    facts = disc_facts(scan_id or str(uuid.uuid4()), _source_kind(source), titles)
+    if precision is None:
+        progress("Checking TheDiscDB for this disc…")
+        precision = _precision_lookup(source, facts, cache, thediscdb, report)
+    match = _run_match(
+        facts, cache, catalog, query, precision, report, selection=selection, candidates=candidates, progress=progress
+    )
     assessments = classify_disc(facts, match)
     work = _work_info(match)
     naming = propose_names(facts, assessments, style or DEFAULT_STYLE, work=work)
@@ -126,12 +147,19 @@ def _run_match(
     query: Optional[str],
     precision: Sequence[TheDiscDbMatch],
     report: Callable[[str], None],
+    *,
+    selection: Optional[MatchSelection] = None,
+    candidates: Sequence[SearchResult] = (),
+    progress: Callable[[str], None],
 ) -> Optional[DiscMatch]:
     """The DVDCompare funnel plus the precision layer, or None when the catalog could not be reached."""
     if catalog is None:
         catalog = DvdCompareCatalog(cache=cache if cache is not None else FileCache(default_cache_dir()))
     try:
-        return match_disc(facts, catalog, query=query, precision=precision)
+        return match_disc(
+            facts, catalog, query=query, precision=precision, selection=selection,
+            candidates=candidates, report=progress,
+        )
     except CatalogError as error:
         report("catalog match failed: {:s} — classifying without the match".format(str(error)))
         return None
@@ -142,9 +170,9 @@ def _work_info(match: Optional[DiscMatch]) -> Optional[WorkInfo]:
     precision layer hit, else the matched film page.
 
     The precision layer paired the disc's own content exactly, so its record is the disc's
-    identity; a film page is placed by a search string and can be the wrong work entirely (the
-    Street Fighter ISO matched a 2012 page whose title contains the query). Both name the work
-    and carry a year, and an external id where the source recorded one."""
+    identity; a film page is placed by a search string and can be the wrong work entirely (a
+    disc can land on a same-titled page of another era). Both name the work and carry a year,
+    and an external id where the source recorded one."""
     if match is None:
         return None
     item = match.precision.item if match.precision is not None else None
@@ -158,8 +186,10 @@ def _work_info(match: Optional[DiscMatch]) -> Optional[WorkInfo]:
         )
     film = match.film
     if film is not None and film.title:
+        # The page's own name only: a DVDCompare title's AKA alias chain would otherwise fill the
+        # names, the folder and the status line; the combos carry the full title for comparison.
         return WorkInfo(
-            title=film.title,
+            title=first_title(film.title),
             year=film.year,
             external_id=film.imdb_id or None,
             external_source="imdb" if film.imdb_id else "tmdb",
@@ -185,15 +215,16 @@ def _summary(
     if match is not None:
         paired = sum(1 for tm in match.title_matches if tm.selected is not None)
         named = sum(1 for tm in match.title_matches if tm.selected is not None and tm.selected.named)
-        # The named count sits beside the paired one because TheDiscDB pairs rows that name no title:
-        # a disc can be paired title for title and still be mostly clutter as far as naming goes.
+        # Named leads: that is the number that answers "how many titles are named for us". The
+        # paired count trails because a page's pairings can cover rows that name no title — a disc
+        # can be paired title for title and still be mostly clutter as far as naming goes.
         parts.append(
-            "confidence {}; {:d}/{:d} title(s) paired, {:d} named".format(
-                match.confidence, paired, len(match.title_matches), named
+            "confidence {}; {:d}/{:d} title(s) named, {:d}/{:d} paired".format(
+                match.confidence, named, len(match.title_matches), paired, len(match.title_matches)
             )
         )
         if match.film is not None and match.film.title:
-            page = "page '{:s}'".format(match.film.title)
+            page = "page '{:s}'".format(first_title(match.film.title))
             if match.film.year:
                 page += " ({:d})".format(match.film.year)
             if match.release is not None:

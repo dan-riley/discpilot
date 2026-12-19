@@ -131,7 +131,7 @@ class SearchTests(AdapterTestCase):
             results,
             (
                 SearchResult(
-                    title="Example Film (Blu-ray 4K)  (2023)",
+                    title="Example Film (Blu-ray 4K) (2023)",
                     url="https://www.dvdcompare.net/comparisons/film.php?fid=900001",
                     film_id=900001,
                     year=2023,
@@ -139,6 +139,25 @@ class SearchTests(AdapterTestCase):
                 ),
             ),
         )
+
+    def test_search_collapses_irregular_whitespace(self):
+        # dvdcompare.net's HTML leaves runs of spaces and tabs in the extracted text; every field is
+        # collapsed on the way in so the UI never shows the ragged spacing.
+        script = _ScriptedLibrary(
+            search_results=[
+                library_models.SearchResult(
+                    title="Example\tFilm   (Blu-ray)\t (2023)",
+                    url="https://www.dvdcompare.net/comparisons/film.php?fid=900001",
+                    film_id=900001,
+                    year=2023,
+                    disc_format=" Blu-ray ",
+                ),
+            ]
+        )
+        adapter = self._adapter(script)
+        results = adapter.search("Example Film")
+        self.assertEqual(results[0].title, "Example Film (Blu-ray) (2023)")
+        self.assertEqual(results[0].disc_format, "Blu-ray")
 
     def test_search_with_no_results_returns_empty(self):
         adapter = self._adapter(_ScriptedLibrary())

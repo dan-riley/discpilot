@@ -14,6 +14,7 @@ between candidate film pages is a decision the review UI gets to see (docs/namin
 import asyncio
 import dataclasses
 import logging
+import re
 import threading
 import time
 from importlib.metadata import PackageNotFoundError, version as _package_version
@@ -191,24 +192,35 @@ def _cache_version() -> str:
 
 # -- library models to DiscPilot's frozen copies ---------------------------------------------
 
+# dvdcompare.net's HTML leaves irregular runs of spaces and tabs in the titles and names the
+# parser extracts; every text field is collapsed through here on the way in, and again when a
+# cached page is read back, so old cache entries clean up without a namespace bump.
+_WHITESPACE_RE = re.compile(r"\s+")
+
+
+def _clean(text: Optional[str]) -> Optional[str]:
+    if text is None:
+        return None
+    return _WHITESPACE_RE.sub(" ", text).strip()
+
 
 def _map_search_result(result: _library_models.SearchResult) -> SearchResult:
     return SearchResult(
-        title=result.title,
+        title=_clean(result.title) or "",
         url=result.url,
         film_id=result.film_id,
         year=result.year,
-        disc_format=result.disc_format,
+        disc_format=_clean(result.disc_format),
     )
 
 
 def _map_feature(feature: _library_models.Feature) -> Feature:
     return Feature(
-        title=feature.title,
+        title=_clean(feature.title) or "",
         runtime_seconds=feature.runtime_seconds,
-        feature_type=feature.feature_type,
+        feature_type=_clean(feature.feature_type),
         year=feature.year,
-        technical_notes=feature.technical_notes,
+        technical_notes=_clean(feature.technical_notes),
         is_play_all=feature.is_play_all,
         children=tuple(_map_feature(child) for child in feature.children),
         pointer_fid=feature.pointer_fid,
@@ -219,9 +231,9 @@ def _map_feature(feature: _library_models.Feature) -> Feature:
 def _map_disc(disc: _library_models.Disc) -> Disc:
     return Disc(
         number=disc.number,
-        format=disc.format,
+        format=_clean(disc.format) or "",
         is_film=disc.is_film,
-        title=disc.title,
+        title=_clean(disc.title) or "",
         features=tuple(_map_feature(feature) for feature in disc.features),
         pointer_fid=disc.pointer_fid,
         pointer_url=disc.pointer_url,
@@ -230,7 +242,7 @@ def _map_disc(disc: _library_models.Disc) -> Disc:
 
 def _map_release(release: _library_models.Release) -> Release:
     return Release(
-        name=release.name,
+        name=_clean(release.name) or "",
         year=release.year,
         discs=tuple(_map_disc(disc) for disc in release.discs),
     )
@@ -238,10 +250,10 @@ def _map_release(release: _library_models.Release) -> Release:
 
 def _map_film(film: _library_models.FilmComparison) -> FilmComparison:
     return FilmComparison(
-        title=film.title,
+        title=_clean(film.title) or "",
         year=film.year,
-        format=film.format,
-        director=film.director,
+        format=_clean(film.format),
+        director=_clean(film.director),
         imdb_url=film.imdb_url,
         imdb_id=film.imdb_id,
         film_id=film.film_id,
@@ -254,10 +266,10 @@ def _map_film(film: _library_models.FilmComparison) -> FilmComparison:
 
 def _film_from_dict(data: Dict[str, Any]) -> FilmComparison:
     return FilmComparison(
-        title=data["title"],
+        title=_clean(data["title"]) or "",
         year=data.get("year"),
-        format=data.get("format"),
-        director=data.get("director"),
+        format=_clean(data.get("format")),
+        director=_clean(data.get("director")),
         imdb_url=data.get("imdb_url"),
         imdb_id=data.get("imdb_id"),
         film_id=data.get("film_id"),
@@ -267,7 +279,7 @@ def _film_from_dict(data: Dict[str, Any]) -> FilmComparison:
 
 def _release_from_dict(data: Dict[str, Any]) -> Release:
     return Release(
-        name=data["name"],
+        name=_clean(data["name"]) or "",
         year=data.get("year"),
         discs=tuple(_disc_from_dict(item) for item in data.get("discs", ())),
     )
@@ -276,9 +288,9 @@ def _release_from_dict(data: Dict[str, Any]) -> Release:
 def _disc_from_dict(data: Dict[str, Any]) -> Disc:
     return Disc(
         number=data["number"],
-        format=data["format"],
+        format=_clean(data.get("format")) or "",
         is_film=bool(data.get("is_film", False)),
-        title=data.get("title", ""),
+        title=_clean(data.get("title")) or "",
         features=tuple(_feature_from_dict(item) for item in data.get("features", ())),
         pointer_fid=data.get("pointer_fid"),
         pointer_url=data.get("pointer_url"),
@@ -287,11 +299,11 @@ def _disc_from_dict(data: Dict[str, Any]) -> Disc:
 
 def _feature_from_dict(data: Dict[str, Any]) -> Feature:
     return Feature(
-        title=data["title"],
+        title=_clean(data["title"]) or "",
         runtime_seconds=data.get("runtime_seconds"),
-        feature_type=data.get("feature_type"),
+        feature_type=_clean(data.get("feature_type")),
         year=data.get("year"),
-        technical_notes=data.get("technical_notes"),
+        technical_notes=_clean(data.get("technical_notes")),
         is_play_all=bool(data.get("is_play_all", False)),
         children=tuple(_feature_from_dict(item) for item in data.get("children", ())),
         pointer_fid=data.get("pointer_fid"),

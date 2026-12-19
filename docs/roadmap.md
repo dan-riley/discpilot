@@ -194,3 +194,10 @@ Easter eggs are content DiscPilot keeps, but DVDCompare pages usually bury them 
 means patching or forking `dvdcompare-scraper` — a parser decision rather than a
 classification rule; until then the clutter regex must not guess at easter-egg names, and
 easter-egg titles reach DiscPilot only through whatever a match does name.
+
+## Future scope: remembering the window size
+
+The window should come back the size the user left it, not the build's default: save the
+size (and position) with the other settings on close and restore it at startup. Until then
+the window opens at its default size and content is capped or wraps — combos, the status
+line and the title tree — so nothing expands it on its own between launches.

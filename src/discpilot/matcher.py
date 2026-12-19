@@ -31,7 +31,7 @@ the dependency graph stays acyclic — classification and naming both consume wh
 
 import re
 from dataclasses import dataclass, replace
-from typing import Dict, List, Optional, Sequence, Set, Tuple
+from typing import Callable, Dict, List, Optional, Sequence, Set, Tuple
 
 from .catalog.base import (
     CatalogMiss,
@@ -70,6 +70,10 @@ CONF_NONE = "none"
 RUNTIME_TIGHT_SECONDS = 5        # near-exact: the same encode
 RUNTIME_CLOSE_SECONDS = 30       # close: the same feature, a different encode
 RUNTIME_TOLERANCE_SECONDS = 120  # the outer bound of "probably the same feature"
+# The bound is absolute, but a delta that large is only a rounding error on a long feature: on a
+# two-minute extra, a minute of slack bridges two different things. A delta must sit within this
+# fraction of the feature's own runtime as well as within the absolute bound (docs/auto-naming-plan.md).
+RUNTIME_RATIO_TOLERANCE = 0.25
 # When the two closest features still available to a title sit within this many seconds of each other,
 # runtime cannot tell them apart, so the title is left unresolved rather than guessed
 # (docs/naming-integration.md); a feature another title already holds at a closer runtime is not an
@@ -175,6 +179,25 @@ class DiscMatch:
 # -- the funnel ---------------------------------------------------------------------------------
 
 
+@dataclass(frozen=True)
+class MatchSelection:
+    """A user's manual pick of what the disc matches: the combined match, a film page, or TheDiscDB alone.
+
+    The bare selection is the combined match itself — the funnel plus the precision layer, the
+    default matching. `page_id` pins a DVDCompare film page, skipping the search and the ranking,
+    and the precision layer does not ride on top: the page's own pairing stands alone so the raw
+    source result can be compared against the combined match. `release` is a release name — on a
+    pinned page it skips the American-first preference; with no page it biases the combined
+    match's release choice instead, the ranking still deciding per title. `thediscdb` matches on
+    the TheDiscDB pairing alone — no film page at all — for discs TheDiscDB knows exactly and the
+    pages do not serve. All exist so the review UI can correct a wrong automatic choice
+    """
+
+    page_id: Optional[int] = None
+    release: Optional[str] = None
+    thediscdb: bool = False
+
+
 def match_disc(
     disc: DiscFacts,
     catalog: CatalogSource,
@@ -182,6 +205,9 @@ def match_disc(
     query: Optional[str] = None,
     format_hint: Optional[str] = None,
     precision: Optional[Sequence[TheDiscDbMatch]] = None,
+    selection: Optional[MatchSelection] = None,
+    candidates: Sequence[SearchResult] = (),
+    report: Optional[Callable[[str], None]] = None,
 ) -> DiscMatch:
     """Place one scanned disc against a catalog and pair its titles to the best release's features.
 
@@ -193,9 +219,54 @@ def match_disc(
     runtime pairing wherever they hit, and its item's title and year hint the candidate ranking
     before any page is fetched. Raises CatalogUnavailable when a source could not be
     reached — a miss (no results, no page) is a no-match result, not an error.
+
+    `selection` pins the match to what the user chose — a film page (and optionally a release on
+    it), or the TheDiscDB pairing alone: the search and the ranking are skipped, with `candidates`
+    — the search results the choice came from — carried into the result so the UI keeps its lists.
+    A pinned page's result stands alone: the precision layer does not ride on top, so the raw
+    DVDCompare result can be compared against the combined match. A release-only selection biases
+    the combined match instead — the funnel runs with that release preferred. `report` receives
+    one-line stage messages ("Searching DVDCompare…", a page fetch) for the UI's status line while
+    the funnel runs.
     """
-    result = _match_via_catalog(disc, catalog, query=query, format_hint=format_hint, precision=precision)
+    result = _match_via_catalog(
+        disc,
+        catalog,
+        query=query,
+        format_hint=format_hint,
+        precision=precision,
+        selection=selection,
+        candidates=candidates,
+        report=report,
+    )
+    if selection is not None and selection.page_id is not None and not selection.thediscdb:
+        return result
     return _apply_precision(result, precision)
+
+
+def _search_pages(
+    catalog: CatalogSource, query: str, report: Optional[Callable[[str], None]]
+) -> Tuple[str, Tuple[SearchResult, ...]]:
+    """The catalog's answer to the query, retried with the title's tail dropped when it finds
+    nothing: the query that answered, and its results.
+
+    Disc labels carry edition words — "Remastered", "Extended Cut" — that no DVDCompare page title
+    contains, and a search carrying them finds nothing at all, leaving the disc with no pages to
+    compare against the precision layer. The full query is tried first, so a page that does carry
+    the edition still wins; only a zero-result search drops its last word, one at a time down to
+    two, so an edition-laden disc stays on its film's pages."""
+    attempts = [query]
+    words = query.split()
+    while len(words) > 2:
+        words = words[:-1]
+        attempts.append(" ".join(words))
+    for attempt in attempts:
+        if attempt != query and report is not None:
+            report('No DVDCompare page for "{:s}" — searching "{:s}" instead…'.format(query, attempt))
+        results = catalog.search(attempt)
+        if results:
+            return attempt, results
+    return query, ()
 
 
 def _match_via_catalog(
@@ -205,8 +276,19 @@ def _match_via_catalog(
     query: Optional[str] = None,
     format_hint: Optional[str] = None,
     precision: Optional[Sequence[TheDiscDbMatch]] = None,
+    selection: Optional[MatchSelection] = None,
+    candidates: Sequence[SearchResult] = (),
+    report: Optional[Callable[[str], None]] = None,
 ) -> DiscMatch:
-    """The DVDCompare funnel alone: search, rank, pair the best of a few pages by runtime."""
+    """The DVDCompare funnel alone: search, rank, pair the best of a few pages by runtime.
+
+    A page or TheDiscDB `selection` skips the search and the ranking: the pinned page is fetched
+    directly and paired on its own (see `_match_pinned`). A release-only selection biases the
+    combined match instead — the funnel runs with that release preferred on every page it pairs.
+    """
+    if selection is not None and (selection.thediscdb or selection.page_id is not None):
+        return _match_pinned(disc, catalog, selection, candidates, report)
+
     search_query = (query or _derive_query(disc)).strip()
     if not search_query:
         return DiscMatch(
@@ -220,39 +302,24 @@ def _match_via_catalog(
             evidence=("no search query could be derived from the disc",),
         )
 
-    results = catalog.search(search_query)
+    if report is not None:
+        report('Searching DVDCompare for "{:s}"…'.format(search_query))
+    searched, results = _search_pages(catalog, search_query, report)
     if not results:
-        return DiscMatch(
-            query=search_query,
-            candidates=(),
-            film=None,
-            release=None,
-            disc=None,
-            title_matches=tuple(_unmatched(title) for title in disc.titles),
-            confidence=CONF_NONE,
-            evidence=("the catalog has no film page for {!r}".format(search_query),),
-        )
+        return _none_match(disc, searched, (), ("the catalog has no film page for {!r}".format(searched),))
 
     disc_format = _resolve_disc_format(disc, format_hint)
     work = precision[0].item if precision else None
     ranked = _rank_candidates(results, disc_format, search_query, work=work)
 
-    outcome, failure = _pair_best_page(disc, catalog, ranked, work)
+    preferred = selection.release if selection is not None else None
+    outcome, failure = _pair_best_page(disc, catalog, ranked, work, preferred_release=preferred, report=report)
     if outcome is None:
-        return DiscMatch(
-            query=search_query,
-            candidates=ranked,
-            film=None,
-            release=None,
-            disc=None,
-            title_matches=tuple(_unmatched(title) for title in disc.titles),
-            confidence=CONF_NONE,
-            evidence=failure,
-        )
+        return _none_match(disc, searched, ranked, failure)
 
     confidence = _disc_confidence(disc_format, outcome.film, outcome.title_matches)
     return DiscMatch(
-        query=search_query,
+        query=searched,
         candidates=ranked,
         film=outcome.film,
         release=outcome.release,
@@ -482,6 +549,18 @@ def _title_parts(title: str) -> Tuple[str, ...]:
     return tuple(part for part in (_normalize_name(one) for one in _AKA_RE.split(title)) if part)
 
 
+def first_title(title: str) -> str:
+    """A page title as its own name: the part before any "AKA" alias chain, trimmed.
+
+    DVDCompare page titles carry the whole chain ("Name AKA Alias AKA Alias"); the combos show it
+    in full, but the work name, the proposed names and the status line default to the first name —
+    the user picks another alias from the combos or types it into the Movie field when they want
+    one. A title with no alias comes back unchanged; one that is nothing but aliases keeps its
+    text rather than yielding an empty name."""
+    head = _AKA_RE.split(title, maxsplit=1)[0].strip()
+    return head or title.strip()
+
+
 def _query_relevance(page_title: str, query: str) -> int:
     """How strongly a candidate's title matches the query: 3 its own name exactly, 2 its own name
     leading or an alias matching it, 1 its own name containing it, 0 for nothing.
@@ -568,6 +647,8 @@ def _pair_best_page(
     catalog: CatalogSource,
     ranked: Sequence[SearchResult],
     work: Optional[DiscDbItem],
+    preferred_release: Optional[str] = None,
+    report: Optional[Callable[[str], None]] = None,
 ) -> Tuple[Optional[_PageOutcome], Tuple[str, ...]]:
     """Pair the scan against the best of the ranked pages rather than the first one that fetches.
 
@@ -580,6 +661,10 @@ def _pair_best_page(
     Candidates the precision work's year rules out are not fetched at all: the DiscDB record names
     the work, so a page dated decades away is another film however well its title matches. When
     that would leave nothing to try, the ranking stands unfiltered.
+
+    `preferred_release` — a release-only selection's bias — wins the release choice on each page
+    it lists; the pages and titles still rank on the runtime evidence, so the combined match can
+    settle on the same result whatever the bias.
 
     CatalogUnavailable is deliberately not caught — a source that could not be reached is a failure
     the pipeline must report, never a silent fall-through to the next candidate.
@@ -595,12 +680,14 @@ def _pair_best_page(
         if result.film_id is None or tried >= MAX_PAGE_FETCHES:
             continue
         tried += 1
+        if report is not None:
+            report("Fetching film page {:d} ({:s})…".format(result.film_id, result.title))
         try:
             film = catalog.get_film(result.film_id)
         except CatalogMiss:
             evidence.append("candidate page {} no longer exists; trying the next".format(result.film_id))
             continue
-        release, release_evidence = _select_release(film)
+        release, release_evidence = _select_release(film, preferred=preferred_release)
         matched_disc, title_matches, match_evidence = _match_against_release(disc, release, film)
         placed, paired, delta = _page_fit(longest_key, title_matches)
         outcome = _PageOutcome(
@@ -635,6 +722,54 @@ def _pair_best_page(
     return best, ()
 
 
+def _match_pinned(
+    disc: DiscFacts,
+    catalog: CatalogSource,
+    selection: MatchSelection,
+    candidates: Sequence[SearchResult],
+    report: Optional[Callable[[str], None]],
+) -> DiscMatch:
+    """Pair the scan against the film page the user chose, with no search and no ranking.
+
+    The pinned page is fetched directly — a miss is a no-match result, like every other miss — and
+    the release is the user's pick when the page still lists it, else the automatic preference.
+    CatalogUnavailable is not caught: an unreachable source is a failure the pipeline reports.
+    """
+    query = _derive_query(disc)
+    if selection.thediscdb:
+        # No page: the TheDiscDB pairing carries the match on its own. This bare result is what
+        # _apply_precision lifts — the pairings become the selected evidence and a full hit raises
+        # the confidence; with no precision candidates there is nothing to pair, and the none-match
+        # result says so rather than guessing at a page.
+        return _none_match(disc, query, candidates, ("user chose the TheDiscDB match",))
+    page_id = selection.page_id
+    if page_id is None:
+        # A selection that pinned neither a page nor the TheDiscDB match has nothing to pair
+        # against: a none-match, not a guess at a page.
+        return _none_match(disc, query, candidates, ("the selection named no film page",))
+    if report is not None:
+        report("Fetching film page {:d}…".format(page_id))
+    try:
+        film = catalog.get_film(page_id)
+    except CatalogMiss:
+        return _none_match(disc, query, candidates, ("the chosen film page {:d} no longer exists".format(page_id),))
+    release, release_evidence = _select_release(film, preferred=selection.release)
+    matched_disc, title_matches, match_evidence = _match_against_release(disc, release, film)
+    confidence = _disc_confidence(_resolve_disc_format(disc, None), film, title_matches)
+    chosen = "user chose film page {:d} ({:s})".format(film.film_id or page_id, film.title)
+    evidence: Tuple[str, ...] = (chosen,) + release_evidence + match_evidence
+    return DiscMatch(
+        query=query,
+        candidates=tuple(candidates),
+        film=film,
+        release=release,
+        disc=matched_disc,
+        title_matches=title_matches,
+        confidence=confidence,
+        evidence=evidence,
+    )
+
+
 def _fetchable(ranked: Sequence[SearchResult], work: Optional[DiscDbItem]) -> Tuple[SearchResult, ...]:
     """The candidates worth fetching, best first: those the precision work's year does not rule out.
 
@@ -657,13 +792,30 @@ def _page_fit(longest_key: Optional[str], title_matches: Sequence[TitleMatch]) -
     return main, len(placed), sum(match.runtime_delta or 0 for match in placed)
 
 
-def _select_release(film: FilmComparison) -> Tuple[Optional[Release], Tuple[str, ...]]:
-    """The release to pair against: the first American one when the page lists one, else the first."""
+def _select_release(
+    film: FilmComparison, preferred: Optional[str] = None
+) -> Tuple[Optional[Release], Tuple[str, ...]]:
+    """The release to pair against: the user's pick when one is given, else the first American one
+    the page lists, else the first.
+
+    A preferred name the page no longer lists falls back to the automatic choice, cited in the
+    evidence rather than silently dropped.
+    """
     releases = film.releases
     if not releases:
         return None, ("the film page lists no releases",)
+    if preferred:
+        for release in releases:
+            if release.name.casefold() == preferred.casefold():
+                return release, ("user chose the release: {:s}".format(release.name),)
     american = [release for release in releases if _PREFERRED_RELEASE_WORD in release.name.casefold()]
     selected = american[0] if american else releases[0]
+    if preferred:
+        return selected, (
+            "the release '{:s}' is no longer on the page; chose {:s}".format(
+                preferred, "the American release" if american else "the first: {:s}".format(selected.name)
+            ),
+        )
     if american:
         return selected, ("chose the American release: {:s}".format(selected.name),)
     return selected, ("no American release listed; chose the first: {:s}".format(selected.name),)
@@ -922,7 +1074,7 @@ def _rescue_unmatched(
             if runtime is None:
                 continue
             delta = abs(duration - runtime)
-            if delta <= RUNTIME_TOLERANCE_SECONDS:
+            if _within_runtime_tolerance(delta, runtime):
                 candidates.append((delta, sibling_index))
         candidates.sort()
         candidates_by_title[title_index] = candidates
@@ -1034,6 +1186,12 @@ def _assign_titles(
     return assigned, deltas_by_title
 
 
+def _within_runtime_tolerance(delta: int, feature_runtime: int) -> bool:
+    """Whether a runtime delta is close enough to pair: within the absolute bound and within a
+    fraction of the feature's own length, so the bound never bridges a short stub to a longer extra."""
+    return delta <= RUNTIME_TOLERANCE_SECONDS and delta <= RUNTIME_RATIO_TOLERANCE * feature_runtime
+
+
 def _candidate_deltas(title: TitleFacts, features: Sequence[Feature]) -> List[Tuple[int, int]]:
     """(delta seconds, feature index) for every feature within tolerance, best first."""
     if title.duration_seconds is None:
@@ -1043,7 +1201,7 @@ def _candidate_deltas(title: TitleFacts, features: Sequence[Feature]) -> List[Tu
         if feature.runtime_seconds is None:
             continue
         delta = abs(title.duration_seconds - feature.runtime_seconds)
-        if delta <= RUNTIME_TOLERANCE_SECONDS:
+        if _within_runtime_tolerance(delta, feature.runtime_seconds):
             candidates.append((delta, feature_index))
     candidates.sort()
     return candidates
@@ -1190,4 +1348,21 @@ def _unmatched(title: TitleFacts) -> TitleMatch:
         feature=None,
         runtime_delta=None,
         evidence=("no catalog feature within the runtime tolerance",),
+    )
+
+
+def _none_match(
+    disc: DiscFacts, query: str, candidates: Sequence[SearchResult], evidence: Tuple[str, ...]
+) -> DiscMatch:
+    """A no-match result: no film or release placed, every title standing unmatched, the reason
+    cited in the evidence — what every miss path returns, however the miss came about."""
+    return DiscMatch(
+        query=query,
+        candidates=tuple(candidates),
+        film=None,
+        release=None,
+        disc=None,
+        title_matches=tuple(_unmatched(title) for title in disc.titles),
+        confidence=CONF_NONE,
+        evidence=evidence,
     )
