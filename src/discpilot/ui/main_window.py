@@ -1,8 +1,10 @@
 """Main review-and-rip window."""
 
+import os
 import re
+from dataclasses import replace
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Set, Tuple
 
 from PySide6.QtCore import (
     QEvent,
@@ -10,6 +12,7 @@ from PySide6.QtCore import (
     QPoint,
     QRect,
     QRectF,
+    QStandardPaths,
     Qt,
     QThread,
     QTimer,
@@ -26,6 +29,7 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QComboBox,
+    QDialog,
     QFileDialog,
     QGroupBox,
     QHBoxLayout,
@@ -48,8 +52,16 @@ from discpilot.analysis import DiscAnalysis
 from discpilot.application.worker import EngineWorker, RipRequest
 from discpilot.classify import SKIP, TitleAssessment
 from discpilot.matcher import MatchCandidate
-from discpilot.naming import NameProposal
+from discpilot.naming import NameProposal, dedupe_output_names
+from discpilot.paths import portable_data_dir
 from discpilot.review import ReviewSession
+from discpilot.settings import (
+    DEFAULT_OUTPUT_FOLDER,
+    AppSettings,
+    load_settings,
+    save_settings,
+)
+from discpilot.ui.settings_dialog import SettingsDialog
 from discpilot.engine.adapter import (
     DiscDrive,
     EngineProgress,
@@ -544,19 +556,45 @@ def _all_descendants(item: QTreeWidgetItem):
         yield from _all_descendants(child)
 
 
+def _default_settings_path() -> Path:
+    """The settings file: `data/settings.json` next to the executable in a portable build, the
+    platform's per-user config directory with the app's own subdirectory otherwise."""
+    portable = portable_data_dir()
+    if portable is not None:
+        return portable / "settings.json"
+    base = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.GenericConfigLocation)
+    return Path(base) / "DiscPilot" / "settings.json"
+
+
+def _overwrite_message(existing: List[str]) -> str:
+    """The overwrite confirmation: the count first (the full list could run long), then up to
+    five filenames and a count of the rest."""
+    shown = existing[:5]
+    plural = "" if len(existing) == 1 else "s"
+    lines = ["{:d} existing file{:s} will be overwritten:".format(len(existing), plural)]
+    lines.extend("  {:s}".format(name) for name in shown)
+    if len(existing) > len(shown):
+        lines.append("  …and {:d} more".format(len(existing) - len(shown)))
+    return "\n".join(lines) + "\n\nRip anyway?"
+
+
 class MainWindow(QMainWindow):
     scan_requested = Signal(str)
     rip_requested = Signal(object)
     shutdown_requested = Signal()
 
-    def __init__(self, auto_scan_drives: bool = True) -> None:
+    def __init__(self, auto_scan_drives: bool = True, settings_path: Optional[Path] = None) -> None:
         super().__init__()
         self.setWindowTitle("DiscPilot")
         self.resize(1120, 760)
+        self._settings_path = settings_path if settings_path is not None else _default_settings_path()
+        self._settings = load_settings(self._settings_path)
         self._busy = False
         self._has_scan = False
         # The current scan's review decisions; a fresh session per analysis, None without one
         self._review: Optional[ReviewSession] = None
+        # The current scan's analysis; the rip plan reads its proposals and library folder from here
+        self._analysis: Optional[DiscAnalysis] = None
         # True while _show_analysis writes proposed names into the rows: those writes are the
         # analysis speaking, not the user editing, so they record no decisions
         self._applying_analysis = False
@@ -596,11 +634,16 @@ class MainWindow(QMainWindow):
 
         output_row = QHBoxLayout()
         output_row.addWidget(QLabel("Output folder"))
-        self.output_edit = QLineEdit(str(Path.home() / "Videos"))
+        self.output_edit = QLineEdit(self._settings.output_folder or DEFAULT_OUTPUT_FOLDER)
         output_row.addWidget(self.output_edit, 1)
         self.browse_button = QPushButton("Browse…")
         self.browse_button.clicked.connect(self._browse_output)
         output_row.addWidget(self.browse_button)
+        self.settings_button = QPushButton("Settings…")
+        self.settings_button.clicked.connect(self._open_settings)
+        output_row.addWidget(self.settings_button)
+        # What the user types here is the setting; the rip gate still validates it at rip time.
+        self.output_edit.editingFinished.connect(self._output_folder_edited)
         layout.addLayout(output_row)
 
         self.title_tree = QTreeWidget()
@@ -689,6 +732,8 @@ class MainWindow(QMainWindow):
         self._thread = QThread(self)
         self._worker = EngineWorker()
         self._worker.moveToThread(self._thread)
+        # The naming preset analyses propose for; _apply_settings keeps it current.
+        self._worker.naming_style = self._settings.resolved_style()
         self.scan_requested.connect(self._worker.scan, Qt.ConnectionType.QueuedConnection)
         self.rip_requested.connect(self._worker.rip, Qt.ConnectionType.QueuedConnection)
         self.shutdown_requested.connect(self._worker.shutdown, Qt.ConnectionType.QueuedConnection)
@@ -759,6 +804,7 @@ class MainWindow(QMainWindow):
         self._has_scan = False
         # Decisions attach to one scan: a new scan starts a new session, dropping the old verdicts.
         self._review = None
+        self._analysis = None
         self._suppress_progress = False
         self._reset_progress()
         self.status_label.setText("Scanning {}…".format(source))
@@ -772,6 +818,31 @@ class MainWindow(QMainWindow):
         )
         if folder:
             self.output_edit.setText(folder)
+
+    @Slot()
+    def _open_settings(self) -> None:
+        dialog = SettingsDialog(self._settings, self)
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            self._apply_settings(dialog.settings())
+
+    @Slot()
+    def _output_folder_edited(self) -> None:
+        """Persist the folder the user typed in the output row, like any other settings change."""
+        folder = self.output_edit.text().strip()
+        if folder and folder != self._settings.output_folder:
+            self._apply_settings(replace(self._settings, output_folder=folder))
+
+    def _apply_settings(self, settings: AppSettings) -> None:
+        """Adopt and persist new settings. A naming change reaches the next analysis; names
+        already standing in the field keep the preset they were proposed for until the next scan."""
+        self._settings = settings
+        try:
+            save_settings(self._settings_path, settings)
+        except OSError as error:
+            self._append_message("Could not save settings: {:s}".format(str(error)))
+        if settings.output_folder and settings.output_folder != self.output_edit.text().strip():
+            self.output_edit.setText(settings.output_folder)
+        self._worker.naming_style = settings.resolved_style()
 
     @Slot()
     def _rip(self) -> None:
@@ -788,10 +859,22 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "Invalid output folder", "The output path is not a folder.")
             return
         try:
-            track_selections, title_names, track_names, output_names = self._rip_edits(selected)
+            track_selections, title_names, track_names, output_names, title_folders = self._rip_edits(selected)
         except ValueError as error:
             QMessageBox.warning(self, "Invalid title name", str(error))
             return
+        output_names = self._dedupe_grouped(output_names, title_folders)
+        existing = self._existing_destinations(selected, output_names, title_folders, folder)
+        if existing:
+            answer = QMessageBox.question(
+                self,
+                "Overwrite files?",
+                _overwrite_message(existing),
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                return
         self._reset_progress()
         self.status_label.setText("Ripping {} selected title(s)…".format(len(selected)))
         self._set_busy(True)
@@ -803,6 +886,7 @@ class MainWindow(QMainWindow):
                 title_names=title_names,
                 track_names=track_names,
                 output_names=output_names,
+                title_folders=title_folders,
             )
         )
 
@@ -838,7 +922,7 @@ class MainWindow(QMainWindow):
                     ("Source", title.source),
                     ("Segments", title.segment_map),
                     ("Comment", title.comment),
-                    ("Output filename", title.output_name),
+                    ("Output path", title.output_name),
                 ),
             )
             item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsEditable)
@@ -944,6 +1028,7 @@ class MainWindow(QMainWindow):
         proposals = {proposal.scan_local_key: proposal for proposal in analysis.naming.proposals}
         # A fresh session per analysis: the previous scan's decisions do not carry over.
         self._review = ReviewSession(analysis)
+        self._analysis = analysis
         classified = 0
         self._applying_analysis = True
         try:
@@ -993,7 +1078,7 @@ class MainWindow(QMainWindow):
         live_output = self._derived_output_name(item)
         updated = [("Name", item.text(0))]
         updated.extend(
-            (field, live_output if field == "Output filename" and live_output else value)
+            (field, live_output if field == "Output path" and live_output else value)
             for field, value in pairs
         )
         # The analysis follows the scan's own facts: what the disc is comes first, what the pipeline
@@ -1003,14 +1088,41 @@ class MainWindow(QMainWindow):
             updated.extend(analysis)
         return tuple(updated)
 
-    @staticmethod
-    def _derived_output_name(item: QTreeWidgetItem) -> str:
-        """The output filename the current title name derives to, or "" when
-        the name is unchanged or invalid."""
+    def _wired_destination(self, item: QTreeWidgetItem) -> Optional[Tuple[str, str]]:
+        """The (destination folder relative to the output folder, filename) this title rips to: the
+        proposal's stem when the Name field is unedited, the edited text derived through the
+        engine's filename rules otherwise. None when no analysis has seen the title — the engine's
+        own naming stands. Raises ValueError when an edited name cannot produce a filename."""
+        key = item.data(0, _REVIEW_KEY_ROLE)
+        if self._review is None or key is None:
+            return None
+        proposal = self._review.proposal(key)
+        text = item.text(0)
+        if not text.strip() or text == proposal.display_name:
+            filename = proposal.filename_stem + ".mkv"
+        else:
+            filename = filename_from_title_name(text)
+        parts = [part for part in (self._library_folder(), proposal.output_subfolder) if part]
+        return (os.path.join(*parts) if parts else ""), filename
+
+    def _library_folder(self) -> str:
+        """The analysis's library folder for the disc, or "" without one."""
+        return self._analysis.naming.folder if self._analysis is not None else ""
+
+    def _derived_output_name(self, item: QTreeWidgetItem) -> str:
+        """The output path the current title rips to, relative to the output folder, or "" when
+        the name cannot produce one."""
         try:
-            return filename_from_title_name(item.text(0))
+            wired = self._wired_destination(item)
         except ValueError:
             return ""
+        if wired is None:
+            try:
+                return filename_from_title_name(item.text(0))
+            except ValueError:
+                return ""
+        rel, filename = wired
+        return os.path.join(rel, filename) if rel else filename
 
     @Slot(QTreeWidgetItem, QTreeWidgetItem)
     def _update_details_panel(
@@ -1100,6 +1212,58 @@ class MainWindow(QMainWindow):
         self.progress_bar.setValue(0)
         self.progress_bar.setFormat("")
 
+    @staticmethod
+    def _dedupe_grouped(output_names: Dict[int, str], title_folders: Dict[int, str]) -> Dict[int, str]:
+        """Dedupe the wired filenames within each destination folder: the engine's convention,
+        first title keeps the stem, later ones append their MakeMKV title number."""
+        groups: Dict[str, List[Tuple[str, int]]] = {}
+        for number, name in output_names.items():
+            groups.setdefault(title_folders.get(number, ""), []).append((name, number))
+        resolved = dict(output_names)
+        for entries in groups.values():
+            for (name, number), deduped in zip(entries, dedupe_output_names(entries)):
+                resolved[number] = deduped
+        return resolved
+
+    def _existing_destinations(
+        self, selected: List[int], output_names: Dict[int, str], title_folders: Dict[int, str], folder: Path
+    ) -> List[str]:
+        """The selected titles' output filenames that already exist at their destination.
+
+        Every selected title counts, wired or not: a title without a wired name rips under the
+        filename derived from its field, the engine's own guess. Case-insensitive, because
+        Windows treats "Film.mkv" and "film.mkv" as the same file; one entry per distinct
+        destination file, however many titles propose it.
+        """
+        found: List[str] = []
+        seen: Set[Tuple[str, str]] = set()
+        listings: Dict[str, Set[str]] = {}
+        for index in range(self.title_tree.topLevelItemCount()):
+            item = self.title_tree.topLevelItem(index)
+            if item is None:
+                continue
+            title_number = int(item.data(0, Qt.ItemDataRole.UserRole))
+            if title_number not in selected:
+                continue
+            name = output_names.get(title_number)
+            if name is None:
+                try:
+                    name = filename_from_title_name(item.text(0))
+                except ValueError:
+                    continue
+            rel = title_folders.get(title_number, "")
+            root = str(folder / rel) if rel else str(folder)
+            if root not in listings:
+                try:
+                    listings[root] = {entry.name.casefold() for entry in os.scandir(root)}
+                except OSError:
+                    listings[root] = set()
+            folded = name.casefold()
+            if folded in listings[root] and (root, folded) not in seen:
+                seen.add((root, folded))
+                found.append(name)
+        return found
+
     def _selected_title_numbers(self) -> List[int]:
         selected: List[int] = []
         for index in range(self.title_tree.topLevelItemCount()):
@@ -1115,11 +1279,22 @@ class MainWindow(QMainWindow):
         Dict[int, str],
         Dict[Tuple[int, int], str],
         Dict[int, str],
+        Dict[int, str],
     ]:
+        """The rip's reviewed values: track selections, MakeMKV Name metadata, track names, output
+        filenames, and each title's destination folder relative to the output folder.
+
+        The Name metadata carries a title's text only when it differs from the engine's, as
+        before. Output filenames and destinations follow `_wired_destination`: with an analysis every
+        selected title carries its proposal's stem or its edit's derived name under the library
+        folder (and the extras subfolder); without one, only edited titles carry a name and every
+        title rips flat, as it always did.
+        """
         track_selections: Dict[Tuple[int, int], bool] = {}
         title_names: Dict[int, str] = {}
         track_names: Dict[Tuple[int, int], str] = {}
         output_names: Dict[int, str] = {}
+        title_folders: Dict[int, str] = {}
         for index in range(self.title_tree.topLevelItemCount()):
             item = self.title_tree.topLevelItem(index)
             if item is None:
@@ -1129,6 +1304,12 @@ class MainWindow(QMainWindow):
                 continue
             if item.text(0) != item.data(0, Qt.ItemDataRole.UserRole + 4):
                 title_names[title_number] = item.text(0)
+            wired = self._wired_destination(item)
+            if wired is not None:
+                rel, filename = wired
+                output_names[title_number] = filename
+                title_folders[title_number] = rel
+            elif item.text(0) != item.data(0, Qt.ItemDataRole.UserRole + 4):
                 output_names[title_number] = filename_from_title_name(item.text(0))
             for child in _all_descendants(item):
                 track_number = child.data(0, Qt.ItemDataRole.UserRole + 1)
@@ -1138,7 +1319,7 @@ class MainWindow(QMainWindow):
                 track_selections[key] = child.checkState(0) == Qt.CheckState.Checked
                 if child.text(1) != child.data(0, Qt.ItemDataRole.UserRole + 4):
                     track_names[key] = child.text(1)
-        return track_selections, title_names, track_names, output_names
+        return track_selections, title_names, track_names, output_names, title_folders
 
     def _item_changed(self, item: QTreeWidgetItem, column: int) -> None:
         if column == 0 and item.parent() is None:
@@ -1188,6 +1369,7 @@ class MainWindow(QMainWindow):
         self.source_selector.set_enabled(not busy)
         self.output_edit.setEnabled(not busy)
         self.browse_button.setEnabled(not busy)
+        self.settings_button.setEnabled(not busy)
         self.title_tree.setEnabled(not busy)
         self.select_all_button.setEnabled(not busy and self._has_scan)
         self.select_none_button.setEnabled(not busy and self._has_scan)

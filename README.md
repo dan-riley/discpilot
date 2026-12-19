@@ -31,7 +31,11 @@ advanced controls, are not implemented yet.
 
 The portable ZIP contains the DiscPilot application and its Python/Qt runtime.
 You do not need to install Python or Conda to run it. MakeMKV must be installed
-separately.
+separately. DiscPilot keeps its settings and catalog cache in a `data` folder
+next to the executable, so the extracted folder is the whole app: deleting it
+deletes everything DiscPilot wrote. MakeMKV's own settings are separate and not
+covered by that. To update, extract a new archive over the same folder: the
+program files are replaced and `data` is left alone.
 
 1. Extract `DiscPilot-windows-x64.zip`.
 2. Open the extracted `DiscPilot` folder and run `DiscPilot.exe`.

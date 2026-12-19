@@ -247,6 +247,7 @@ class MainWindowTreeTests(unittest.TestCase):
                     {4: "Edited title"},
                     {(4, 1): "Renamed audio", (4, 2): "DTS core renamed"},
                     {4: "Edited title.mkv"},
+                    {},
                 ),
             )
             def panel_pairs():
@@ -269,7 +270,7 @@ class MainWindowTreeTests(unittest.TestCase):
                     ("Size", "800 MB"),
                     ("Chapters", "2"),
                     ("Source", "00004.mpls"),
-                    ("Output filename", "Edited title.mkv"),
+                    ("Output path", "Edited title.mkv"),
                 ],
             )
             window.title_tree.setCurrentItem(track_row)
@@ -305,6 +306,7 @@ class MainWindowTreeTests(unittest.TestCase):
                     title_names={4: "Edited title"},
                     track_names={(4, 1): "Renamed audio", (4, 2): "DTS core renamed"},
                     output_names={4: "Edited title.mkv"},
+                    title_folders={},
                 ),
             )
 
@@ -446,7 +448,7 @@ class MainWindowTreeTests(unittest.TestCase):
                     ("Source", "00501.mpls"),
                     ("Segments", "12,13,14"),
                     ("Comment", "SF_07_FakeSpecial"),
-                    ("Output filename", "Fake special.mkv"),
+                    ("Output path", "Fake special.mkv"),
                 ],
             )
             window.title_tree.setCurrentItem(window.title_tree.topLevelItem(1))
@@ -513,7 +515,7 @@ class MainWindowTreeTests(unittest.TestCase):
             fields = [field for field, _ in pairs]
             # The analysis follows the scan's facts: the name becomes the proposal and the check
             # state follows the recommendation.
-            self.assertLess(fields.index("Output filename"), fields.index("Classification"))
+            self.assertLess(fields.index("Output path"), fields.index("Classification"))
             self.assertEqual(dict(pairs)["Classification"], "main feature")
             self.assertEqual(dict(pairs)["Recommendation"], "keep")
             self.assertEqual(dict(pairs)["Proposed name"], "Fake movie")

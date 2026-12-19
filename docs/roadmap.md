@@ -35,7 +35,8 @@ launch ready:
 3. **Measure the portable release.** Do not package the development or Conda
    environment as the application. Build the Windows ZIP from the declared
    environment, measure its size, and test extraction and launch on a clean
-   Windows system.
+   Windows system. Portable builds keep their data — settings and the catalog
+   cache — in `data/` next to the executable, so the folder is the whole app.
 
 ## Phase 0: confirm scope and technical feasibility
 

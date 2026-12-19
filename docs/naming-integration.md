@@ -198,8 +198,7 @@ Validate the final filename before calling the engine:
 - Handle reserved device names and trailing spaces/dots.
 - Detect collisions case-insensitively within the output folder.
 - Show the complete proposed output path and check for existing files.
-- Do not overwrite or delete existing outputs without an explicit, separately
-  designed user action.
+- Confirm before overwriting existing outputs: the rip asks once when files already sit at a destination — the count plus up to five filenames — and replaces them on Yes. Filenames dedupe by MakeMKV title number within a folder.
 
 If MakeMKV rejects or changes a filename, report the engine's actual value or
 error. Do not show the proposal as though it was applied successfully.

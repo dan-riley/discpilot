@@ -1,5 +1,6 @@
 """Run all engine operations on one dedicated Qt thread."""
 
+import os
 from dataclasses import dataclass
 from typing import Dict, List, Optional, Tuple
 
@@ -7,6 +8,7 @@ from PySide6.QtCore import QObject, Signal, Slot
 
 from discpilot.analysis import analyze_disc
 from discpilot.engine.adapter import DiscDrive, EngineAdapter, ScannedTitle
+from discpilot.naming import JELLYFIN, NamingStyle
 
 
 @dataclass(frozen=True)
@@ -17,6 +19,8 @@ class RipRequest:
     title_names: Dict[int, str]
     track_names: Dict[Tuple[int, int], str]
     output_names: Dict[int, str]
+    # Per-title destination folder relative to output_folder
+    title_folders: Optional[Dict[int, str]] = None
 
 
 class EngineWorker(QObject):
@@ -34,6 +38,9 @@ class EngineWorker(QObject):
         super().__init__()
         self._adapter: Optional[EngineAdapter] = None
         self._last_scan: Optional[Tuple[str, List[ScannedTitle]]] = None
+        # The naming preset analyses propose for; the main window sets it from the settings before
+        # each job starts, so analyze() reads it at job start rather than at construction.
+        self.naming_style: NamingStyle = JELLYFIN
 
     @Slot()
     def list_drives(self) -> None:
@@ -77,7 +84,9 @@ class EngineWorker(QObject):
             self.operation_failed.emit("scan {:s} before analyzing it".format(source))
             return
         try:
-            analysis = analyze_disc(source, self._last_scan[1], on_message=self.message_received.emit)
+            analysis = analyze_disc(
+                source, self._last_scan[1], style=self.naming_style, on_message=self.message_received.emit
+            )
             self.analysis_completed.emit(analysis)
         except Exception as error:
             self.message_received.emit("analysis failed: {:s}".format(str(error)))
@@ -87,14 +96,31 @@ class EngineWorker(QObject):
         try:
             if self._adapter is None:
                 raise RuntimeError("scan a source before starting a rip")
-            paths = self._adapter.rip(
-                request.title_numbers,
-                request.output_folder,
-                request.track_selections,
-                request.title_names,
-                request.track_names,
-                request.output_names,
-            )
+            paths: List[str] = []
+            for rel, numbers in _rip_groups(request):
+                folder = os.path.join(request.output_folder, rel) if rel else request.output_folder
+                group = set(numbers)
+                group_names = {key: value for key, value in request.output_names.items() if key in group}
+                _remove_existing(folder, group_names)
+                try:
+                    paths.extend(
+                        self._adapter.rip(
+                            numbers,
+                            folder,
+                            {key: value for key, value in request.track_selections.items() if key[0] in group},
+                            {key: value for key, value in request.title_names.items() if key in group},
+                            {key: value for key, value in request.track_names.items() if key[0] in group},
+                            group_names,
+                        )
+                    )
+                except Exception as error:
+                    if paths:
+                        # Earlier folders are already written; say so rather than let the error
+                        # read as if nothing happened.
+                        raise RuntimeError(
+                            "{:s} ({:d} file(s) were already saved)".format(str(error), len(paths))
+                        ) from None
+                    raise
             self.rip_completed.emit(paths)
         except Exception as error:
             self.operation_failed.emit(str(error))
@@ -116,4 +142,30 @@ class EngineWorker(QObject):
             self.operation_failed.emit("Could not close the MakeMKV session: {}".format(error))
         finally:
             self.shutdown_complete.emit()
+
+
+def _remove_existing(folder: str, names: Dict[int, str]) -> None:
+    """Clear the group's destination files so the engine's save overwrites them.
+
+    The main window confirms the overwrites before the rip starts, and the engine refuses
+    to save over an existing output, so this clears each group's destinations.
+    """
+    for name in names.values():
+        try:
+            os.remove(os.path.join(folder, name))
+        except OSError:
+            pass
+
+
+def _rip_groups(request: RipRequest) -> List[Tuple[str, List[int]]]:
+    """The rip's titles grouped by destination folder, the output folder itself first.
+
+    The engine saves one job per folder and rejects path separators in filenames, so a library
+    folder or an extra's subfolder means one job per destination rather than one job overall.
+    """
+    folders = request.title_folders or {}
+    groups: Dict[str, List[int]] = {}
+    for number in request.title_numbers:
+        groups.setdefault(folders.get(number, ""), []).append(number)
+    return [(rel, sorted(numbers)) for rel, numbers in sorted(groups.items())]
 

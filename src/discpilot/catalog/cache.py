@@ -4,7 +4,8 @@ Catalog data changes rarely and dvdcompare.net asks to be respected, so fetched 
 for a TTL (30 days for DVDCompare, per docs/auto-naming-plan.md). A namespace version marker lets
 a source-library upgrade that changes the serialized shape wipe the namespace instead of serving
 stale parses. The root directory is injected so tests never touch the real cache;
-default_cache_dir() follows OS conventions without importing Qt.
+default_cache_dir() picks `data/cache` next to the executable in a portable build and OS
+conventions otherwise, without importing Qt.
 """
 
 import hashlib
@@ -16,9 +17,15 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Optional
 
+from ..paths import portable_data_dir
+
 
 def default_cache_dir() -> Path:
-    """DiscPilot's cache directory, by OS convention (Qt is deliberately not imported here)."""
+    """DiscPilot's cache directory: `data/cache` next to the executable in a portable build,
+    by OS convention otherwise (Qt is deliberately not imported here)."""
+    portable = portable_data_dir()
+    if portable is not None:
+        return portable / "cache"
     if sys.platform == "win32":
         base = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
         return Path(base) / "DiscPilot" / "cache"

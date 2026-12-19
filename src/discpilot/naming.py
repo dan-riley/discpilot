@@ -7,7 +7,6 @@ own label and title names, and every proposal stays a proposal — nothing reach
 until the user accepts it (docs/naming-integration.md).
 """
 
-import os
 import re
 from dataclasses import dataclass, replace
 from typing import Dict, List, Optional, Sequence, Set, Tuple
@@ -352,26 +351,25 @@ def propose_names(
     return DiscNaming(folder=folder, style=style, proposals=_resolve_collisions(raw))
 
 
-def detect_existing(output_root: str, naming: DiscNaming) -> Tuple[NameProposal, ...]:
-    """The proposals whose output file already exists under `output_root`.
+def dedupe_output_names(entries: Sequence[Tuple[str, int]]) -> Tuple[str, ...]:
+    """Dedupe final output filenames for one folder, in the given order.
 
-    The check is case-insensitive, because Windows treats "Film.mkv" and "film.mkv" as the same
-    file. Existing outputs are never overwritten or renamed around automatically — they are
-    reported so the user can decide (docs/naming-integration.md).
+    The first title proposing a filename keeps it; later ones append their zero-padded MakeMKV
+    title number ("_t07").
     """
-    listings: Dict[str, Set[str]] = {}
-    existing: List[NameProposal] = []
-    for proposal in naming.proposals:
-        directory = output_root
-        if naming.folder:
-            directory = os.path.join(directory, naming.folder)
-        if proposal.output_subfolder:
-            directory = os.path.join(directory, proposal.output_subfolder)
-        if directory not in listings:
-            try:
-                listings[directory] = {entry.name.casefold() for entry in os.scandir(directory)}
-            except OSError:
-                listings[directory] = set()
-        if (proposal.filename_stem + ".mkv").casefold() in listings[directory]:
-            existing.append(proposal)
-    return tuple(existing)
+    seen: Set[str] = set()
+    resolved: List[str] = []
+    for name, make_mkv_number in entries:
+        folded = name.casefold()
+        if folded not in seen:
+            seen.add(folded)
+            resolved.append(name)
+            continue
+        stem = name[: -len(".mkv")] if name.lower().endswith(".mkv") else name
+        number = make_mkv_number
+        while "{}_t{:02d}.mkv".format(stem, number).casefold() in seen:
+            number += 1
+        renamed = "{}_t{:02d}.mkv".format(stem, number)
+        seen.add(renamed.casefold())
+        resolved.append(renamed)
+    return tuple(resolved)

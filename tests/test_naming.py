@@ -1,6 +1,3 @@
-import os
-import shutil
-import tempfile
 import unittest
 from dataclasses import replace
 
@@ -15,7 +12,7 @@ from discpilot.naming import (
     SUFFIX,
     DiscNaming,
     WorkInfo,
-    detect_existing,
+    dedupe_output_names,
     extras_folder,
     extras_suffix,
     format_edition,
@@ -339,56 +336,33 @@ class ProposeNamesContractTests(unittest.TestCase):
         self.assertIs(naming.style, KODI)
 
 
-class DetectExistingTests(unittest.TestCase):
-    def setUp(self):
-        self.root = tempfile.mkdtemp(prefix="discpilot-naming-test-")
-        self.addCleanup(shutil.rmtree, self.root, True)
+class DedupeOutputNamesTests(unittest.TestCase):
+    """The final-name dedupe pass: the engine's _t07 convention applied to the wired filenames of one folder."""
 
-    def _naming(self):
-        disc = make_disc([make_title(0, "Movie"), make_title(1, "Making Of", duration=1800)])
-        return propose_names(disc, _assessments(disc.titles), PLEX)
+    def test_distinct_names_pass_through_unchanged(self):
+        entries = [("Movie.mkv", 0), ("Trailer.mkv", 1)]
+        self.assertEqual(dedupe_output_names(entries), ("Movie.mkv", "Trailer.mkv"))
 
-    def test_an_existing_file_is_reported(self):
-        naming = self._naming()
-        os.makedirs(os.path.join(self.root, naming.folder))
-        with open(os.path.join(self.root, naming.folder, "Movie.mkv"), "w"):
-            pass
-
-        existing = detect_existing(self.root, naming)
-
-        self.assertEqual([p.filename_stem for p in existing], ["Movie"])
+    def test_a_repeat_appends_the_later_titles_number(self):
+        entries = [("Movie.mkv", 4), ("Movie.mkv", 7)]
+        self.assertEqual(dedupe_output_names(entries), ("Movie.mkv", "Movie_t07.mkv"))
 
     def test_the_check_is_case_insensitive(self):
-        naming = self._naming()
-        os.makedirs(os.path.join(self.root, naming.folder))
-        with open(os.path.join(self.root, naming.folder, "MOVIE.mkv"), "w"):
-            pass
+        # The repeat keeps its own casing and gains the number, the same rule _resolve_collisions
+        # applies to proposals.
+        entries = [("Movie.mkv", 4), ("movie.mkv", 7), ("MOVIE.mkv", 9)]
+        self.assertEqual(
+            dedupe_output_names(entries), ("Movie.mkv", "movie_t07.mkv", "MOVIE_t09.mkv")
+        )
 
-        existing = detect_existing(self.root, naming)
+    def test_a_taken_number_steps_forward(self):
+        entries = [("Movie_t07.mkv", 7), ("Movie.mkv", 4), ("Movie.mkv", 7)]
+        self.assertEqual(
+            dedupe_output_names(entries), ("Movie_t07.mkv", "Movie.mkv", "Movie_t08.mkv")
+        )
 
-        self.assertEqual([p.filename_stem for p in existing], ["Movie"])
-
-    def test_extras_in_their_subfolder_are_found_too(self):
-        naming = self._naming()
-        extras_dir = os.path.join(self.root, naming.folder, naming.proposals[1].output_subfolder)
-        os.makedirs(extras_dir)
-        with open(os.path.join(extras_dir, "Making Of.mkv"), "w"):
-            pass
-
-        existing = detect_existing(self.root, naming)
-
-        self.assertEqual([p.filename_stem for p in existing], ["Making Of"])
-
-    def test_a_missing_output_root_reports_nothing(self):
-        naming = self._naming()
-
-        self.assertEqual(detect_existing(os.path.join(self.root, "nowhere"), naming), ())
-
-    def test_nothing_existing_reports_nothing(self):
-        naming = self._naming()
-        os.makedirs(os.path.join(self.root, naming.folder))
-
-        self.assertEqual(detect_existing(self.root, naming), ())
+    def test_an_empty_set_stays_empty(self):
+        self.assertEqual(dedupe_output_names([]), ())
 
 
 if __name__ == "__main__":

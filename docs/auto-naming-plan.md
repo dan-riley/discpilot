@@ -22,8 +22,13 @@ surfacing of the analysis in the details pane (step 10b), and the headless revie
 resolve-or-leave-unknown decisions per title, scoped to one scan) and review in the Name field
 (step 11b: the field holds the proposal — what you see is what rips — with ranked match
 candidates in the editor's dropdown; a panel first built the same day was replaced by it after
-Dan's Windows pass). Of step 8 only cross-session linking remains; the settings dialog (step 12)
-has not started.
+Dan's Windows pass), and the settings dialog (step 12: Metadata / Naming / Output tabs over a
+persisted `settings.json`, with the naming style wired into the pipeline and the rip gate),
+followed by the step 12 follow-up that puts the proposals where they belong: the rip now files
+under the analysis's library folder with the proposed stems, one engine job per destination
+folder — and the 2026-12-18 simplification that makes collision handling one behavior: dedupe
+by title number, and overwrite existing files after one confirmation. Of step 8 only
+cross-session linking remains.
 
 ## Context
 
@@ -44,7 +49,8 @@ Decisions:
 | Scope | **Movies first**, TV episodes second |
 | Automation | **Propose, never auto-apply** — *revised 2026-12-16*: the proposal stands in the row's Name field and *what you see is what rips*; reviewing means editing the field, with no separate accept step (step 11b) |
 | Review defaults | The recommendation arrives as the row's check state — keep and review check, skip unchecks (2026-12-16) |
-| Layout | Presets for **Jellyfin, Kodi, Plex** plus a **custom template**; Jellyfin/Kodi primary |
+| Layout | Presets for **Jellyfin, Kodi, Plex** plus a **custom template**; Jellyfin/Kodi primary — the custom template is deferred to the TV work (2026-12-17) |
+| Collisions | **One behavior, no setting** (2026-12-18, replacing the 2026-12-17 warn mode): dedupe filenames within a folder by appending the MakeMKV title number (the engine's `_t07` convention); confirm once before overwriting existing files, with the count and up to five filenames |
 | Catalog | **DVDCompare is required** — the most comprehensive source, and the hardest to use |
 | Code layout | Not bound to the `domain/` structure in `docs/architecture.md` — see below |
 
@@ -479,8 +485,9 @@ and title names), and `propose_names()` producing one `NameProposal` per title i
 `naming-integration.md` shape, plus the disc's library folder. Filename safety builds on
 the engine's `filename_from_title_name()` and adds reserved device names, case-insensitive
 collision deduplication within a folder (renames recorded in the evidence), and
-case-insensitive existing-file detection; nothing overwrites or renames around an output
-automatically. Collisions follow the engine's own convention (decided 2026-12-14): the
+case-insensitive existing-file detection (the detection and its no-overwrite rule went with
+the 2026-12-18 simplification below — the rip now confirms once, then overwrites). Collisions follow
+the engine's own convention (decided 2026-12-14): the
 first title keeps the stem, later ones append their zero-padded MakeMKV title number
 (`_t07`), so the filename still says which title produced it. The title number is a
 within-scan disambiguator here, never an identity. Extras file under "Other" (Kodi: one `Extras` folder) and the suffix style
@@ -507,8 +514,20 @@ The analysis also sets each row's check state to its recommendation (keep/review
 unchecked — clutter arrives unchecked, unidentified extras checked for review). The details
 pane carries the scan's facts and the analysis's verdict. The user can edit, keep the original name,
 or resolve a match by picking; there is no separate accept step. The settings dialog
-(Metadata / Naming / Output tabs: API key, server style, extras style, output folder,
-collision handling) comes with step 12.
+(Metadata / Naming / Output tabs: API key, server style, extras style, output folder)
+comes with step 12.
+
+**The settings dialog is built (step 12, 2026-12-17).** `settings.py` holds the `AppSettings`
+record — TMDb key (optional), naming style, extras style (None follows the preset), output
+folder — persisted as JSON, in `data/` next to the executable for a portable build and
+the platform's config directory otherwise; a missing or
+corrupt file falls back to defaults rather than blocking startup. `ui/settings_dialog.py` edits a
+copy and hands the result back; the main window persists on accept, seeds the output row from
+the file, and keeps the worker's naming style current (the next analysis proposes for the new
+preset; names already standing in the field keep theirs until the next scan). The output row's
+own edits persist too. Collision handling was built with two modes (auto-dedupe and warn) and
+simplified to one behavior on 2026-12-18 — see the step 12 entry. The custom template stays
+deferred to the TV work.
 
 **The field is the rip gate.** `_rip_edits()` stays the single path into `RipRequest`, and
 it already carries exactly the names the field shows; `review.py` records how each name came
@@ -528,8 +547,12 @@ with `tests/test_discinfo.py` (Approach 1), `classify.py` with `tests/test_class
 with `tests/test_catalog_cache.py` and `tests/test_catalog_dvdcompare.py`, `fingerprint.py`
 with `tests/test_fingerprint.py`, and `catalog/thediscdb.py` with
 `tests/test_catalog_thediscdb.py` plus the `scripts/thediscdb_lookup.py` checkpoint,
-`naming.py` with `tests/test_naming.py` plus the `scripts/name_disc.py` checkpoint, and
-`review.py` with `tests/test_review.py` and `tests/test_review_field.py` (step 11).
+`naming.py` with `tests/test_naming.py` plus the `scripts/name_disc.py` checkpoint,
+`review.py` with `tests/test_review.py` and `tests/test_review_field.py` (step 11), and
+`settings.py` with `tests/test_settings.py` plus `ui/settings_dialog.py` with
+`tests/test_settings_dialog.py` and `tests/test_settings_wiring.py` (step 12),
+`tests/test_rip_wiring.py` (the step 12 follow-up), and `paths.py` with
+`tests/test_paths.py` (the portable data directory, 2026-12-18).
 
 Modified: `engine/adapter.py` (parsed numerics + structured track facts),
 `application/worker.py` (catalog + analysis slots on the existing QThread),
@@ -869,6 +892,67 @@ functions.
     (TMDb key optional — the app is fully usable without one). The rip gate became the Name
     field itself with the 2026-12-16 decision (step 11b), so `_rip_edits()` already carries
     exactly the names the field shows; what remains is the dialog and any validation it needs.
+
+    **Built 2026-12-17.** `settings.py` (the `AppSettings` record, JSON persistence in the
+    platform config directory, defaults for anything missing or invalid) and
+    `ui/settings_dialog.py` (three tabs: TMDb key; server style and extras style; output folder
+    and collision handling). The main window loads the file at startup, seeds the output row,
+    keeps the worker's naming style current for the next analysis, persists the output row's own
+    edits, and honours the collision setting at rip time: auto-dedupe (default) is unchanged
+    behavior, warn asks before ripping over `naming.find_output_conflicts()` — case-insensitive
+    duplicates within the selected set and files already in the output folder. The custom
+    template and the episode-code styles stay deferred to the TV work (decision 2026-12-17).
+    Verified with `tests/test_settings.py`, `tests/test_settings_dialog.py`,
+    `tests/test_settings_wiring.py`, and the new conflict/worker-style cases in
+    `tests/test_naming.py` and `tests/test_worker_analyze.py`; the Windows pass is the
+    acceptance milestone (full scan → review in the field → rip with the dialog).
+
+    **Follow-up, same day — the proposals reach the rip.** Dan's first Windows pass found the
+    server-style setting made no visible difference, and the cause ran deeper than the presets:
+    the proposal's `filename_stem`, `output_subfolder`, and the disc's library `folder` never
+    reached the rip at all. The rip gate derived output names from the Name field through
+    `filename_from_title_name` and the engine wrote flat into the output folder, so the folder
+    only ever appeared in the status line and "Proposed filename" was not necessarily what
+    ripped. The wiring (decision 2026-12-17): `RipRequest` carries a per-title destination
+    relative to the output folder, and the worker saves one engine job per destination — the
+    engine rejects path separators in filenames and saves one folder per job, so subfolders mean
+    grouped jobs, which keeps the engine's own per-folder checks (duplicate filenames, existing
+    files). Each selected title's filename follows the Name field as ever: the proposal's stem
+    when the field still stands as the proposal left it, the edited text derived otherwise — and
+    the destination is the library folder plus the title's extras subfolder, edited names
+    included (an edit changes the name, not the layout). Titles with no analysis rip flat, as
+    before. Auto-dedupe now applies to the wired names per folder (`naming.dedupe_output_names`,
+    the engine's `_t07` convention); warn's ask lists conflicts per destination folder, prefixed
+    with the folder. The details pane's row is "Output path" and shows the wired path relative
+    to the output folder, so the pane, the ask, and the saved files all agree. Known loose end:
+    `EXTRAS_FOLDERS` — the canonical title-case folder names — is dead code; `extras_folder`
+    returns the classification's own string ("trailers", "deleted scenes") and the tests pin
+    that. Left as is; revisiting it would change existing proposal output.
+
+    **Simplified 2026-12-18 — collision handling is one behavior, no setting.** Dan's call
+    after the first Windows pass: the warn mode and its setting are gone. The one behavior:
+    filenames dedupe within a folder by appending the MakeMKV title number (the engine's `_t07`
+    convention), and files already at a destination are overwritten after one confirmation —
+    the rip asks how many files will be overwritten (the first five names listed, the rest
+    counted), Yes replaces them, No cancels and leaves the names to the user. The engine
+    refuses to save over an existing output, so the worker clears each group's destinations
+    before the engine call. Gone with it: `settings.collision_handling`, the Output tab's
+    combo, `naming.find_output_conflicts()`, and `naming.detect_existing()` — dead code whose
+    "never overwrite" contract this decision reverses; the naming spec's rule
+    (`docs/naming-integration.md`) is updated to match. A settings file saved before the change
+    keeps its stale `collision_handling` key, which loading ignores.
+
+    **Portable data directory, 2026-12-18.** Alongside the collision simplification, portable
+    builds became self-contained: `paths.py`'s `portable_data_dir()` anchors to the
+    executable's folder in a portable build (the Windows build is PyInstaller onedir), so the
+    app keeps `settings.json` and the catalog cache under `data/` next to `DiscPilot.exe`,
+    while a source run keeps the platform conventions — a conda env never gains data files,
+    and the dev scripts keep sharing the platform cache. An unwritable executable folder
+    (Program Files, a read-only share) falls back to the platform location. Old `%APPDATA%`
+    settings are not migrated; the portable folder starts fresh. MakeMKV's own state
+    (`~/.MakeMKV/settings.conf`, the registration key) belongs to the engine and stays outside
+    the folder. Verified with `tests/test_paths.py`; the Windows check folds into the
+    roadmap's portable-release item.
 13. Real-disc validation and the coverage measurement.
 
 ## Cadence: chunks and Windows checkpoints
@@ -903,4 +987,4 @@ Windows checkpoints per step:
 | 10a worker `analyze()` | yes | scan a disc — the message log shows a one-line match/classify summary (no UI surfacing yet); the chain under it was exercised on Linux 2026-12-16 over the Vanilla Sky folder rip, the worker path itself awaits Windows |
 | 10b read-only surfacing | yes | run the app, scan a disc, select a title — the details pane shows Classification, Recommendation, Confidence, Match, Proposed name and Proposed filename under the scan's facts; nothing is editable and no name or check state changes |
 | 11 review in the Name field | yes | run the app, scan a disc — the Name column shows the proposed names; click one to edit it, and a multi-candidate title's editor offers a dropdown of the ranked match labels with their runtimes ("Credits (0:56)") — picking one saves the label without the runtime suffix — unnamed TheDiscDB pairings left out; keep/review titles arrive checked and skip-recommended ones arrive unchecked; then rip and confirm the files carry the names the field showed |
-| 12 settings | yes — the acceptance milestone | full scan → review in the field → rip, with the settings dialog on Windows/MakeMKV 1.18.4 |
+| 12 settings + rip wiring | yes — the acceptance milestone (built 2026-12-17, simplified 2026-12-18, awaiting the Windows pass) | full scan → review in the field → rip, with the settings dialog on Windows/MakeMKV 1.18.4: open Settings…, change the server style and re-scan — the library folder in the status line and the "Output path" rows follow the new preset, and the rip files under it; rip the same disc a second time over the same output folder — the second rip asks before overwriting (the count and the first few filenames appear; Yes replaces them, No cancels); then confirm the settings survive a restart |

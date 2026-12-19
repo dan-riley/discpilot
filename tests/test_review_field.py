@@ -1,7 +1,7 @@
-"""Name-field review tests: the tree's Name field is the review surface (step 11b).
+"""Name-field review tests: the tree's Name field is the review surface.
 
-After an analysis the field holds the proposal — what you see is what rips (decision 2026-12-16) —
-edits record decisions in the review session, a title with several ranked match candidates gets
+After an analysis the field holds the proposal — what you see is what rips — edits
+record decisions in the review session, a title with several ranked match candidates gets
 them as its editor's dropdown, and the row's check state follows the recommendation.
 """
 
@@ -166,9 +166,11 @@ class ReviewFieldTests(unittest.TestCase):
 
     def test_what_is_visible_is_what_rips(self):
         window = self._open(_analysis())
-        _, title_names, _, output_names = window._rip_edits([0])
+        _, title_names, _, output_names, title_folders = window._rip_edits([0])
         self.assertEqual(title_names, {0: "The Example Movie"})
         self.assertEqual(output_names[0], "The Example Movie.mkv")
+        # The proposal's stem rips under the analysis's library folder.
+        self.assertEqual(title_folders[0], "The Example Movie")
 
     def test_typing_a_name_records_an_edit(self):
         window = self._open(_analysis())
