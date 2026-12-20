@@ -7,7 +7,9 @@ runtimes are the sum of other titles (play-all, kept as an extra for review — 
 clutter (very short titles and authored clutter names, among the titles the catalog named no title
 for). A catalog match then names what it can: a named match keeps its extra and gives it the
 category the page or the pairing names; an unnamed pairing names nothing and leaves the extra for
-review; competing cuts cite what they matched; every assessment carries its pairing.
+review; competing cuts cite what they matched; every assessment carries its pairing. The catalog's
+placement also decides the main feature: a disc placed on a non-film disc carries none, and the
+duration heuristic stands only for discs the catalog could not place.
 """
 
 import re
@@ -468,7 +470,9 @@ def classify_disc(disc: DiscFacts, match: Optional[DiscMatch] = None) -> Tuple[T
     review, competing cuts cite what they matched, and clutter exempts titles the catalog named. Of
     what remains, the single feature-length candidate is the main feature and is kept; several
     candidates are feature-length versions the classifier will not choose between, so they all
-    go to review; everything else is an extra.
+    go to review; everything else is an extra. The duration heuristic runs only when the catalog
+    did not place the disc on a non-film disc: a disc placed there carries no main feature, and
+    its longest extra stays an extra.
     """
     titles = disc.titles
     matches = {tm.scan_local_key: tm for tm in match.title_matches} if match is not None else {}
@@ -481,11 +485,14 @@ def classify_disc(disc: DiscFacts, match: Optional[DiscMatch] = None) -> Tuple[T
     clutter = _find_clutter(titles, claimed, matches, disc.disc_label)
     structural = frozenset(duplicates) | frozenset(play_alls) | frozenset(clutter)
     features: Dict[int, int] = {}
-    for index, title in enumerate(titles):
-        if index in structural:
-            continue
-        if title.video is not None and title.duration_seconds is not None:
-            features[index] = title.duration_seconds
+    # A disc the catalog places on a non-film disc carries no main feature; the duration heuristic
+    # stands only for discs the catalog did not place.
+    if match is None or match.disc is None or match.disc.is_film:
+        for index, title in enumerate(titles):
+            if index in structural:
+                continue
+            if title.video is not None and title.duration_seconds is not None:
+                features[index] = title.duration_seconds
     main_index, candidates, episode_like = _version_split(features)
     identified = frozenset(index for index in candidates if _named_selected(matches.get(titles[index].scan_local_key)))
     ctx = _Context(features=features, main_index=main_index, candidates=candidates,

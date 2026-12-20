@@ -1,7 +1,7 @@
 import unittest
 from dataclasses import replace
 
-from discpilot.catalog.base import Feature
+from discpilot.catalog.base import Disc, Feature
 from discpilot.catalog.thediscdb import PAIRED_BY_SIZE, DiscDbTitle, TitlePairing
 from discpilot.classify import (
     BEHIND_THE_SCENES,
@@ -55,9 +55,9 @@ def _unnamed_pairing_match(key, label):
     )
 
 
-def _disc_match(*title_matches):
+def _disc_match(*title_matches, disc=None):
     return DiscMatch(
-        query="Movie", candidates=(), film=None, release=None, disc=None,
+        query="Movie", candidates=(), film=None, release=None, disc=disc,
         title_matches=tuple(title_matches), confidence=CONF_NONE, evidence=(),
     )
 
@@ -767,6 +767,60 @@ class ClutterTests(unittest.TestCase):
         trailers = by_key["scan-1:1"]
         self.assertEqual(trailers.classification, TRAILERS)
         self.assertNotEqual(trailers.classification, CLUTTER)
+
+
+class PlacedBonusDiscTests(unittest.TestCase):
+    """A disc the catalog places on a non-film disc carries no main feature: the duration heuristic
+    stands only for discs the catalog could not place."""
+
+    @staticmethod
+    def _disc(number=2, is_film=False):
+        return Disc(number=number, format="Blu-ray", is_film=is_film, title="", features=())
+
+    def test_the_longest_extra_is_not_crowned_on_a_placed_bonus_disc(self):
+        # The bonus-disc misfire: below the feature floor the heuristic crowns the longest title
+        # left, and the main-feature naming then discards its catalog match.
+        by_key = _assessments(
+            [make_title(0, "Documentary", duration=2518, source="00800.mpls"),
+             make_title(1, "Interview", duration=665, source="00812.mpls")],
+            _disc_match(_title_match("scan-1:0", "Rocket Science"), disc=self._disc()),
+        )
+
+        for assessment in by_key.values():
+            self.assertNotEqual(assessment.classification, MAIN_FEATURE)
+        doc = by_key["scan-1:0"]
+        self.assertEqual(doc.classification, EXTRA)
+        # The named match keeps it rather than waiting in review.
+        self.assertEqual(doc.selection_recommendation, KEEP)
+        self.assertIsNotNone(doc.selected_match)
+
+    def test_a_feature_length_title_is_not_the_main_feature_either(self):
+        # The gate is the disc's placement, not the title's runtime: a 90-minute documentary on a
+        # bonus disc is the longest extra there is, not the movie.
+        by_key = _assessments(
+            [make_title(0, "Documentary", duration=5400, source="00800.mpls")],
+            _disc_match(disc=self._disc()),
+        )
+
+        self.assertEqual(by_key["scan-1:0"].classification, EXTRA)
+
+    def test_a_placed_film_disc_keeps_the_duration_heuristic(self):
+        by_key = _assessments(
+            [make_title(0, "Movie", duration=3900, source="00800.mpls")],
+            _disc_match(disc=self._disc(number=1, is_film=True)),
+        )
+
+        self.assertEqual(by_key["scan-1:0"].classification, MAIN_FEATURE)
+
+    def test_a_match_without_a_disc_keeps_the_duration_heuristic(self):
+        # A TheDiscDB-only match places the work but not the disc, so nothing says whether the
+        # disc carries a main feature.
+        by_key = _assessments(
+            [make_title(0, "Movie", duration=3900, source="00800.mpls")],
+            _disc_match(),
+        )
+
+        self.assertEqual(by_key["scan-1:0"].classification, MAIN_FEATURE)
 
 
 if __name__ == "__main__":

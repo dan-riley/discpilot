@@ -2,6 +2,7 @@ import unittest
 from dataclasses import replace
 
 from builders import make_disc, make_title
+from discpilot.catalog.base import Disc, Feature
 from discpilot.classify import (
     DELETED_SCENES,
     EXTRA,
@@ -13,7 +14,14 @@ from discpilot.classify import (
     classify_disc,
 )
 from discpilot.discinfo import TrackFacts
-from discpilot.matcher import SOURCE_DVDIGNORE, SOURCE_THEDISCDB, MatchCandidate
+from discpilot.matcher import (
+    CONF_NONE,
+    SOURCE_DVDIGNORE,
+    SOURCE_THEDISCDB,
+    DiscMatch,
+    MatchCandidate,
+    TitleMatch,
+)
 from discpilot.naming import (
     BOTH,
     JELLYFIN,
@@ -388,6 +396,32 @@ class ExtrasTests(unittest.TestCase):
         naming = propose_names(disc, assessments, PLEX)
 
         self.assertEqual(naming.proposals[0].display_name, "SOME_MOVIE")
+
+    def test_a_placed_bonus_disc_names_its_longest_title_from_its_match(self):
+        # The bonus-disc misfire end to end: the longest title left is a 41-minute documentary the
+        # catalog matched exactly. The catalog places the disc on a non-film disc, so no title is
+        # the main feature and the documentary takes its matched name like any other extra.
+        disc = make_disc([
+            make_title(0, "Documentary", duration=2518, source="00800.mpls"),
+            make_title(1, "Interview", duration=665, source="00812.mpls"),
+        ])
+        bonus = Disc(number=2, format="Blu-ray", is_film=False, title="", features=())
+        candidate = MatchCandidate(source=SOURCE_DVDIGNORE, label="Rocket Science")
+        pairing = TitleMatch(
+            scan_local_key="scan-1:0", candidates=(candidate,), selected=candidate,
+            feature=Feature(title="Rocket Science"), runtime_delta=0, evidence=("paired by runtime",),
+        )
+        match = DiscMatch(
+            query="Movie", candidates=(), film=None, release=None, disc=bonus,
+            title_matches=(pairing,), confidence=CONF_NONE, evidence=(),
+        )
+        assessments = classify_disc(disc, match)
+
+        naming = propose_names(disc, assessments, KODI, WorkInfo(title="Some Movie", year=2013))
+
+        self.assertEqual(naming.proposals[0].display_name, "Rocket Science")
+        self.assertEqual(naming.proposals[0].filename_stem, "Rocket Science")
+        self.assertEqual(naming.proposals[0].category, EXTRA)
 
     def test_extras_folder_and_suffix_maps(self):
         self.assertEqual(extras_folder(PLEX, "Featurettes"), "Featurettes")

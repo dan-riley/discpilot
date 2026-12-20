@@ -467,6 +467,19 @@ guiserver's `file:`): the Blu-ray's 28 playlist titles all carry authored commen
 imply extra: the Blu-ray has an `SF_02_AltEnding`. The two rips are the standing test case
 for identification work.
 
+**No main feature on a placed bonus disc (2026-12-20).** The Gravity bonus disc reproduced the
+misfire above in a new shape: the play-all and its parts are claimed by the structural rules, then
+the below-floor fallback crowned the longest title left — a 41-minute documentary — as the main
+feature. The main feature's name takes the work's title, so the exact catalog match paired with it
+went unused: the details pane showed the match, the Name field proposed the film. This is the
+first of the catalog expectations this section called for: classification now reads the disc's
+placement — a disc the catalog places on a non-film disc (`Disc.is_film` false) carries no main
+feature at all, the duration heuristic is skipped, every title stays an extra, and each named match
+names its title. Discs the catalog could not place — no match, or no disc, a TheDiscDB-only pairing
+— keep the heuristics. The other expectations (which feature the disc should carry, competing
+cuts) remain open. `tests/test_classifier.py`'s `PlacedBonusDiscTests` and `tests/test_naming.py`'s
+`test_a_placed_bonus_disc_names_its_longest_title_from_its_match` cover it.
+
 **Selection is a preference, not a verdict.** The keep/skip/review recommendations are a starting
 point for the review UI, not final decisions, and a few of them are really user preferences:
 
@@ -1519,3 +1532,4 @@ Windows checkpoints per step:
 | Manual search | yes (built 2026-12-20) | scan a disc — type a title into the Movie field and press Enter (or click Search at the row's end): the disc is not rescanned and a TheDiscDB hit the scan found rides along, the status line reports the search and each page fetch, and the titles, names, library folder and combos re-render under the new match with the page combo back at the combined entry; empty the field and search — the default matching re-runs on the label-derived query; search a title the catalog does not know — the query stays in the field for a corrected retry while the rows fall back to the scan alone; an edition-laden label that matches nothing under the two-word floor now reaches its film's bare title on its own |
 | TheDiscDB title search | yes (built 2026-12-20) | scan a disc TheDiscDB does not know by fingerprint or size — a re-rip, say — the lookup now falls through to a title search on the disc's label: when the titles pair enough the evidence carries "TheDiscDB title hit: …" and the names follow the pairing; then with a scan whose TheDiscDB lookup missed, search a typed title — the typed text reaches TheDiscDB's title search, and a hit found that way still rides when a page is pinned afterwards |
 | Punctuation in search queries | yes (built 2026-12-20) | scan the Gravity combo — the labels carry colons ("Gravity: Special Edition", "Gravity: Special Edition Bonus") and now match on their own without a manual search: the search's queries are cleaned to words first, so the tail drop reaches the film's bare title; also type a punctuated title into the Movie field — the cleaning applies to typed text alike |
+| No main feature on a placed bonus disc | yes (built 2026-12-20) | re-scan the Gravity bonus disc — the 41-minute documentary arrives as an extra named from its exact match ("Looking to the Stars: The Evolution of Space Films" under Extras) instead of a "Gravity" main-feature proposal; the film disc is unchanged |
