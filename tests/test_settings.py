@@ -184,5 +184,36 @@ class NamingKnobTests(unittest.TestCase):
         self.assertTrue(pinned.resolved_style().include_id)
 
 
+class GroupingSettingTests(unittest.TestCase):
+    """The grouping knobs are app behaviour, not preset values: they default to on, carry onto
+    every resolved style, and survive a round trip."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.path = Path(self._tmp.name) / "settings.json"
+
+    def test_grouping_defaults_to_on(self):
+        settings = AppSettings()
+        self.assertTrue(settings.group_features)
+        self.assertTrue(settings.group_trailers)
+
+    def test_the_grouping_settings_reach_every_resolved_style(self):
+        style = AppSettings(naming_style="kodi", group_features=False).resolved_style()
+        self.assertFalse(style.group_features)
+        self.assertTrue(style.group_trailers)
+
+    def test_the_grouping_settings_survive_a_round_trip(self):
+        settings = AppSettings(group_features=False, group_trailers=False)
+        save_settings(self.path, settings)
+        self.assertEqual(load_settings(self.path), settings)
+
+    def test_a_missing_or_invalid_grouping_value_defaults_to_on(self):
+        self.path.write_text(json.dumps({"group_features": "yes"}), encoding="utf-8")
+        settings = load_settings(self.path)
+        self.assertTrue(settings.group_features)
+        self.assertTrue(settings.group_trailers)
+
+
 if __name__ == "__main__":
     unittest.main()

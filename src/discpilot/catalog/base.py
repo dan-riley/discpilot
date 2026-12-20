@@ -48,15 +48,19 @@ class Feature:
 
     `children` carries grouped content (play-all collections, episode groups); `pointer_fid` marks
     a bonus whose real home is a different film page; `is_play_all` marks a group whose runtime is
-    the sum of its children.
+    the sum of its children. `image_count` is the number of images an image-only listing carries
+    (storyboards, galleries), parsed from the feature_type text; `parent_title` names the runtime-less
+    heading a feature is listed under, so a child can be named after its group.
     """
 
     title: str
     runtime_seconds: Optional[int] = None
     feature_type: Optional[str] = None
+    image_count: Optional[int] = None
     year: Optional[int] = None
     technical_notes: Optional[str] = None
     is_play_all: bool = False
+    parent_title: Optional[str] = None
     children: Tuple["Feature", ...] = ()
     pointer_fid: Optional[int] = None
     pointer_url: Optional[str] = None

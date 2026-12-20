@@ -2,7 +2,16 @@ import unittest
 from dataclasses import replace
 
 from builders import make_disc, make_title
-from discpilot.classify import DELETED_SCENES, EXTRA, KEEP, MAIN_FEATURE, REVIEW, TitleAssessment, classify_disc
+from discpilot.classify import (
+    DELETED_SCENES,
+    EXTRA,
+    KEEP,
+    MAIN_FEATURE,
+    REVIEW,
+    TRAILERS,
+    TitleAssessment,
+    classify_disc,
+)
 from discpilot.discinfo import TrackFacts
 from discpilot.matcher import SOURCE_DVDIGNORE, SOURCE_THEDISCDB, MatchCandidate
 from discpilot.naming import (
@@ -400,6 +409,122 @@ class ExtrasTests(unittest.TestCase):
         suffix = replace(PLEX, extras_style=SUFFIX)
         naming = propose_names(disc, assessments, suffix)
         self.assertEqual(naming.proposals[1].filename_stem, "DS_01-deleted")
+
+
+class GroupingTests(unittest.TestCase):
+    """A feature listed under a catalog heading is named after the heading; the trailers prefix
+    sits beneath that setting and stands in for the heading on anything classified a trailer."""
+
+    def test_a_feature_under_a_heading_is_named_after_the_heading(self):
+        disc = make_disc([make_title(0, "Movie"), make_title(1, "SF_12_Credits", duration=600)])
+        assessments = _named(
+            _assessments(disc.titles), 1,
+            MatchCandidate(source=SOURCE_DVDIGNORE, label="Rooftop Chase", parent_title="Deleted Scenes"),
+        )
+
+        naming = propose_names(disc, assessments, PLEX)
+
+        self.assertEqual(naming.proposals[1].display_name, "Deleted Scenes - Rooftop Chase")
+        self.assertIn("grouped under its parent feature", naming.proposals[1].evidence)
+
+    def test_trailers_take_their_own_prefix_instead_of_the_heading(self):
+        disc = make_disc([make_title(0, "Movie"), make_title(1, "SF_12_Trailer", duration=120)])
+        assessments = _named(
+            _assessments(disc.titles, [MAIN_FEATURE, TRAILERS]), 1,
+            MatchCandidate(source=SOURCE_DVDIGNORE, label="Theatrical Trailer",
+                           parent_title="Bonus trailers for"),
+        )
+
+        naming = propose_names(disc, assessments, PLEX)
+
+        # The trailing "Trailer" the prefix already says drops with it.
+        self.assertEqual(naming.proposals[1].display_name, "Trailers - Theatrical")
+        self.assertIn('grouped under the "Trailers - " prefix', naming.proposals[1].evidence)
+
+    def test_a_trailer_under_another_heading_keeps_the_heading(self):
+        # The "Trailers - " prefix stands in for a trailers heading only: under another group the
+        # heading names the piece, and a trailers prefix there would misplace it.
+        disc = make_disc([make_title(0, "Movie"), make_title(1, "SF_12_Demo", duration=120)])
+        assessments = _named(
+            _assessments(disc.titles, [MAIN_FEATURE, TRAILERS]), 1,
+            MatchCandidate(source=SOURCE_DVDIGNORE, label="Cabinet Demo Reel", parent_title="Archives"),
+        )
+
+        naming = propose_names(disc, assessments, PLEX)
+
+        self.assertEqual(naming.proposals[1].display_name, "Archives - Cabinet Demo Reel")
+        self.assertIn("grouped under its parent feature", naming.proposals[1].evidence)
+
+    def test_a_trailer_named_only_trailer_stands_as_the_prefix_alone(self):
+        # The strip empties the name; the prefix alone carries what the name said.
+        disc = make_disc([make_title(0, "Movie"), make_title(1, "SF_12_Trailer", duration=120)])
+        assessments = _named(
+            _assessments(disc.titles, [MAIN_FEATURE, TRAILERS]), 1,
+            MatchCandidate(source=SOURCE_DVDIGNORE, label="Trailer", parent_title="Bonus trailers for"),
+        )
+
+        naming = propose_names(disc, assessments, PLEX)
+
+        self.assertEqual(naming.proposals[1].display_name, "Trailers")
+
+    def test_a_numbered_trailer_keeps_its_word(self):
+        # The strip is for a trailing "Trailer"; a number after it is part of the name.
+        disc = make_disc([make_title(0, "Movie"), make_title(1, "SF_12_Trailer", duration=120)])
+        assessments = _named(
+            _assessments(disc.titles, [MAIN_FEATURE, TRAILERS]), 1,
+            MatchCandidate(source=SOURCE_DVDIGNORE, label="Trailer 2", parent_title="Bonus trailers for"),
+        )
+
+        naming = propose_names(disc, assessments, PLEX)
+
+        self.assertEqual(naming.proposals[1].display_name, "Trailers - Trailer 2")
+
+    def test_the_separators_before_a_trailers_word_drop_with_it(self):
+        disc = make_disc([make_title(0, "Movie"), make_title(1, "SF_12_Trailer", duration=120)])
+        assessments = _named(
+            _assessments(disc.titles, [MAIN_FEATURE, TRAILERS]), 1,
+            MatchCandidate(source=SOURCE_DVDIGNORE, label="Theatrical - Trailer",
+                           parent_title="Bonus trailers for"),
+        )
+
+        naming = propose_names(disc, assessments, PLEX)
+
+        self.assertEqual(naming.proposals[1].display_name, "Trailers - Theatrical")
+
+    def test_an_unnamed_trailer_takes_the_prefix_too(self):
+        # The prefix stands on the classification alone: an extra the catalog left unnamed still
+        # stands under the work's title, prefixed.
+        disc = make_disc([make_title(0, "Movie"), make_title(1, "SF_12_Trailer", duration=120)])
+
+        naming = propose_names(disc, _assessments(disc.titles, [MAIN_FEATURE, TRAILERS]), PLEX,
+                               WorkInfo(title="Some Movie", year=1999))
+
+        self.assertEqual(naming.proposals[1].display_name, "Trailers - Some Movie")
+
+    def test_flattening_leaves_features_under_their_own_names(self):
+        style = replace(PLEX, group_features=False)
+        disc = make_disc([make_title(0, "Movie"), make_title(1, "SF_12_Credits", duration=600)])
+        assessments = _named(
+            _assessments(disc.titles), 1,
+            MatchCandidate(source=SOURCE_DVDIGNORE, label="Rooftop Chase", parent_title="Deleted Scenes"),
+        )
+
+        naming = propose_names(disc, assessments, style)
+
+        self.assertEqual(naming.proposals[1].display_name, "Rooftop Chase")
+
+    def test_trailers_without_the_prefix_setting_keep_their_heading(self):
+        style = replace(PLEX, group_trailers=False)
+        disc = make_disc([make_title(0, "Movie"), make_title(1, "SF_12_Trailer", duration=120)])
+        assessments = _named(
+            _assessments(disc.titles, [MAIN_FEATURE, TRAILERS]), 1,
+            MatchCandidate(source=SOURCE_DVDIGNORE, label="Theatrical Trailer",
+                           parent_title="Bonus trailers for"),
+        )
+
+        naming = propose_names(disc, assessments, style)
+
+        self.assertEqual(naming.proposals[1].display_name, "Bonus trailers for - Theatrical Trailer")
 
 
 class TagHelperTests(unittest.TestCase):

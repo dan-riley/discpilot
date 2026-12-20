@@ -12,7 +12,7 @@ import re
 from dataclasses import dataclass, replace
 from typing import Dict, List, Optional, Sequence, Set, Tuple
 
-from .classify import DELETED_SCENES, KEEP, MAIN_FEATURE, TitleAssessment
+from .classify import DELETED_SCENES, KEEP, MAIN_FEATURE, TRAILERS, TitleAssessment, extras_category
 from .matcher import MatchCandidate
 from .discinfo import DiscFacts, TitleFacts, TrackFacts, VideoFacts
 from .engine.adapter import filename_from_title_name
@@ -85,7 +85,9 @@ class NamingStyle:
     every extra files in that one folder instead of category folders — Kodi's preset carries
     "Extras". `edition_in_file` gates a tag nothing populates yet: the edition arrives with the
     competing-cuts work. `tag_separator` picks how file-name labels separate from the name before
-    them (TAG_SEPARATORS).
+    them (TAG_SEPARATORS). `group_features` names a feature listed under a catalog heading after
+    it ("Heading - feature"); `group_trailers`, beneath it, prefixes every trailer with
+    "Trailers - " instead of its heading, the trailing "Trailer" the prefix already says dropping.
     """
 
     key: str
@@ -102,6 +104,8 @@ class NamingStyle:
     include_audio: bool = False
     extras_folder_name: Optional[str] = None
     tag_separator: str = SEPARATOR_HYPHEN
+    group_features: bool = True
+    group_trailers: bool = True
 
 
 # Folder templates carry only the year and the id: the servers' docs name nothing else in a
@@ -426,6 +430,36 @@ def _named_match(assessment: TitleAssessment) -> Optional[MatchCandidate]:
     return matched
 
 
+# A name's trailing "Trailer"/"Trailers" with the separators leading into it — the "Trailers - "
+# prefix already says the word, so it drops when the prefix applies.
+_TRAILER_WORD = re.compile(r"[\s\-–—:]*trailers?\s*$", re.IGNORECASE)
+
+
+def apply_grouping(
+    display: str,
+    parent_title: Optional[str],
+    classification: str,
+    style: NamingStyle,
+) -> Tuple[str, Optional[str]]:
+    """The grouped form of a name: a trailer-classified title takes the "Trailers - " prefix —
+    the trailing "Trailer" the prefix already says drops, and a name that is nothing but the word
+    stands as the prefix alone — while any other title listed under a heading takes the heading's.
+    The prefix stands in for a trailers heading only: under another group the heading names the
+    piece, and a trailers prefix there would misplace it. Returns the grouped display and, when
+    grouping applied, the evidence line for it."""
+    if not style.group_features:
+        return display, None
+    trailers_heading = parent_title is None or extras_category(parent_title) == TRAILERS
+    if style.group_trailers and classification == TRAILERS and trailers_heading:
+        remainder = _TRAILER_WORD.sub("", display)
+        return ("Trailers - {:s}".format(remainder) if remainder else "Trailers"), (
+            'grouped under the "Trailers - " prefix'
+        )
+    if parent_title:
+        return "{:s} - {:s}".format(parent_title, display), "grouped under its parent feature"
+    return display, None
+
+
 def propose_names(
     disc: DiscFacts,
     assessments: Sequence[TitleAssessment],
@@ -515,6 +549,14 @@ def propose_names(
                 # work carries through; its working name stands only when no authored title exists.
                 authored = (work.title if work is not None and work.title else "") or disc.disc_label
                 display = authored or title.original_name
+            display, grouped_evidence = apply_grouping(
+                display,
+                parent_title=named.parent_title if named is not None else None,
+                classification=assessment.classification,
+                style=style,
+            )
+            if grouped_evidence is not None:
+                evidence.append(grouped_evidence)
             stem = sanitize_stem(display) if display else ""
             category = assessment.classification if assessment.classification in EXTRA_SUFFIXES else None
             if style.extras_style in (SUFFIX, BOTH):

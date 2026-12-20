@@ -86,12 +86,22 @@ def analyze_disc(
     if precision is None:
         progress("Checking TheDiscDB for this disc…")
         precision = _precision_lookup(source, facts, cache, thediscdb, report)
+    naming_style = style or DEFAULT_STYLE
     match = _run_match(
-        facts, cache, catalog, query, precision, report, selection=selection, candidates=candidates, progress=progress
+        facts,
+        cache,
+        catalog,
+        query,
+        precision,
+        report,
+        selection=selection,
+        candidates=candidates,
+        group_features=naming_style.group_features,
+        progress=progress,
     )
     assessments = classify_disc(facts, match)
     work = _work_info(match)
-    naming = propose_names(facts, assessments, style or DEFAULT_STYLE, work=work)
+    naming = propose_names(facts, assessments, naming_style, work=work)
     report(_summary(match, assessments, naming))
     return DiscAnalysis(facts=facts, match=match, assessments=assessments, naming=naming, work=work)
 
@@ -150,6 +160,7 @@ def _run_match(
     *,
     selection: Optional[MatchSelection] = None,
     candidates: Sequence[SearchResult] = (),
+    group_features: bool = True,
     progress: Callable[[str], None],
 ) -> Optional[DiscMatch]:
     """The DVDCompare funnel plus the precision layer, or None when the catalog could not be reached."""
@@ -158,7 +169,7 @@ def _run_match(
     try:
         return match_disc(
             facts, catalog, query=query, precision=precision, selection=selection,
-            candidates=candidates, report=progress,
+            candidates=candidates, group_features=group_features, report=progress,
         )
     except CatalogError as error:
         report("catalog match failed: {:s} — classifying without the match".format(str(error)))
@@ -213,11 +224,12 @@ def _summary(
     """
     parts: List[str] = []
     if match is not None:
-        paired = sum(1 for tm in match.title_matches if tm.selected is not None)
+        paired = sum(1 for tm in match.title_matches if tm.selected is not None or tm.precision is not None)
         named = sum(1 for tm in match.title_matches if tm.selected is not None and tm.selected.named)
         # Named leads: that is the number that answers "how many titles are named for us". The
-        # paired count trails because a page's pairings can cover rows that name no title — a disc
-        # can be paired title for title and still be mostly clutter as far as naming goes.
+        # paired count trails because a title can be paired title for title by TheDiscDB and still
+        # be clutter as far as naming goes: a row that names nothing counts as paired but not named,
+        # while a name the page gave it counts as named.
         parts.append(
             "confidence {}; {:d}/{:d} title(s) named, {:d}/{:d} paired".format(
                 match.confidence, named, len(match.title_matches), paired, len(match.title_matches)

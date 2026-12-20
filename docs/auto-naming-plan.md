@@ -36,8 +36,18 @@ and the catalog phase after a scan reports its stage instead of sitting still. T
 (2026-12-19, step 13's entry) appends one JSON record per rip — the pipeline's proposals against
 the user's final selects, the re-match pick and the Movie-field override included — beside
 `settings.json`, the comparison material the algorithm refinement reads; the same pass fixed the
-rip dropping a label-less main-feature edit its re-render used to reset. Of step 8 only
-cross-session linking remains.
+rip dropping a label-less main-feature edit its re-render used to reset. The first wide test's
+three fixes followed (2026-12-19, steps 7, 8 and 12's entries): storyboards and galleries pair
+by chapter count to the image-only listings that carry none, a feature under a page heading is
+named after it with a "Trailers - " prefix for trailers behind a grouping setting, and a
+TheDiscDB row that names no title no longer displaces the name DVDCompare gave a title; the
+second and third rounds followed the same day (step 13's entries) — a feature two titles
+dispute goes to the stronger claim, a title the dispute releases falls back to its chapter
+count and selects the image-only feature no other title holds, and a page feature that names
+a different piece than the selected evidence types nothing; the fourth round the same day
+closes the wide test's swapped pair — two titles whose chapter counts tie on two image-only
+features exchange their placements when the neighboring titles' groups flow the other way. Of
+step 8 only cross-session linking remains.
 
 ## Context
 
@@ -349,7 +359,17 @@ narrows the field before the next:
    missing runtimes from the page, so what separates releases in that ranking is their own
    listing — the edition's cut (2026-12-19).
 4. **Match.** Scanned titles then pair to the chosen release's features by runtime, which is
-   what classification and the review UI consume.
+   what classification and the review UI consume. An image-only listing — a storyboard, a
+   gallery — carries no runtime, only an image count in its feature_type text ("(16 images)");
+   the count is parsed into `Feature.image_count` and stands in for the runtime: a title the
+   runtime left unassigned pairs to it by chapter count, exact counts first and a few off
+   tolerated under the same ambiguity rules (2026-12-19). A title the runtime placed also sees
+   the image-only features its chapter count fits among its candidates — an exact runtime
+   pairing can be a coincidence the chapter count exposes — the selection standing (2026-12-19).
+   A title a feature dispute released falls back to the same chapter count and selects the
+   image-only feature no other title holds (2026-12-19). Two chapter-placed titles that tie at
+   the same chapter fit exchange placements when the neighboring titles' groups flow the other
+   way (2026-12-19).
 
 **Combo discs, and combining data across siblings.** A 4K release often bundles a Blu-ray
 disc. When we meet that Blu-ray disc — which may carry the same features, or be all special
@@ -493,6 +513,13 @@ as needing verification against real MakeMKV.
 The "custom template" deferred here for the TV work was revisited 2026-12-18: movie
 customization became parameterized knobs on the selected preset instead (the step 12
 entry of 2026-12-18); `episode_code_style` remains TV work.
+
+Grouping followed 2026-12-19: a feature listed under a runtime-less heading is named
+after the heading ("Heading - feature"), and every trailer-classified title takes the
+"Trailers - " prefix in the heading's place — both settings, grouping on by default with
+flatten the opt-out (the step 12 entry of 2026-12-19). The prefix was narrowed the same day
+to stand in for a trailers heading only: a trailer-classified piece under another heading
+keeps the heading's name (the step 13 entry of 2026-12-19).
 
 **Implemented 2026-12-14, proposals only.** `naming.py` holds the three `NamingStyle`
 presets, a `WorkInfo` record for the disc-level identification matching will fill in
@@ -671,6 +698,46 @@ functions.
    `scripts/match_disc.py` checkpoint. Exercised 2026-12-14 on Linux over both Vanilla
    Sky folder rips — findings feed step 8 — and confirmed working on Linux and Windows
    the same day.
+   **The chapter pass built 2026-12-19** (the wide test's storyboards pair by neither
+   source — nothing in them carries a runtime): a title the runtime left unassigned —
+   nothing within tolerance, everything close taken, or the choice ambiguous — pairs to an
+   image-only feature by chapter count, the count standing in for the runtime. The image
+   count parses out of the feature_type text ("(16 images)") into `Feature.image_count`
+   and `Feature.parent_title` carries the runtime-less heading a feature is listed under,
+   both re-derived on cache load so old entries carry them; no scraper fork. Exact counts
+   pair first and a few off are tolerated (`CHAPTER_TOLERANCE`), each feature used at most
+   once, under the runtime pass's ambiguity margin with an exact count and a strictly worse
+   runner-up separating; the pairing cites the count and notes when the runtime had seen
+   the title but placed none on it. A runtime pairing always wins — the chapter pass picks
+   up only what the runtime left. **The chapter alternatives built 2026-12-19** (the wide
+   test's 32-second title, whose true match never reached its dropdown): a runtime placement
+   once hid the chapter evidence, so the image-only features a placed title's chapter count
+   fits now ride along among its candidates, best first, after the runtime's, with the
+   evidence noting the fit. The selection does not move — chapters stand in for a runtime the
+   page does not list, not against one it does: a coincidental exact runtime and an exact
+   chapter count cannot be told apart at pair time, so the dropdown settles it.
+   `Feature` gained the two fields; `tests/test_matcher.py`'s
+   `ChapterPairingTests` and `tests/test_catalog_dvdcompare.py` cover the pass and the
+   parsing.
+   **The released-title fallback built 2026-12-19** (the wide test's mispaired 32-second
+   title arrived with nothing matched): a dispute releases a title's runtime claim and the
+   release voids it — the stronger claim settled the feature — so the released title falls
+   back to its chapter count: an image-only feature of the chosen disc no other title holds
+   takes the title when the counts separate cleanly, under the chapter pass's own ambiguity
+   rule, one feature per title in title order. The chapter match selects here where the
+   alternatives above only offer: the runtime it replaces was voided by identity, not merely
+   doubted, and the release note stays in the evidence beside the placement. The chosen disc's
+   own listing is what it pairs against; `tests/test_matcher.py`'s `ContestedFeatureTests`
+   cover the fallback.
+   **The group-flow swap built 2026-12-19** (the wide test's two 16-chapter, 16-second titles
+   both matched image-only listings exactly and the page order placed them swapped): the chapter
+   greedy settles a perfect tie in page order, which is arbitrary, and disc titles flow through
+   the page's groups in order — so two chapter-placed titles that tie at the same chapter fit
+   exchange placements when one title's immediate neighbors' matched headings sit under the
+   feature the swap would give it and neither side's neighbors argue for keeping. Each title
+   takes part in at most one exchange; without neighbor evidence the page order stands, and the
+   exchanged titles' evidence cites the neighbors' groups. `tests/test_matcher.py`'s
+   `GroupFlowTests` cover the rule.
 8. **Matching — precision and combos**: prefer the TheDiscDB fingerprint/size pairing
    when it hits (title pairing already lives in `catalog/thediscdb.py`); cross-fill
    missing fields from the page's sibling discs and releases, flagging disagreements;
@@ -695,6 +762,14 @@ functions.
    visible), and a candidate that pairs every title lifts the disc to high confidence
    even when the film page paired nothing — the Vanilla Sky 4K case above. A partial hit
    floors at low; precision may lift a DVDCompare result but never lower it.
+   **The unnamed-row rule built 2026-12-19** (the wide test's "Recruiting Center" showed
+   unnamed on the combined match while the pinned release's raw result named it): a
+   pairing whose TheDiscDB row names no title — `MatchCandidate.named` false — stands as
+   the selection only when no named candidate is there to keep, and never displaces one.
+   It identifies the row, not the content, so on a title DVDCompare already named by
+   runtime the page's name stands and the pairing rides as evidence; only where nothing
+   named exists does the unnamed pairing become the selection. The rule is why the
+   combined match and a pinned release agree on the name.
    `scripts/match_disc.py` now runs the TheDiscDB layer alongside the funnel, with
    fingerprinting as its primary path: a `file:` source carries its own folder and
    fingerprints it, any other source fingerprints the folder given with `--fingerprint
@@ -1228,6 +1303,35 @@ functions.
     its busy (indeterminate) state until the analysis lands or the operation ends. The scan's
     engine progress is untouched.
 
+    **Grouping and the trailers prefix (2026-12-19).** The wide test's "Video Game Sequences"
+    paired but did not group, and the unnamed trailers stood at the engine's name where the
+    user's convention prepends "Trailers - " to all of them. The page's own headings now name
+    their pieces: the DVDCompare adapter parses the image count out of the feature_type text and
+    records the runtime-less heading a feature is listed under as `Feature.parent_title` (a
+    timed or play-all parent's children carry none), `MatchCandidate` carries it to naming, and
+    a feature under a heading is named "Heading - feature". Every trailer-classified title takes
+    the "Trailers - " prefix in the heading's place — "Trailers - Example Movie", not
+    "Bonus trailers for - Example Movie" — on the classification alone, so an unnamed trailer
+    under the work's title takes it too. Both are settings in the Naming tab's new Grouping
+    group, on by default: grouping is the new behaviour and flatten (the old bare names) the
+    opt-out, and the trailers prefix sits beneath it, its check disabled while grouping is off.
+    Unlike the attribute knobs they are app behaviour, not preset values — concrete bools on
+    `AppSettings`, carried onto every resolved style, always standing in the decision log's
+    naming settings (the schema stays 1; the keys are additive). Classification reads the same
+    heading as a category fallback: a piece of a "Bonus trailers for" group is a trailer even
+    when the piece itself says nothing, the feature_type still winning where both exist. The
+    knobs join the re-render on settings change through the resolved style's equality. Smart
+    grouping — analyzing names to create groups the page does not carry — is roadmap scope.
+
+    Two follow-ups the same day. The "Trailers - " prefix drops the trailing "Trailer" the prefix
+    already says — "Theatrical Trailer" stands as "Trailers - Theatrical", and a name that is
+    nothing but the word as "Trailers" alone; the strip rides with the prefix, so a flattened
+    name or a heading-grouped one keeps its word. And the Name field's candidate dropdown shows
+    the grouped names, so a pick saves the grouped name and resolves its match — the grouping
+    lives in one `apply_grouping` helper both the proposals and the dropdown call, and the
+    dropdown re-seeds on the settings-change re-render, so toggling grouping updates it without
+    a re-scan.
+
     Edition, for when the cut-selection work lands (2026-12-18): the edition matters most
     when a disc carries more than one cut — two more main features — and the knob ships inert
     until something fills `WorkInfo.edition`. Sources to investigate then: TheDiscDB's item
@@ -1262,10 +1366,58 @@ functions.
     runtimes, ties in page order), so an edition wins by its own listing's runtimes rather than by
     being known as an edition, and the record's evidence cites the comparison. The scraper exposes
     both groupings — one entry carrying two times, and a parent heading with children — through
-    `Feature.children`, and the pairing folds children in; the image count itself reaches the
-    model only as feature_type text ("(16 images)"), a fork-fix candidate to carry it as a number.
+    `Feature.children`, and the pairing folds children in; the image count reaches the model as
+    `Feature.image_count`, parsed from that text without a scraper fork, and the chapter pass
+    pairs a storyboard's title to its listing by chapter count (step 7); the parent heading
+    reaches naming as `parent_title`, and the grouping setting names a feature after it with the
+    trailers prefix beneath it (step 12).
     A renamed title now checks itself: a name decision that moves off the proposal is intent to
     keep.
+
+    **The second round of fixes, from the decision log (2026-12-19)** — the ISO rip's log
+    recorded eight manual corrections; four are pipeline gaps, each closed with the rule the
+    correction stated. Cross-title double-booking (step 7): the disc's two 32-second titles
+    both claimed one game feature, and a game feature and a deleted scene were each claimed
+    once by the page's runtime and once by TheDiscDB's exact pairing — the per-page uniqueness
+    stopped at the page, so matching now settles a dispute across the whole disc: TheDiscDB's
+    exact pairing keeps the feature over a runtime guess, a closer runtime over a further one,
+    the earlier title number a true tie. The loser drops its selection but keeps its candidates
+    for the dropdown, and its evidence names the winner and why. Grouped preference (steps
+    7/12): a TheDiscDB row naming a piece the page also lists under a heading selects the
+    grouped candidate when grouping is on — the name carries its group with no dropdown pick —
+    the flag threading from the naming style through `analyze_disc` into matching. Heading
+    over prefix (step 12): the "Trailers - " prefix stands in for a trailers heading only; a
+    trailer-classified piece under another heading keeps the heading's name. Label over item
+    type (step 9): the TheDiscDB row's own words outrank its coarse item_type — an outtakes
+    reel typed "Trailer" classifies as deleted scenes — scoped to precision-paired titles so a
+    page feature's words alone type nothing.
+    Re-reading the same log exposed one more gap (step 7): the mispaired 32-second title's
+    hand-typed name was its true match — an image-only listing whose image count equals its
+    chapter count — which never reached the dropdown, because the runtime's coincidental exact
+    pairing hid the chapter evidence. A placed title now also sees the image-only features its
+    chapter count fits, as candidates after the runtime's; the dispute fix releases this title,
+    and its dropdown offers both the disputed feature and the chapter alternative.
+
+    **The third round, from the Windows pass (2026-12-19)** — the chapter alternative reached
+    the released title's dropdown, and two gaps remained. The title still arrived undecided:
+    offering is right while a runtime pairing stands, but the dispute had voided this title's
+    claim, and once identity settles the disputed feature the released title's exact chapter
+    match is uncontested — it selects (step 7's fallback). And the outtakes reel still carried
+    the "Trailers - " prefix: two titles of one 188-second runtime swapped the page's two
+    same-runtime features, so the outtakes title's runtime pairing landed on a trailer-typed
+    feature of another piece, and the page's feature_type — checked ahead of the row's label —
+    typed a piece the title is not (step 9). A page feature now types a title only when it
+    carries the selected evidence's own name; a displaced feature's words — type and heading
+    alike — name nothing, and the row's label keywords and item_type fill in as before.
+
+    **The fourth round, from the wide test's log (2026-12-19)** — the two 16-chapter titles both
+    matched image-only listings exactly — 16 chapters against 16 images, each — and the chapter
+    greedy's page-order tie placed them swapped, where the disc's own order flows through the
+    page's groups and the corrections kept the flow. Two chapter-placed titles that tie at the
+    same chapter fit now exchange placements when one title's immediate neighbors' matched
+    headings sit under the feature the swap would give it and neither side's neighbors argue for
+    keeping (step 7's group-flow swap); the exchanged titles' evidence cites the neighbors'
+    groups.
 
 ## Cadence: chunks and Windows checkpoints
 
@@ -1303,3 +1455,6 @@ Windows checkpoints per step:
 | 12 naming customization | yes (built 2026-12-18) | Settings… → Naming: toggle the attribute checkboxes, pick a label separator (hyphen/dot/brackets/braces) and the Extras folder choice (including "Folder and suffix") and watch the three aligned preview rows change with them; open Settings with no output folder picked and confirm OK accepts (the field seeds the default); with a scan on screen, accept — the library folder and rows re-render at once under the new knobs (no re-scan): the folder stays year+id only while the file names carry them (resolution/audio tags appear only when checked), and the rip files under the new layout; switch the server style and confirm the id-tag format, separator and knobs follow the preset; confirm the pins survive a restart |
 | 12 selection + progress | yes (built 2026-12-19) | scan a disc — during the analysis the status line reports each lookup stage ("Checking TheDiscDB…", the DVDCompare search, each page fetch) with the progress bar busy instead of sitting still, and the message log's summary line leads with how many titles were named; the Movie row's page combo leads with the combined match — the default matching rolling TheDiscDB and the DVDCompare funnel into one best result — then the TheDiscDB entry (on a hit) and the candidate pages — shown whenever there is a page or TheDiscDB entry to compare against the combined match, a lone page included — each page label showing its year once, and the release combo stays for the combined and pinned matches — pick an entry and the re-match re-runs on it: a pinned page lands on that page's raw result alone (no precision layer riding on top, so the raw source result compares against the combined match), TheDiscDB lands on its pairing alone, and a release pick under the combined entry biases the funnel toward that release with the runtime evidence still deciding — the status line and the log name what the scan matched, and the titles, the Movie field, the library folder and the names re-render under it, and the rip files under it. What a release pick does not change when TheDiscDB hit under the combined match: the names come from the precision pairing and stand across releases — the pick shows in the status line, the log and the combo's position, not in the names. A page title's AKA alias chain shows in the combos in full, but the work name, folder, proposed names and status line default to the page's own name. The Movie row spans the window — the page combo its uncapped stretch item — and the Movie field keeps a floor so a long page title cannot starve it, the TheDiscDB dropdown entry survives a page pin — the scan's hit rides the worker across re-matches — until a fresh scan, and the runtime pairing tolerance is also a quarter of the feature's own length, so a short stub never bridges to a longer extra |
 | 13 decision log | yes (built 2026-12-19) | scan a disc, review in the field, rip — `decision-log.jsonl` appears beside `settings.json` (the portable build's `data/` next to the executable), one JSON line per rip carrying the match, the pick and every title's proposal against its kept/edited/dropped final state; edit a main feature's Name to a bare title and rip — the record shows the edit standing (the rip's re-render used to reset it to the proposal); rip a second time and confirm a second line appends |
+| Wide-test fixes: grouping, chapters, precision | yes (built 2026-12-19) | re-rip the Street Fighter ISO — the storyboards group's titles pair by chapter count (the evidence cites the image count), the trailers take "Trailers - " prefixes and the other headings name their features ("Heading - feature"), with Settings… → Naming → Grouping toggling grouping (flatten the opt-out) and the trailers prefix beneath it; the prefix drops the redundant trailing "Trailer" (a trailer named only "Trailer" stands as "Trailers" alone) while a flattened or heading-grouped name keeps its word, and the Name field's dropdown shows the grouped names — a pick saves the grouped name and resolves its match — re-seeding when grouping toggles, no re-scan; the combined match keeps the name DVDCompare gave a title TheDiscDB pairs to an unnamed row — the short extra that showed "unnamed" on the combined match now shows its page name — and the decision log's naming settings carry the two grouping keys |
+| Wide-test fixes round two: disputes and grouping | yes (built 2026-12-19) | re-rip the Street Fighter ISO — the disputes land on the titles the corrections kept: the game feature TheDiscDB paired exactly arrives grouped ("2 video games sequences - …") with no dropdown pick, the mispaired 32-second title arrives matched to its true match — the image-only listing its chapter count equals — the disputed feature still among its candidates, and the deleted scene the exact pairing names keeps it while the page's runtime claim is released; the piece under "Archives" keeps the heading's name instead of a "Trailers - " prefix; the outtakes reel classifies as deleted scenes and names plainly |
+| Wide-test fixes round four: group flow | yes (built 2026-12-19) | re-rip the Street Fighter ISO — the two 16-chapter titles arrive on the listings the corrections kept: the mid-archives title on Trading Cards ("Archives - Trading Cards") and the storyboard title on Boardroom ("2 storyboard sequences - Boardroom"), the evidence citing the neighboring titles' groups; the rest of the disc unchanged |

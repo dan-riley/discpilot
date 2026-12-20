@@ -31,6 +31,7 @@ the dependency graph stays acyclic — classification and naming both consume wh
 
 import re
 from dataclasses import dataclass, replace
+from itertools import combinations
 from typing import Callable, Dict, List, Optional, Sequence, Set, Tuple
 
 from .catalog.base import (
@@ -81,6 +82,13 @@ RUNTIME_RATIO_TOLERANCE = 0.25
 # separate.
 AMBIGUITY_MARGIN_SECONDS = 5
 
+# Chapter pairing places titles the runtime could not on image-only listings: a feature with no
+# runtime but a stated image count pairs to a title whose chapter count is within tolerance, exact
+# counts first and a few off still counting. Two candidates within one chapter of each other cannot
+# be told apart — except an exact match with a strictly worse runner-up, which counts separates.
+CHAPTER_TOLERANCE = 2
+CHAPTER_AMBIGUITY_MARGIN = 1
+
 # A candidate page that 404s is skipped, not fatal; try this many before giving up on the search.
 MAX_PAGE_FETCHES = 3
 
@@ -122,8 +130,9 @@ class MatchCandidate:
     when it is not. `named` says the label is a real catalog title: a TheDiscDB pairing whose row
     names no title carries the row's index instead, and is not named. `runtime_seconds` is the
     matched feature's runtime when the catalog recorded one — the review UI shows it beside the
-    label so candidates under one name are told apart. Classification carries these into
-    TitleAssessment and the review UI shows which evidence carried a match.
+    label so candidates under one name are told apart. `parent_title` names the heading a catalog
+    feature is listed under, carried for the naming layer to group under; Classification carries
+    these into TitleAssessment and the review UI shows which evidence carried a match.
     """
 
     source: str
@@ -131,6 +140,7 @@ class MatchCandidate:
     confidence: Optional[float] = None
     named: bool = True
     runtime_seconds: Optional[int] = None
+    parent_title: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -207,6 +217,7 @@ def match_disc(
     precision: Optional[Sequence[TheDiscDbMatch]] = None,
     selection: Optional[MatchSelection] = None,
     candidates: Sequence[SearchResult] = (),
+    group_features: bool = True,
     report: Optional[Callable[[str], None]] = None,
 ) -> DiscMatch:
     """Place one scanned disc against a catalog and pair its titles to the best release's features.
@@ -217,17 +228,22 @@ def match_disc(
     them; the caller computes them because fingerprinting needs the source's file layout, which
     DiscFacts does not carry. The best candidate wins when present: its pairings outrank the
     runtime pairing wherever they hit, and its item's title and year hint the candidate ranking
-    before any page is fetched. Raises CatalogUnavailable when a source could not be
-    reached — a miss (no results, no page) is a no-match result, not an error.
+    before any page is fetched. Two titles selecting the same named feature dispute it, and the
+    stronger claim keeps it; a title the dispute releases falls back to its chapter count when an
+    image-only feature no other title holds fits it (see `_release_contested`). Raises
+    CatalogUnavailable when a source could not be reached — a miss (no results, no page) is a
+    no-match result, not an error.
 
     `selection` pins the match to what the user chose — a film page (and optionally a release on
     it), or the TheDiscDB pairing alone: the search and the ranking are skipped, with `candidates`
     — the search results the choice came from — carried into the result so the UI keeps its lists.
     A pinned page's result stands alone: the precision layer does not ride on top, so the raw
     DVDCompare result can be compared against the combined match. A release-only selection biases
-    the combined match instead — the funnel runs with that release preferred. `report` receives
-    one-line stage messages ("Searching DVDCompare…", a page fetch) for the UI's status line while
-    the funnel runs.
+    the combined match instead — the funnel runs with that release preferred. `group_features`
+    says the naming layer groups pieces under their page headings: with it on, a TheDiscDB pairing
+    whose name a page also lists under a heading selects the grouped candidate over the row's bare
+    label. `report` receives one-line stage messages ("Searching DVDCompare…", a page fetch) for
+    the UI's status line while the funnel runs.
     """
     result = _match_via_catalog(
         disc,
@@ -241,7 +257,9 @@ def match_disc(
     )
     if selection is not None and selection.page_id is not None and not selection.thediscdb:
         return result
-    return _apply_precision(result, precision)
+    matched = _apply_precision(result, precision, group_features)
+    features = _flatten_features(matched.disc.features) if matched.disc is not None else ()
+    return replace(matched, title_matches=_release_contested(disc, matched.title_matches, features))
 
 
 def _search_pages(
@@ -333,19 +351,26 @@ def _match_via_catalog(
 # -- the precision layer --------------------------------------------------------------------------------
 
 
-def _apply_precision(result: DiscMatch, precision: Optional[Sequence[TheDiscDbMatch]]) -> DiscMatch:
+def _apply_precision(
+    result: DiscMatch, precision: Optional[Sequence[TheDiscDbMatch]], group_features: bool = True
+) -> DiscMatch:
     """Prefer the TheDiscDB pairings where they hit, on every outcome of the DVDCompare funnel.
 
     The best candidate wins (TheDiscDbCatalog.lookup ranks best-first). A pairing that hits replaces
-    the runtime guess for its title — `selected` carries it — and a candidate that pairs every title
-    lifts the disc to high confidence even when the film page paired nothing, which is the point of
-    the layer: exact per-title identity where DVDCompare's pages list no runtimes.
+    the runtime guess for its title — `selected` carries it — unless the row names nothing and a
+    named candidate is there to keep, and then the title keeps the name DVDCompare gave it; a
+    candidate that pairs every title lifts the disc to high confidence even when the film page
+    paired nothing, which is the point of the layer: exact per-title identity where DVDCompare's
+    pages list no runtimes.
     """
     if not precision:
         return result
     winner = precision[0]
     pairings: Dict[str, TitlePairing] = {pairing.scan_local_key: pairing for pairing in winner.pairings}
-    title_matches = tuple(_with_pairing(match, pairings.get(match.scan_local_key)) for match in result.title_matches)
+    title_matches = tuple(
+        _with_pairing(match, pairings.get(match.scan_local_key), group_features)
+        for match in result.title_matches
+    )
     paired = sum(1 for match in title_matches if match.precision is not None)
     evidence = result.evidence + (_precision_evidence(winner, paired, len(title_matches)),)
     confidence = _strongest_confidence(_precision_confidence(title_matches), result.confidence)
@@ -358,9 +383,15 @@ def _apply_precision(result: DiscMatch, precision: Optional[Sequence[TheDiscDbMa
     )
 
 
-def _with_pairing(match: TitleMatch, pairing: Optional[TitlePairing]) -> TitleMatch:
-    """One title's match with a TheDiscDB pairing applied: it becomes the selected evidence, ahead
-    of the runtime candidates, which stay visible for the review UI."""
+def _with_pairing(
+    match: TitleMatch, pairing: Optional[TitlePairing], group_features: bool = True
+) -> TitleMatch:
+    """One title's match with a TheDiscDB pairing applied: a named row becomes the selected evidence,
+    ahead of the runtime candidates, which stay visible for the review UI. A row that names nothing
+    identifies the title but carries no name: it stands as the selection only when no named
+    candidate is there to keep, and never displaces one — the pairing stays as evidence and the
+    title keeps the name DVDCompare gave it. With grouping on, a page candidate carrying the same
+    name under a heading names the same piece with its group, and wins over the row's bare label."""
     if pairing is None:
         return match
     candidate = MatchCandidate(
@@ -370,13 +401,183 @@ def _with_pairing(match: TitleMatch, pairing: Optional[TitlePairing]) -> TitleMa
         named=bool(pairing.discdb_title.description),
         runtime_seconds=pairing.discdb_title.duration_seconds,
     )
+    selected = candidate if candidate.named or match.selected is None else match.selected
+    if group_features and candidate.named:
+        grouped = next(
+            (
+                other
+                for other in match.candidates
+                if other.named and other.parent_title and other.label.casefold() == candidate.label.casefold()
+            ),
+            None,
+        )
+        if grouped is not None:
+            selected = grouped
     return replace(
         match,
         precision=pairing,
         candidates=(candidate,) + match.candidates,
-        selected=candidate,
+        selected=selected,
         evidence=match.evidence + (_pairing_evidence(pairing),),
     )
+
+
+def _release_contested(
+    disc: DiscFacts, title_matches: Sequence[TitleMatch], features: Sequence[Feature] = ()
+) -> Tuple[TitleMatch, ...]:
+    """Give each named feature to one title: two titles selecting the same named feature is a
+    dispute, and the stronger claim keeps it — TheDiscDB's exact pairing first, then the closer
+    runtime, then the earlier title number. The loser drops its selection, not its candidates:
+    the review UI keeps offering them so the user resolves the disputed title by hand. The
+    per-page pairing already refuses to hand one feature to two titles of one page; this closes
+    the same gap across sources and pairings, where a disc carrying two titles of one runtime
+    once had both claim the same feature.
+
+    A released title whose runtime claim the dispute voided falls back to its chapter count: an
+    image-only feature of the chosen disc no other title holds takes the title when the counts
+    separate cleanly (see `_place_released`) — the stronger claim settled the feature the runtime
+    had paired, so the chapter match is uncontested and selects rather than waits for review."""
+    durations = {title.scan_local_key: title.duration_seconds for title in disc.titles}
+    claims: Dict[str, List[TitleMatch]] = {}
+    for match in title_matches:
+        selected = match.selected
+        if selected is not None and selected.named and selected.label:
+            claims.setdefault(selected.label.casefold(), []).append(match)
+    releases: Dict[str, str] = {}
+    for claimants in claims.values():
+        if len(claimants) < 2:
+            continue
+        winner = min(claimants, key=lambda match: _claim_rank(match, durations))
+        winner_label = winner.selected.label if winner.selected is not None else ""
+        for loser in claimants:
+            if loser.scan_local_key == winner.scan_local_key:
+                continue
+            releases[loser.scan_local_key] = (
+                'the named feature "{:s}" is claimed by title {:d} {:s} — '
+                "this title's selection is released".format(
+                    winner_label, _title_number(winner), _contest_reason(winner, loser, durations)
+                )
+            )
+    released = tuple(
+        replace(
+            match,
+            selected=None,
+            feature=None,
+            runtime_delta=None,
+            evidence=match.evidence + (releases[match.scan_local_key],),
+        )
+        if match.scan_local_key in releases
+        else match
+        for match in title_matches
+    )
+    return _place_released(disc, released, releases, features)
+
+
+def _place_released(
+    disc: DiscFacts,
+    title_matches: Sequence[TitleMatch],
+    releases: Dict[str, str],
+    features: Sequence[Feature],
+) -> Tuple[TitleMatch, ...]:
+    """Place the titles a dispute released by chapter count, one feature per title in title order.
+
+    The release voids the runtime claim that lost, so the chapter count is the title's remaining
+    evidence: an image-only feature of the chosen disc that no other title holds, within the
+    chapter tolerance, takes the title when the counts separate cleanly — the chapter pass's own
+    ambiguity rule, an exact count against a strictly worse runner-up placing where two counts
+    within the margin leave the title for review. The chosen disc's own listing is what the
+    chapter pass paired against; features only a sibling disc carries are not placed here."""
+    if not releases or not features:
+        return tuple(title_matches)
+    titles = {title.scan_local_key: title for title in disc.titles}
+    held = {match.feature for match in title_matches if match.feature is not None}
+    placed: Dict[str, Tuple[Feature, int]] = {}
+    for match in title_matches:
+        key = match.scan_local_key
+        if key not in releases:
+            continue
+        title = titles.get(key)
+        if title is None:
+            continue
+        free = [
+            (delta, features[index])
+            for delta, index in _chapter_candidates(title, features)
+            if features[index] not in held
+        ]
+        if not free:
+            continue
+        delta, feature = free[0]
+        if len(free) > 1:
+            runner_up = free[1][0]
+            if runner_up - delta <= CHAPTER_AMBIGUITY_MARGIN and not (delta == 0 and runner_up > 0):
+                continue
+        placed[key] = (feature, delta)
+        held.add(feature)
+    if not placed:
+        return tuple(title_matches)
+    return tuple(
+        replace(
+            match,
+            selected=MatchCandidate(
+                source=SOURCE_DVDIGNORE,
+                label=feature.title,
+                confidence=_chapter_confidence(delta),
+                parent_title=feature.parent_title,
+            ),
+            feature=feature,
+            evidence=match.evidence + (_chapter_placement_note(delta, feature, titles[key].chapter_count),),
+        )
+        if (key := match.scan_local_key) in placed
+        else match
+        for match in title_matches
+    )
+
+
+def _claim_rank(match: TitleMatch, durations: Dict[str, Optional[int]]) -> Tuple[int, int, int]:
+    """What a claim to a named feature is worth, smaller is stronger: TheDiscDB's exact pairing
+    outranks a runtime guess, a closer runtime outranks a further one, an unknown runtime is the
+    weakest of all, and the earlier title number breaks a true tie."""
+    identity = 0 if _named_pairing(match) else 1
+    delta = _claim_delta(match, durations)
+    return (identity, delta if delta is not None else _UNKNOWN_DELTA, _title_number(match))
+
+
+def _contest_reason(winner: TitleMatch, loser: TitleMatch, durations: Dict[str, Optional[int]]) -> str:
+    """Why the winner of a dispute keeps the feature, for the evidence note on the loser."""
+    if _named_pairing(winner) and not _named_pairing(loser):
+        return "through its TheDiscDB pairing"
+    winner_delta = _claim_delta(winner, durations)
+    if winner_delta is None:
+        return "as the earlier title"
+    if _claim_delta(loser, durations) == winner_delta:
+        return "at the same runtime"
+    return "at a closer runtime"
+
+
+def _named_pairing(match: TitleMatch) -> bool:
+    """Whether the title's TheDiscDB pairing names the piece: a row that says nothing identifies
+    the title but claims no name, so it cannot win a dispute over one."""
+    return match.precision is not None and bool(match.precision.discdb_title.description)
+
+
+def _claim_delta(match: TitleMatch, durations: Dict[str, Optional[int]]) -> Optional[int]:
+    """Seconds between the title's runtime and the runtime of the feature it claims, when both
+    are known: the dispute's measure of how sure a runtime claim is."""
+    runtime = match.selected.runtime_seconds if match.selected is not None else None
+    duration = durations.get(match.scan_local_key)
+    if runtime is None or duration is None:
+        return None
+    return abs(duration - runtime)
+
+
+def _title_number(match: TitleMatch) -> int:
+    """The MakeMKV title number behind a match, for evidence that names the disputing title."""
+    tail = match.scan_local_key.rsplit(":", 1)[-1]
+    return int(tail) if tail.isdigit() else 0
+
+
+# A runtime the scan or the catalog never reported cannot be compared, so it ranks worst.
+_UNKNOWN_DELTA = 1 << 30
 
 
 def _precision_confidence(title_matches: Sequence[TitleMatch]) -> Optional[str]:
@@ -901,8 +1102,10 @@ def _match_against_release(
     for candidate in release.discs:
         siblings = _collect_siblings(film, release, candidate.number)
         features, notes, crossfill_evidence = _cross_fill(_flatten_features(candidate.features), siblings)
-        assigned, deltas = _assign_titles(disc.titles, features)
-        title_matches = _build_title_matches(disc.titles, features, assigned, deltas, notes)
+        assigned, deltas, chapter_assigned, swap_notes = _assign_titles(disc.titles, features)
+        title_matches = _build_title_matches(
+            disc.titles, features, assigned, deltas, notes, chapter_assigned, swap_notes
+        )
         matched = sum(1 for match in title_matches if match.selected is not None or match.candidates)
         total_delta = sum(match.runtime_delta for match in title_matches if match.runtime_delta is not None)
         score = (matched, -total_delta, candidate.is_film)
@@ -1162,6 +1365,7 @@ def _rescue_unmatched(
                 label=available[other].feature.title,
                 confidence=_runtime_confidence(candidate_delta),
                 runtime_seconds=available[other].feature.runtime_seconds,
+                parent_title=available[other].feature.parent_title,
             )
             for candidate_delta, other in title_candidates[:MAX_CANDIDATES]
         )
@@ -1195,6 +1399,7 @@ def _rescue_unmatched(
                 label=feature.title,
                 confidence=_runtime_confidence(delta),
                 runtime_seconds=feature.runtime_seconds,
+                parent_title=feature.parent_title,
             ),
             feature=feature,
             runtime_delta=delta,
@@ -1215,12 +1420,19 @@ def _rescue_unmatched(
 
 def _assign_titles(
     titles: Sequence[TitleFacts], features: Sequence[Feature]
-) -> Tuple[Dict[int, Tuple[int, int]], Dict[int, List[Tuple[int, int]]]]:
+) -> Tuple[
+    Dict[int, Tuple[int, int]], Dict[int, List[Tuple[int, int]]], Dict[int, Tuple[int, int]], Dict[int, str]
+]:
     """Greedily pair titles to features, closest runtime first, each feature used at most once.
 
-    Returns the assignment {title index: (feature index, delta)} and, per title, every (delta,
-    feature index) within tolerance sorted best-first — the second list is what the ambiguity check
-    reads to decide whether runtime points at one feature clearly or several.
+    Returns the assignment {title index: (feature index, delta)} — the delta is runtime seconds for
+    a runtime pairing, the chapter count for a chapter pairing — and, per title, every (delta,
+    feature index) within tolerance sorted best-first; that second list is what the ambiguity check
+    reads to decide whether runtime points at one feature clearly or several. The third value names
+    the titles the chapter pass placed: titles the runtime left unassigned pair to image-only
+    features by chapter count, exact counts first, each feature used at most once. The fourth maps a
+    title to its evidence note when two of those placements tied at the same chapter fit and the
+    neighboring titles' groups exchanged them (see `_swap_tied_chapter_placements`).
     """
     deltas_by_title: Dict[int, List[Tuple[int, int]]] = {}
     pairs: List[Tuple[int, int, int]] = []
@@ -1238,7 +1450,94 @@ def _assign_titles(
             continue
         assigned[title_index] = (feature_index, delta)
         used_features.add(feature_index)
-    return assigned, deltas_by_title
+
+    chapter_pairs: List[Tuple[int, int, int]] = []
+    for title_index, title in enumerate(titles):
+        if title_index in assigned:
+            continue
+        for delta, feature_index in _chapter_candidates(title, features):
+            chapter_pairs.append((delta, title_index, feature_index))
+    chapter_pairs.sort()
+    chapter_assigned: Dict[int, Tuple[int, int]] = {}
+    for delta, title_index, feature_index in chapter_pairs:
+        if title_index in assigned or feature_index in used_features:
+            continue
+        assigned[title_index] = (feature_index, delta)
+        used_features.add(feature_index)
+        chapter_assigned[title_index] = (feature_index, delta)
+    swap_notes = _swap_tied_chapter_placements(titles, features, assigned, chapter_assigned)
+    return assigned, deltas_by_title, chapter_assigned, swap_notes
+
+
+def _swap_tied_chapter_placements(
+    titles: Sequence[TitleFacts],
+    features: Sequence[Feature],
+    assigned: Dict[int, Tuple[int, int]],
+    chapter_assigned: Dict[int, Tuple[int, int]],
+) -> Dict[int, str]:
+    """Exchange two chapter placements that fit each other's feature just as well when the titles
+    around them flow the other way.
+
+    The chapter greedy settles a perfect tie in page order, which is arbitrary: two titles whose
+    chapter counts equal two image-only features' counts fit either way at the same cost. Disc
+    titles flow through the page's groups in order, so the immediate neighbors' matched headings
+    vote on the exchange: it happens when one side's neighbors sit under the heading the swap would
+    give that title and neither side's neighbors argue for keeping. Each title takes part in at
+    most one exchange; without neighbor evidence the page order stands. Returns the evidence note
+    per exchanged title."""
+    notes: Dict[int, str] = {}
+    exchanged: Set[int] = set()
+    for i, j in combinations(sorted(chapter_assigned), 2):
+        if i in exchanged or j in exchanged:
+            continue
+        count_i, count_j = titles[i].chapter_count, titles[j].chapter_count
+        held_i, held_j = assigned[i][0], assigned[j][0]
+        images_i, images_j = features[held_i].image_count, features[held_j].image_count
+        if count_i is None or count_j is None or images_i is None or images_j is None:
+            continue
+        # The exchange must fit both titles' counts and cost no chapter fit overall.
+        trade_i, trade_j = abs(count_i - images_j), abs(count_j - images_i)
+        if trade_i > CHAPTER_TOLERANCE or trade_j > CHAPTER_TOLERANCE:
+            continue
+        if trade_i + trade_j != abs(count_i - images_i) + abs(count_j - images_j):
+            continue
+        heading_i = (features[held_i].parent_title or "").casefold()
+        heading_j = (features[held_j].parent_title or "").casefold()
+        if not heading_i or not heading_j or heading_i == heading_j:
+            continue
+        pro_i, against_i = _group_votes(features, assigned, i, j, heading_j, heading_i)
+        pro_j, against_j = _group_votes(features, assigned, j, i, heading_i, heading_j)
+        if (pro_i > against_i and pro_j >= against_j) or (pro_j > against_j and pro_i >= against_i):
+            assigned[i], assigned[j] = (held_j, trade_i), (held_i, trade_j)
+            chapter_assigned[i], chapter_assigned[j] = assigned[i], assigned[j]
+            note = "neighboring titles group with this feature's heading, not the equally-fitting alternative"
+            notes[i] = note
+            notes[j] = note
+            exchanged.update((i, j))
+    return notes
+
+
+def _group_votes(
+    features: Sequence[Feature],
+    assigned: Dict[int, Tuple[int, int]],
+    title_index: int,
+    other: int,
+    wanted: str,
+    held: str,
+) -> Tuple[int, int]:
+    """(flowing with, flowing against) among the immediate neighbors of one tied title: each
+    neighbor whose matched feature sits under the heading the swap would give it (`wanted`) votes
+    with the exchange, under the heading it holds (`held`) against."""
+    pro = against = 0
+    for neighbor in (title_index - 1, title_index + 1):
+        if neighbor == other or neighbor not in assigned:
+            continue
+        heading = (features[assigned[neighbor][0]].parent_title or "").casefold()
+        if heading == wanted:
+            pro += 1
+        elif heading == held:
+            against += 1
+    return pro, against
 
 
 def _within_runtime_tolerance(delta: int, feature_runtime: int) -> bool:
@@ -1262,23 +1561,52 @@ def _candidate_deltas(title: TitleFacts, features: Sequence[Feature]) -> List[Tu
     return candidates
 
 
+def _chapter_candidates(title: TitleFacts, features: Sequence[Feature]) -> List[Tuple[int, int]]:
+    """(chapter delta, feature index) for every image-only feature within tolerance, best first."""
+    if title.chapter_count is None:
+        return []
+    candidates: List[Tuple[int, int]] = []
+    for feature_index, feature in enumerate(features):
+        if feature.runtime_seconds is not None or feature.image_count is None:
+            continue
+        delta = abs(title.chapter_count - feature.image_count)
+        if delta <= CHAPTER_TOLERANCE:
+            candidates.append((delta, feature_index))
+    candidates.sort()
+    return candidates
+
+
 def _build_title_matches(
     titles: Sequence[TitleFacts],
     features: Sequence[Feature],
     assigned: Dict[int, Tuple[int, int]],
     deltas_by_title: Dict[int, List[Tuple[int, int]]],
     notes: Dict[int, str],
+    chapter_assigned: Dict[int, Tuple[int, int]],
+    swap_notes: Dict[int, str],
 ) -> Tuple[TitleMatch, ...]:
     """One TitleMatch per title, in title order, from the assignment and the per-title deltas.
 
     `notes` maps a feature index to the note that the feature came from a sibling disc — a cross-filled
     runtime or a split piece; a title paired to such a feature carries the note, so the review UI sees
-    the runtime was not the page's own.
+    the runtime was not the page's own. `chapter_assigned` marks the titles the chapter pass placed on
+    an image-only feature; those are built from the chapter counts instead of the runtime deltas.
+    `swap_notes` marks the titles whose tied chapter placement the neighboring titles' groups
+    exchanged; those carry the note in their evidence.
+    Titles the runtime placed also see the image-only features their chapter count fits among their
+    candidates — an exact runtime pairing can be a coincidence the chapter count exposes.
     """
     taken = {feature_index for feature_index, _ in assigned.values()}
     matches: List[TitleMatch] = []
     for title_index, title in enumerate(titles):
         deltas = deltas_by_title.get(title_index, [])
+        if title_index in chapter_assigned:
+            match = _chapter_match(title, features, taken, chapter_assigned[title_index], len(deltas))
+            swap_note = swap_notes.get(title_index)
+            if swap_note is not None:
+                match = replace(match, evidence=match.evidence + (swap_note,))
+            matches.append(match)
+            continue
         if not deltas:
             matches.append(_unmatched(title))
             continue
@@ -1289,11 +1617,30 @@ def _build_title_matches(
                 label=features[feature_index].title,
                 confidence=_runtime_confidence(delta),
                 runtime_seconds=features[feature_index].runtime_seconds,
+                parent_title=features[feature_index].parent_title,
             )
             for delta, feature_index in deltas[:MAX_CANDIDATES]
         )
+        # Image-only features the chapter count also fits ride along as alternatives: an exact
+        # runtime pairing can be a coincidence the chapter count exposes, and the review UI can
+        # only offer what it sees.
+        chapter_deltas = _chapter_candidates(title, features)
+        if chapter_deltas:
+            candidates += tuple(
+                MatchCandidate(
+                    source=SOURCE_DVDIGNORE,
+                    label=features[other].title,
+                    confidence=_chapter_confidence(candidate_delta),
+                    parent_title=features[other].parent_title,
+                )
+                for candidate_delta, other in chapter_deltas[:MAX_CANDIDATES]
+            )
+        chapter_note = _chapter_alternative_note(features, chapter_deltas)
         if title_index not in assigned:
             # The close features were all paired to other titles; there is nothing left for this one.
+            evidence = ["every catalog feature within the runtime tolerance was paired to another title"]
+            if chapter_note is not None:
+                evidence.append(chapter_note)
             matches.append(
                 TitleMatch(
                     scan_local_key=title.scan_local_key,
@@ -1301,7 +1648,7 @@ def _build_title_matches(
                     selected=None,
                     feature=None,
                     runtime_delta=None,
-                    evidence=("every catalog feature within the runtime tolerance was paired to another title",),
+                    evidence=tuple(evidence),
                 )
             )
             continue
@@ -1319,6 +1666,13 @@ def _build_title_matches(
             and not (delta == 0 and free_deltas[1] > 0)
         )
         if ambiguous:
+            evidence = [
+                "runtime within {:d}s of {:d} features; ambiguous, left for review".format(
+                    RUNTIME_CLOSE_SECONDS, len(free_deltas)
+                )
+            ]
+            if chapter_note is not None:
+                evidence.append(chapter_note)
             matches.append(
                 TitleMatch(
                     scan_local_key=title.scan_local_key,
@@ -1326,11 +1680,7 @@ def _build_title_matches(
                     selected=None,
                     feature=None,
                     runtime_delta=delta,
-                    evidence=(
-                        "runtime within {:d}s of {:d} features; ambiguous, left for review".format(
-                            RUNTIME_CLOSE_SECONDS, len(free_deltas)
-                        ),
-                    ),
+                    evidence=tuple(evidence),
                 )
             )
             continue
@@ -1338,6 +1688,8 @@ def _build_title_matches(
         note = notes.get(feature_index)
         if note is not None:
             evidence.append(note)
+        if chapter_note is not None:
+            evidence.append(chapter_note)
         matches.append(
             TitleMatch(
                 scan_local_key=title.scan_local_key,
@@ -1347,6 +1699,7 @@ def _build_title_matches(
                     label=feature.title,
                     confidence=_runtime_confidence(delta),
                     runtime_seconds=feature.runtime_seconds,
+                    parent_title=feature.parent_title,
                 ),
                 feature=feature,
                 runtime_delta=delta,
@@ -1354,6 +1707,103 @@ def _build_title_matches(
             )
         )
     return tuple(matches)
+
+
+def _chapter_alternative_note(
+    features: Sequence[Feature], chapter_deltas: Sequence[Tuple[int, int]]
+) -> Optional[str]:
+    """The evidence note for the image-only feature a title's chapter count fits best: a runtime
+    pairing the chapter count also matches can be a coincidence, and the note says why the
+    alternative sits among the candidates."""
+    if not chapter_deltas:
+        return None
+    delta, feature_index = chapter_deltas[0]
+    feature = features[feature_index]
+    images = feature.image_count or 0
+    if delta == 0:
+        return "chapter count also matches {:s} ({:d} images)".format(feature.title, images)
+    return "chapter count is also within {:d} of {:s} ({:d} images)".format(delta, feature.title, images)
+
+
+def _chapter_placement_note(delta: int, feature: Feature, chapters: Optional[int]) -> str:
+    """The evidence note for a title placed on an image-only feature by its chapter count."""
+    # A chapter feature always carries an image count; the fallback only quiets the type checker.
+    images = feature.image_count or 0
+    if delta == 0 and chapters is not None:
+        return "chapter count matches the feature's {:d} images".format(images)
+    return "chapter count within {:d} of the feature's {:d} images".format(delta, images)
+
+
+def _chapter_match(
+    title: TitleFacts,
+    features: Sequence[Feature],
+    taken: Set[int],
+    assignment: Tuple[int, int],
+    runtime_candidate_count: int,
+) -> TitleMatch:
+    """One title's match through the chapter pass: an image-only feature placed by the title's
+    chapter count, with the runtime pass's outcome noted when the runtime had seen the title too.
+
+    The same honesty rule as the runtime pass applies: chapter counts that sit within the ambiguity
+    margin of each other cannot be told apart, so the title is left for review rather than guessed —
+    except an exact count with a strictly worse runner-up, which counts separates.
+    """
+    feature_index, delta = assignment
+    feature = features[feature_index]
+    chapter_candidates = _chapter_candidates(title, features)
+    candidates = tuple(
+        MatchCandidate(
+            source=SOURCE_DVDIGNORE,
+            label=features[other].title,
+            confidence=_chapter_confidence(candidate_delta),
+            parent_title=features[other].parent_title,
+        )
+        for candidate_delta, other in chapter_candidates[:MAX_CANDIDATES]
+    )
+    free = [
+        candidate_delta
+        for candidate_delta, other in chapter_candidates
+        if other == feature_index or other not in taken
+    ]
+    ambiguous = (
+        len(free) >= 2
+        and (free[1] - free[0]) <= CHAPTER_AMBIGUITY_MARGIN
+        and not (delta == 0 and free[1] > 0)
+    )
+    if ambiguous:
+        return TitleMatch(
+            scan_local_key=title.scan_local_key,
+            candidates=candidates,
+            selected=None,
+            feature=None,
+            runtime_delta=None,
+            evidence=(
+                "chapter count within {:d} of {:d} image-only features; ambiguous, left for review".format(
+                    CHAPTER_TOLERANCE, len(free)
+                ),
+            ),
+        )
+    chapters = title.chapter_count
+    evidence = [_chapter_placement_note(delta, feature, chapters)]
+    if runtime_candidate_count:
+        # The title's runtime saw features but placed none on it — they went to other titles or
+        # were left ambiguous — so the chapter count is what placed it.
+        evidence.append(
+            "runtime saw {:d} feature(s) within tolerance but placed none on this title".format(runtime_candidate_count)
+        )
+    return TitleMatch(
+        scan_local_key=title.scan_local_key,
+        candidates=candidates,
+        selected=MatchCandidate(
+            source=SOURCE_DVDIGNORE,
+            label=feature.title,
+            confidence=_chapter_confidence(delta),
+            parent_title=feature.parent_title,
+        ),
+        feature=feature,
+        runtime_delta=None,
+        evidence=tuple(evidence),
+    )
 
 
 def _describe_feature(feature: Feature) -> str:
@@ -1370,6 +1820,12 @@ def _runtime_confidence(delta: int) -> float:
     if delta <= RUNTIME_CLOSE_SECONDS:
         return 0.7
     return 0.4
+
+
+def _chapter_confidence(delta: int) -> float:
+    """How much a chapter-count pairing is worth: an exact count is close to a runtime match, an
+    off count weaker — chapters are a coarse stand-in for a runtime the page does not list."""
+    return 0.7 if delta == 0 else 0.4
 
 
 def _disc_confidence(

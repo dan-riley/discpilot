@@ -31,14 +31,14 @@ def _assessments(titles, match=None, label=""):
     return {assessment.scan_local_key: assessment for assessment in classify_disc(disc, match)}
 
 
-def _title_match(key, label, feature_type=None, selected=True):
+def _title_match(key, label, feature_type=None, selected=True, parent_title=None):
     """A TitleMatch pairing one scan key to one catalog feature; `selected=False` leaves it ambiguous."""
     candidate = MatchCandidate(source=SOURCE_DVDIGNORE, label=label, confidence=0.9)
     return TitleMatch(
         scan_local_key=key,
         candidates=(candidate,),
         selected=candidate if selected else None,
-        feature=Feature(title=label, feature_type=feature_type),
+        feature=Feature(title=label, feature_type=feature_type, parent_title=parent_title),
         runtime_delta=2,
         evidence=("paired by runtime",),
     )
@@ -402,6 +402,25 @@ class MatchConsumingTests(unittest.TestCase):
         self.assertIsNone(by_key["scan-1:0"].selected_match)
         self.assertEqual(by_key["scan-1:0"].confidence, "medium")
 
+    def test_a_piece_inherits_the_heading_it_is_listed_under(self):
+        # The piece itself names no category; the heading it is listed under does — a piece of a
+        # "Bonus trailers for" group is a trailer even when the piece says nothing.
+        by_key = _assessments(
+            [make_title(0, "Movie", duration=7200, source="00800.mpls"),
+             make_title(1, "Clip 1", duration=1800, source="00812.mpls")],
+            _disc_match(_title_match("scan-1:1", "Clip 1", parent_title="Bonus trailers for")),
+        )
+
+        self.assertEqual(by_key["scan-1:1"].classification, TRAILERS)
+        # The heading's kind is a fallback: a feature_type that names a category still wins.
+        by_key = _assessments(
+            [make_title(0, "Movie", duration=7200, source="00800.mpls"),
+             make_title(1, "Clip 2", duration=1800, source="00812.mpls")],
+            _disc_match(_title_match("scan-1:1", "Clip 2", feature_type="Deleted Scenes",
+                                     parent_title="Bonus trailers for")),
+        )
+        self.assertEqual(by_key["scan-1:1"].classification, DELETED_SCENES)
+
     def test_feature_types_map_to_the_known_categories(self):
         # DVDCompare's feature_type is free text; the mapping is by keyword, and a type that names
         # no known category stays a plain extra.
@@ -450,6 +469,29 @@ class MatchConsumingTests(unittest.TestCase):
         # "Extra" names no category: the title stays a plain extra.
         self.assertEqual(by_key["scan-1:3"].classification, EXTRA)
 
+    def test_the_rows_label_outranks_its_item_type(self):
+        # TheDiscDB types pieces coarsely and mis-tags them — an outtakes reel typed "Trailer" —
+        # while the row's own description names the piece: a label keyword beats the item_type.
+        by_key = _assessments(
+            [make_title(0, "Movie", duration=7200),
+             make_title(1, "Reel", duration=188, source="00712.mpls")],
+            _disc_match(_precision_match("scan-1:1", "Deleted Outtakes", "Trailer")),
+        )
+
+        self.assertEqual(by_key["scan-1:1"].classification, DELETED_SCENES)
+
+    def test_a_label_keyword_names_no_category_without_a_pairing(self):
+        # The label check is scoped to precision-paired titles: a page feature whose words merely
+        # resemble an extras keyword stays classified by the page's feature_type alone, so menu
+        # listings like "Scene Selection" are not typed by their titles.
+        by_key = _assessments(
+            [make_title(0, "Movie", duration=7200),
+             make_title(1, "Menu", duration=188, source="00712.mpls")],
+            _disc_match(_title_match("scan-1:1", "Deleted Outtakes")),
+        )
+
+        self.assertEqual(by_key["scan-1:1"].classification, EXTRA)
+
     def test_the_pages_feature_type_outranks_the_item_type(self):
         # The page is the finer grain: it calls what TheDiscDB only types "Extra" a making-of.
         by_key = _assessments(
@@ -462,6 +504,55 @@ class MatchConsumingTests(unittest.TestCase):
         )
 
         self.assertEqual(by_key["scan-1:1"].classification, BEHIND_THE_SCENES)
+
+    def test_a_displaced_page_feature_types_no_category(self):
+        # Two titles of one runtime can swap page features, so the runtime pairing can land on a
+        # feature the selected evidence does not name: the page's words then describe a piece this
+        # title is not, and the row's own label names the category instead.
+        row = MatchCandidate(source=SOURCE_THEDISCDB, label="Deleted Outtakes", confidence=0.9)
+        by_key = _assessments(
+            [make_title(0, "Movie", duration=7200),
+             make_title(1, "Reel", duration=188, source="00712.mpls")],
+            _disc_match(replace(
+                _title_match("scan-1:1", "Stunt Reel", "Trailer"),
+                selected=row,
+                precision=_pairing("scan-1:1", "Deleted Outtakes", "Trailer"),
+            )),
+        )
+
+        self.assertEqual(by_key["scan-1:1"].classification, DELETED_SCENES)
+
+    def test_a_displaced_heading_types_no_category(self):
+        # The same displacement through the heading: a feature under a trailers heading the row's
+        # label contradicts inherits nothing from it.
+        row = MatchCandidate(source=SOURCE_THEDISCDB, label="Deleted Outtakes", confidence=0.9)
+        by_key = _assessments(
+            [make_title(0, "Movie", duration=7200),
+             make_title(1, "Reel", duration=188, source="00712.mpls")],
+            _disc_match(replace(
+                _title_match("scan-1:1", "Stunt Reel", parent_title="Bonus trailers for"),
+                selected=row,
+                precision=_pairing("scan-1:1", "Deleted Outtakes", "Trailer"),
+            )),
+        )
+
+        self.assertEqual(by_key["scan-1:1"].classification, DELETED_SCENES)
+
+    def test_a_displaced_page_feature_falls_to_the_item_type(self):
+        # When neither the displaced feature's words nor the row's label name a category, the
+        # item_type fills in as it always did.
+        row = MatchCandidate(source=SOURCE_THEDISCDB, label="Gag Collection", confidence=0.9)
+        by_key = _assessments(
+            [make_title(0, "Movie", duration=7200),
+             make_title(1, "Reel", duration=188, source="00712.mpls")],
+            _disc_match(replace(
+                _title_match("scan-1:1", "Stunt Reel", "Trailer"),
+                selected=row,
+                precision=_pairing("scan-1:1", "Gag Collection", "Trailer"),
+            )),
+        )
+
+        self.assertEqual(by_key["scan-1:1"].classification, TRAILERS)
 
     def test_a_precision_pairing_lifts_the_main_feature_confidence(self):
         by_key = _assessments(

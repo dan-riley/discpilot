@@ -15,7 +15,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication, QComboBox, QLineEdit, QStyleOptionViewItem
 
 from discpilot.analysis import DEFAULT_STYLE, DiscAnalysis
-from discpilot.classify import classify_disc
+from discpilot.classify import DELETED_SCENES, TRAILERS, classify_disc
 from discpilot.engine.adapter import ScannedTitle
 from discpilot.matcher import MatchCandidate
 from discpilot.naming import propose_names
@@ -81,29 +81,39 @@ def _analysis(ambiguous=False):
 class CandidateLabelTests(unittest.TestCase):
     def test_a_single_or_duplicate_candidate_is_no_choice(self):
         assessment = _analysis().assessments[0]
-        self.assertEqual(_candidate_labels(assessment), ())
-        self.assertEqual(_candidate_labels(replace(assessment, match_candidates=(_CANDIDATE_A,))), ())
+        self.assertEqual(_candidate_labels(assessment, DEFAULT_STYLE), ())
+        self.assertEqual(
+            _candidate_labels(replace(assessment, match_candidates=(_CANDIDATE_A,)), DEFAULT_STYLE), ()
+        )
         duplicate = replace(_CANDIDATE_A, confidence=0.5)
         self.assertEqual(
-            _candidate_labels(replace(assessment, match_candidates=(_CANDIDATE_A, duplicate))), ()
+            _candidate_labels(
+                replace(assessment, match_candidates=(_CANDIDATE_A, duplicate)), DEFAULT_STYLE
+            ),
+            (),
         )
 
     def test_two_distinct_candidates_rank_best_first(self):
         assessment = _analysis().assessments[0]
         ranked = replace(assessment, match_candidates=(_CANDIDATE_B, _CANDIDATE_A))
-        self.assertEqual(_candidate_labels(ranked), ("Teaser Trailer (1:30)", "Trailer (0:56)"))
+        self.assertEqual(
+            _candidate_labels(ranked, DEFAULT_STYLE), ("Teaser Trailer (1:30)", "Trailer (0:56)")
+        )
 
     def test_the_runtime_tells_two_candidates_under_one_name_apart(self):
         assessment = _analysis().assessments[0]
         longer = replace(_CANDIDATE_A, runtime_seconds=120)
         self.assertEqual(
-            _candidate_labels(replace(assessment, match_candidates=(_CANDIDATE_A, longer))),
+            _candidate_labels(
+                replace(assessment, match_candidates=(_CANDIDATE_A, longer)), DEFAULT_STYLE
+            ),
             ("Trailer (0:56)", "Trailer (2:00)"),
         )
 
     def test_a_candidate_without_a_runtime_shows_its_label_alone(self):
+        assessment = _analysis().assessments[0]
         plain = replace(_CANDIDATE_A, runtime_seconds=None)
-        self.assertEqual(_candidate_display(plain), "Trailer")
+        self.assertEqual(_candidate_display(plain, DEFAULT_STYLE, assessment.classification), "Trailer")
         self.assertEqual(_format_runtime(56), "0:56")
         self.assertEqual(_format_runtime(3725), "1:02:05")
 
@@ -113,10 +123,48 @@ class CandidateLabelTests(unittest.TestCase):
         assessment = _analysis().assessments[0]
         unnamed = replace(_CANDIDATE_A, named=False, label="TheDiscDB title 3")
         self.assertEqual(
-            _candidate_labels(replace(assessment, match_candidates=(_CANDIDATE_A, unnamed))), ()
+            _candidate_labels(
+                replace(assessment, match_candidates=(_CANDIDATE_A, unnamed)), DEFAULT_STYLE
+            ),
+            (),
         )
         ranked = replace(assessment, match_candidates=(unnamed, _CANDIDATE_B, _CANDIDATE_A))
-        self.assertEqual(_candidate_labels(ranked), ("Teaser Trailer (1:30)", "Trailer (0:56)"))
+        self.assertEqual(
+            _candidate_labels(ranked, DEFAULT_STYLE), ("Teaser Trailer (1:30)", "Trailer (0:56)")
+        )
+
+    def test_a_trailers_dropdown_shows_the_grouped_name(self):
+        # The dropdown carries the grouping naming would propose: the trailers prefix, the
+        # redundant trailing "Trailer" stripped — and a name that is nothing but the word stands
+        # as the prefix alone.
+        assessment = _analysis().assessments[0]
+        trailers = replace(assessment, classification=TRAILERS, match_candidates=(_CANDIDATE_B, _CANDIDATE_A))
+        self.assertEqual(
+            _candidate_labels(trailers, DEFAULT_STYLE), ("Trailers - Teaser (1:30)", "Trailers (0:56)")
+        )
+
+    def test_a_heading_groups_the_dropdown_too(self):
+        assessment = _analysis().assessments[0]
+        under_heading = replace(
+            assessment,
+            classification=DELETED_SCENES,
+            match_candidates=(
+                replace(_CANDIDATE_A, label="Credits", parent_title="Bonus features"),
+                replace(_CANDIDATE_B, label="Interviews", parent_title="Bonus features"),
+            ),
+        )
+        self.assertEqual(
+            _candidate_labels(under_heading, DEFAULT_STYLE),
+            ("Bonus features - Credits (0:56)", "Bonus features - Interviews (1:30)"),
+        )
+
+    def test_grouping_off_leaves_the_dropdown_plain(self):
+        assessment = _analysis().assessments[0]
+        trailers = replace(assessment, classification=TRAILERS, match_candidates=(_CANDIDATE_B, _CANDIDATE_A))
+        style = replace(DEFAULT_STYLE, group_features=False)
+        self.assertEqual(
+            _candidate_labels(trailers, style), ("Teaser Trailer (1:30)", "Trailer (0:56)")
+        )
 
 
 class ReviewFieldTests(unittest.TestCase):
@@ -239,6 +287,47 @@ class ReviewFieldTests(unittest.TestCase):
         decision = window._review.decision("scan-1:0")
         self.assertEqual(decision.name_status, PROPOSED)
         self.assertEqual(decision.match_status, MATCH_RESOLVED)
+
+    def test_picking_a_grouped_candidate_saves_the_grouped_name(self):
+        # With grouping on, the dropdown shows the grouped names and a pick saves one as-is —
+        # the runtime suffix and the prefix's own strip travel with it.
+        facts = make_disc(
+            [make_title(0, "Raw movie title", duration=5400), make_title(1, "Raw special title", duration=30)],
+            label="The Example Movie",
+        )
+        assessments = tuple(
+            replace(
+                assessment,
+                classification=TRAILERS,
+                match_candidates=(_CANDIDATE_A, _CANDIDATE_B),
+                selected_match=_CANDIDATE_A,
+            )
+            if position == 0
+            else assessment
+            for position, assessment in enumerate(classify_disc(facts, None))
+        )
+        naming = propose_names(facts, assessments, DEFAULT_STYLE)
+        analysis = DiscAnalysis(facts=facts, match=None, assessments=assessments, naming=naming)
+        window = self._open(analysis)
+        row = window.title_tree.topLevelItem(0)
+        # The proposal groups too: a candidate named "Trailer" stands as the prefix alone.
+        self.assertEqual(row.text(0), "Trailers")
+        self.assertEqual(
+            row.data(0, _MATCH_LABELS_ROLE), ("Trailers (0:56)", "Trailers - Teaser (1:30)")
+        )
+
+        index = window.title_tree.indexFromItem(row, 0)
+        editor = window._title_delegate.createEditor(window.title_tree.viewport(), QStyleOptionViewItem(), index)
+        self.assertIsInstance(editor, QComboBox)
+        editor.setCurrentIndex(1)
+        window._title_delegate.setModelData(editor, window.title_tree.model(), index)
+
+        self.assertEqual(row.text(0), "Trailers - Teaser")
+        decision = window._review.decision("scan-1:0")
+        self.assertEqual(decision.match_status, MATCH_RESOLVED)
+        self.assertEqual(decision.resolved_match, _CANDIDATE_B)
+        self.assertEqual(decision.name_status, EDITED)
+        self.assertEqual(decision.name, "Trailers - Teaser")
 
     def test_a_title_without_several_candidates_keeps_the_plain_editor(self):
         window = self._open(_analysis())

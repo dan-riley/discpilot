@@ -110,6 +110,8 @@ class SettingsDialog(QDialog):
             extras_style=self.extras_combo.currentData(),
             extras_folder=extras_folder,
             tag_separator=self._separator_pin,
+            group_features=self.group_features_check.isChecked(),
+            group_trailers=self.group_trailers_check.isChecked(),
             output_folder=self.output_edit.text().strip(),
             **self._knob_pins,
         )
@@ -166,6 +168,22 @@ class SettingsDialog(QDialog):
         self.extras_reset_button.clicked.connect(self._reset_extras)
         extras_form.addRow(self.extras_reset_button)
         layout.addWidget(extras)
+
+        # Grouping names grouped features after the heading the page lists them under, and the
+        # trailers toggle beneath it prefixes every trailer instead. App behaviour, not a preset
+        # value, so there is nothing to follow and no reset.
+        grouping = QGroupBox("Grouping")
+        grouping_form = QFormLayout(grouping)
+        self.group_features_check = QCheckBox("Group features under their parent heading")
+        self.group_features_check.setToolTip("A feature listed under a heading is named \"Heading - feature\"")
+        self.group_trailers_check = QCheckBox("Prefix trailers with \"Trailers - \"")
+        self.group_features_check.setChecked(self._settings.group_features)
+        self.group_trailers_check.setChecked(self._settings.group_trailers)
+        self.group_features_check.toggled.connect(self._on_grouping_change)
+        grouping_form.addRow(self.group_features_check)
+        grouping_form.addRow(self.group_trailers_check)
+        self._on_grouping_change()
+        layout.addWidget(grouping)
 
         attributes = QGroupBox("Attributes in names")
         box = QVBoxLayout(attributes)
@@ -237,6 +255,10 @@ class SettingsDialog(QDialog):
         """The combo's index for the persisted separator: None follows the preset's default."""
         value = self._settings.tag_separator
         return 0 if value is None else max(0, self.separator_combo.findData(value))
+
+    def _on_grouping_change(self) -> None:
+        # The trailers prefix sits beneath the grouping toggle: flattening turns both off.
+        self.group_trailers_check.setEnabled(self.group_features_check.isChecked())
 
     def _on_separator_changed(self) -> None:
         self._separator_pin = self.separator_combo.currentData()

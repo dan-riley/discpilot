@@ -256,7 +256,7 @@ def _named_selected(match: Optional[TitleMatch]) -> bool:
     return match is not None and match.selected is not None and match.selected.named
 
 
-def _extras_category(feature_type: Optional[str]) -> Optional[str]:
+def extras_category(feature_type: Optional[str]) -> Optional[str]:
     """The known extras category a catalog feature_type names, or None when it names none."""
     lowered = (feature_type or "").lower()
     for keywords, category in _EXTRAS_CATEGORY_KEYWORDS:
@@ -367,10 +367,28 @@ def _assess(index: int, title: TitleFacts, ctx: _Context) -> TitleAssessment:
         recommendation = KEEP if named else REVIEW
         if match is not None and named:
             # A named match's category: the page's feature_type is the finer grain ("featurette"
-            # over TheDiscDB's "Extra"), the precision row's item_type filling in where the page
-            # names none. On an unnamed pairing the feature assignment is a runtime guess, so it
-            # names no category.
-            category = _extras_category(match.feature.feature_type) if match.feature is not None else None
+            # over TheDiscDB's "Extra"), the heading above the feature and the precision row's
+            # item_type filling in where the page names none. On an unnamed pairing the feature
+            # assignment is a runtime guess, so it names no category. A runtime pairing can also
+            # land on a different piece than the selected evidence names — two titles of one
+            # runtime swap page features — and then the page's words describe a piece this title
+            # is not: only a feature carrying the selected name types the title.
+            same_piece = (
+                match.feature is None
+                or match.selected is None
+                or match.feature.title.casefold() == match.selected.label.casefold()
+            )
+            category = None
+            if same_piece:
+                category = extras_category(match.feature.feature_type) if match.feature is not None else None
+                if category is None and match.feature is not None:
+                    # The pieces of a "Bonus trailers for" group are trailers even when the piece
+                    # itself says nothing: a feature listed under a heading inherits the heading's kind.
+                    category = extras_category(match.feature.parent_title)
+            if category is None and match.precision is not None and match.selected is not None:
+                # The catalog's own words for the piece outrank TheDiscDB's coarse item_type,
+                # which mis-tags pieces like outtakes as trailers.
+                category = extras_category(match.selected.label)
             if category is None and match.precision is not None:
                 category = _item_type_category(match.precision.discdb_title.item_type)
             if category is not None:

@@ -169,7 +169,9 @@ class RecordBuildingTests(unittest.TestCase):
         self.assertEqual(record["scan_id"], "scan-1")
         self.assertEqual(record["disc_label"], "The Example Movie")
         self.assertEqual(record["library_folder"], _FOLDER)
-        self.assertEqual(record["naming_settings"], {"style": "jellyfin"})
+        self.assertEqual(
+            record["naming_settings"], {"style": "jellyfin", "group_features": True, "group_trailers": True}
+        )
         self.assertEqual(record["output_folder"], "/out")
         main, trailer = record["titles"]
         self.assertEqual(main["classification"], MAIN_FEATURE)
@@ -192,6 +194,9 @@ class RecordBuildingTests(unittest.TestCase):
         self.assertEqual(record["naming_settings"]["tag_separator"], ".")
         # A knob left at None follows the preset and stays out of the record.
         self.assertNotIn("include_id", record["naming_settings"])
+        # The grouping knobs are app behaviour, not preset values: they always stand in the record.
+        self.assertTrue(record["naming_settings"]["group_features"])
+        self.assertTrue(record["naming_settings"]["group_trailers"])
 
     def test_a_reviewed_name_and_a_kept_original_stand_as_their_statuses(self):
         analysis = _analysis()

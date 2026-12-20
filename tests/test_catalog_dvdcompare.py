@@ -5,8 +5,10 @@ scripted fakes (patched on the module the adapter reads at call time), plus one 
 through httpx.MockTransport to prove the client-factory wiring.
 """
 
+import json
 import time
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -231,6 +233,63 @@ class GetFilmTests(AdapterTestCase):
         self.assertEqual(script.films, [(900001, True), (900001, False)])
 
 
+class FeatureDetailTests(AdapterTestCase):
+    """The two fields the chapter pass and the grouping read: `image_count`, parsed out of the
+    feature_type text, and `parent_title`, the runtime-less heading a feature is listed under."""
+
+    def _film_with(self, *features):
+        return library_models.FilmComparison(
+            title="Example Film",
+            year=2023,
+            format="Blu-ray",
+            film_id=900001,
+            releases=[
+                library_models.Release(
+                    name="Blu-ray ALL America - Example Studios",
+                    discs=[
+                        library_models.Disc(number=1, format="Blu-ray", is_film=True, title="Example Film",
+                                            features=list(features)),
+                    ],
+                ),
+            ],
+        )
+
+    def test_the_image_count_is_parsed_out_of_the_feature_type(self):
+        film = self._film_with(
+            library_models.Feature(title="Storyboard Sequence", feature_type="(16 images)"),
+            library_models.Feature(title="Gallery Sequence", feature_type="(22 images)"),
+            library_models.Feature(title="Making Of", runtime_seconds=1200, feature_type="featurette"),
+        )
+        adapter = self._adapter(_ScriptedLibrary(film=film))
+
+        features = adapter.get_film(900001).releases[0].discs[0].features
+
+        self.assertEqual(features[0].image_count, 16)
+        self.assertEqual(features[1].image_count, 22)
+        self.assertIsNone(features[2].image_count)
+
+    def test_a_child_carries_only_a_runtime_less_heading_s_name(self):
+        film = self._film_with(
+            library_models.Feature(
+                title="Archives",
+                children=[library_models.Feature(title="Teaser Trailer", feature_type="(22 images)")],
+            ),
+            library_models.Feature(
+                title="Featurettes",
+                runtime_seconds=1800,
+                children=[library_models.Feature(title="Making Of", runtime_seconds=1200)],
+            ),
+        )
+        adapter = self._adapter(_ScriptedLibrary(film=film))
+
+        features = adapter.get_film(900001).releases[0].discs[0].features
+
+        self.assertEqual(features[0].children[0].parent_title, "Archives")
+        self.assertIsNone(features[1].children[0].parent_title)
+        # The heading itself carries no parent of its own at the top level.
+        self.assertIsNone(features[0].parent_title)
+
+
 class CacheTests(AdapterTestCase):
     def test_fetched_film_is_served_from_cache(self):
         script = _ScriptedLibrary()
@@ -253,6 +312,84 @@ class CacheTests(AdapterTestCase):
         adapter.get_film(900001)
         adapter.get_film(900001)
         self.assertEqual(len(script.films), 2)
+
+    def test_the_image_count_and_parent_title_survive_the_round_trip(self):
+        film = library_models.FilmComparison(
+            title="Example Film",
+            year=2023,
+            format="Blu-ray",
+            film_id=900001,
+            releases=[
+                library_models.Release(
+                    name="Blu-ray ALL America - Example Studios",
+                    discs=[
+                        library_models.Disc(
+                            number=1, format="Blu-ray", is_film=True, title="Example Film",
+                            features=[
+                                library_models.Feature(
+                                    title="Archives",
+                                    children=[library_models.Feature(title="Teaser Trailer",
+                                                                     feature_type="(22 images)")],
+                                ),
+                            ],
+                        ),
+                    ],
+                ),
+            ],
+        )
+        script = _ScriptedLibrary(film=film)
+        cache = FileCache(Path(self._tmp.name))
+        adapter = catalog_module.DvdCompareCatalog(cache=cache, min_interval_seconds=0)
+        with patch.object(catalog_module._library, "get_film", script.get_film):
+            first = adapter.get_film(900001)
+            second = adapter.get_film(900001)
+        self.assertEqual(len(script.films), 1)
+        trailer = second.releases[0].discs[0].features[0].children[0]
+        self.assertEqual(trailer.image_count, 22)
+        self.assertEqual(trailer.parent_title, "Archives")
+        self.assertEqual(first, second)
+
+    def test_an_entry_from_before_the_fields_rederives_them(self):
+        # Entries written before image_count and parent_title existed carry neither key; the loader
+        # re-derives them from the feature_type text and the tree rather than refetching.
+        script = _ScriptedLibrary()
+        cache = FileCache(Path(self._tmp.name))
+        adapter = catalog_module.DvdCompareCatalog(cache=cache, min_interval_seconds=0)
+        key = cache.hash_key("film|900001")
+        entry = cache.root / catalog_module.FILM_CACHE_NAMESPACE / (key + ".json")
+        old_film = {
+            "title": "Example Film",
+            "releases": [
+                {
+                    "name": "Blu-ray ALL America - Example Studios",
+                    "discs": [
+                        {
+                            "number": 1,
+                            "features": [
+                                {"title": "Storyboard Sequence", "feature_type": "(16 images)"},
+                                {"title": "Archives", "children": [
+                                    {"title": "Teaser Trailer", "feature_type": "(22 images)"},
+                                ]},
+                            ],
+                        },
+                    ],
+                },
+            ],
+        }
+        entry.parent.mkdir(parents=True, exist_ok=True)
+        entry.write_text(
+            json.dumps({"fetched_at": datetime.now(timezone.utc).isoformat(), "data": old_film}),
+            encoding="utf-8",
+        )
+        with patch.object(catalog_module._library, "get_film", script.get_film):
+            film = adapter.get_film(900001)
+        self.assertEqual(script.films, [])  # served from the cache, nothing refetched
+        features = film.releases[0].discs[0].features
+        self.assertEqual(features[0].image_count, 16)
+        self.assertIsNone(features[0].parent_title)
+        trailer = features[1].children[0]
+        self.assertEqual(trailer.image_count, 22)
+        self.assertEqual(trailer.parent_title, "Archives")
 
     def test_corrupt_cache_entry_is_refetched(self):
         script = _ScriptedLibrary()

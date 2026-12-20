@@ -36,8 +36,8 @@ RECORD = "rip"
 SCHEMA = 1
 
 # The settings fields that pin a naming customization: the attribute knobs, plus the extras
-# placement and the separator, which AppSettings keeps outside NAMING_KNOBS.
-_PINNED_FIELDS = NAMING_KNOBS + ("extras_style", "extras_folder", "tag_separator")
+# placement, the separator and the grouping toggles, which AppSettings keeps outside NAMING_KNOBS.
+_PINNED_FIELDS = NAMING_KNOBS + ("extras_style", "extras_folder", "tag_separator", "group_features", "group_trailers")
 
 LOG_FILENAME = "decision-log.jsonl"
 

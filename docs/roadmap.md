@@ -201,3 +201,14 @@ The window should come back the size the user left it, not the build's default: 
 size (and position) with the other settings on close and restore it at startup. Until then
 the window opens at its default size and content is capped or wraps — combos, the status
 line and the title tree — so nothing expands it on its own between launches.
+
+## Future scope: smart grouping
+
+Grouping today follows the page's own headings: a feature listed under a runtime-less
+heading is named after it ("Heading - feature"), and trailers take the "Trailers - "
+prefix (2026-12-19, `auto-naming-plan.md` step 12). The next step is analyzing the names
+themselves to create groups the page does not carry — clustering the leftovers by what
+they are called, or promoting a recurring authoring-name prefix into a group — so a disc
+whose page lists nothing under headings still files its extras the way the user shelves
+them. Design it against the decision log's records: the proposals against the user's
+final names are exactly the material that shows which groups a real library wants.

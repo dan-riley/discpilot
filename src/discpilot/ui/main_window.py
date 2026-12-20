@@ -59,7 +59,9 @@ from discpilot.matcher import MatchCandidate, MatchSelection, first_title
 from discpilot.naming import (
     DiscNaming,
     NameProposal,
+    NamingStyle,
     WorkInfo,
+    apply_grouping,
     dedupe_output_names,
     propose_names,
     rename_proposal,
@@ -509,12 +511,15 @@ def _format_runtime(seconds: int) -> str:
     return "{:d}:{:02d}".format(minutes, secs)
 
 
-def _candidate_display(candidate: MatchCandidate) -> str:
-    """A candidate as the Name editor's dropdown shows it: its label, with the matched feature's
-    runtime when the catalog recorded one — candidates under one name are told apart by it."""
+def _candidate_display(candidate: MatchCandidate, style: NamingStyle, classification: str) -> str:
+    """A candidate as the Name editor's dropdown shows it: its label grouped the way naming names
+    it — the "Trailers - " prefix for a trailer, the parent heading for a listed feature — with
+    the matched feature's runtime when the catalog recorded one; candidates under one name are
+    told apart by it."""
+    label, _ = apply_grouping(candidate.label, candidate.parent_title, classification, style)
     if candidate.runtime_seconds is None:
-        return candidate.label
-    return "{} ({:s})".format(candidate.label, _format_runtime(candidate.runtime_seconds))
+        return label
+    return "{} ({:s})".format(label, _format_runtime(candidate.runtime_seconds))
 
 
 # The runtime suffix _candidate_display appends to a candidate's label.
@@ -527,18 +532,19 @@ def _candidate_label(display: str) -> str:
     return _DISPLAY_RUNTIME.sub("", display)
 
 
-def _candidate_labels(assessment: Optional[TitleAssessment]) -> Tuple[str, ...]:
+def _candidate_labels(assessment: Optional[TitleAssessment], style: NamingStyle) -> Tuple[str, ...]:
     """The match candidates a title's Name editor offers as a dropdown, ranked best-first, or ()
     when there is no choice to offer: fewer than two distinct entries is no choice. Unnamed
     TheDiscDB pairings are never offered — a row identified by index alone names no content, and
-    the details pane already shows what the pairing is."""
+    the details pane already shows what the pairing is. The entries carry the grouping the style
+    asks for, so a pick saves the name naming would propose."""
     if assessment is None:
         return ()
     labels: List[str] = []
     for candidate in assessment.match_candidates:
         if not candidate.named:
             continue
-        display = _candidate_display(candidate)
+        display = _candidate_display(candidate, style, assessment.classification)
         if display not in labels:
             labels.append(display)
     return tuple(labels) if len(labels) > 1 else ()
@@ -1229,7 +1235,7 @@ class MainWindow(QMainWindow):
                     continue
                 item.setData(0, _ANALYSIS_ROLE, _analysis_pairs(assessments.get(key), proposals.get(key)))
                 item.setData(0, _REVIEW_KEY_ROLE, key)
-                item.setData(0, _MATCH_LABELS_ROLE, _candidate_labels(assessments.get(key)))
+                item.setData(0, _MATCH_LABELS_ROLE, _candidate_labels(assessments.get(key), naming.style))
                 assessment = assessments.get(key)
                 if assessment is not None:
                     checked = assessment.selection_recommendation != SKIP
@@ -1438,6 +1444,8 @@ class MainWindow(QMainWindow):
                 if proposal is None:
                     continue
                 item.setData(0, _ANALYSIS_ROLE, _analysis_pairs(assessments.get(key), proposal))
+                # The dropdown follows the style too: toggling grouping re-renders the choices.
+                item.setData(0, _MATCH_LABELS_ROLE, _candidate_labels(assessments.get(key), style))
                 decision = review.decision(key)
                 if decision.name_status == PROPOSED:
                     item.setText(0, proposal.display_name)
@@ -1586,8 +1594,18 @@ class MainWindow(QMainWindow):
         if self._applying_analysis or review is None or key is None:
             return
         text = item.text(0)
+        style = self._naming.style if self._naming is not None else self._settings.resolved_style()
+        assessment = None
+        if self._analysis is not None:
+            assessment = next(
+                (entry for entry in self._analysis.assessments if entry.scan_local_key == key), None
+            )
+        classification = assessment.classification if assessment is not None else ""
         for candidate in review.match_candidates(key):
-            if text in (candidate.label, _candidate_display(candidate)):
+            display = _candidate_display(candidate, style, classification)
+            # The raw label, the grouped name the dropdown shows, and the grouped name with its
+            # runtime all stand for the candidate — a pick saves the grouped form.
+            if text in (candidate.label, _candidate_label(display), display):
                 review.resolve_match(key, candidate)
                 break
         proposal = self._naming_by_key.get(key)

@@ -45,13 +45,24 @@ from discpilot.matcher import (
 # -- model builders -----------------------------------------------------------------------------
 
 
-def _feature(title, runtime=None, feature_type=None, is_play_all=False, children=()):
+def _feature(title, runtime=None, feature_type=None, is_play_all=False, children=(), image_count=None,
+             parent_title=None):
     return Feature(
         title=title,
         runtime_seconds=runtime,
         feature_type=feature_type,
+        image_count=image_count,
         is_play_all=is_play_all,
+        parent_title=parent_title,
         children=tuple(children),
+    )
+
+
+def _storyboard(images, parent_title=None):
+    """An image-only listing: no runtime of its own, the count standing in the feature_type text."""
+    return _feature(
+        "Storyboard Sequence", feature_type="({:d} images)".format(images), image_count=images,
+        parent_title=parent_title,
     )
 
 
@@ -992,6 +1003,305 @@ class SiblingRescueTests(unittest.TestCase):
         self.assertIn("ambiguous", " ".join(match.evidence))
 
 
+# -- the chapter pass ------------------------------------------------------------------------------
+
+
+class ChapterPairingTests(unittest.TestCase):
+    """A storyboard's disc title carries no runtime the page lists — image-only features have none —
+    so the chapter count stands in: an image listing's count pairs to a title's chapters, exact
+    counts first and a few off tolerated, each feature used at most once."""
+
+    def _catalog(self, *features):
+        film = _film(releases=[_release(discs=[_disc_entry(features=list(features))])])
+        return _FakeCatalog([_search_result()], {1: film})
+
+    def test_an_exact_chapter_count_pairs_with_an_image_only_feature(self):
+        catalog = self._catalog(_feature("Test Movie", 7200), _storyboard(16))
+
+        result = match_disc(
+            make_disc([make_title(0, "Movie", duration=7200), make_title(1, "Storyboard", duration=20, chapters=16)]),
+            catalog,
+        )
+
+        match = result.title_matches[1]
+        self.assertIsNotNone(match.selected)
+        self.assertEqual(match.selected.label, "Storyboard Sequence")
+        self.assertIsNone(match.runtime_delta)  # chapters placed it, not a runtime
+        self.assertEqual(match.selected.confidence, 0.7)
+        self.assertIn("chapter count matches the feature's 16 images", " ".join(match.evidence))
+
+    def test_a_near_chapter_count_pairs_weaker(self):
+        catalog = self._catalog(_feature("Test Movie", 7200), _storyboard(16))
+
+        result = match_disc(
+            make_disc([make_title(0, "Movie", duration=7200), make_title(1, "Storyboard", duration=20, chapters=17)]),
+            catalog,
+        )
+
+        match = result.title_matches[1]
+        self.assertIsNotNone(match.selected)
+        self.assertEqual(match.selected.confidence, 0.4)
+        self.assertIn("chapter count within 1 of the feature's 16 images", " ".join(match.evidence))
+
+    def test_a_chapter_count_beyond_the_tolerance_pairs_nothing(self):
+        catalog = self._catalog(_feature("Test Movie", 7200), _storyboard(16))
+
+        result = match_disc(
+            make_disc([make_title(0, "Movie", duration=7200), make_title(1, "Storyboard", duration=20, chapters=20)]),
+            catalog,
+        )
+
+        match = result.title_matches[1]
+        self.assertIsNone(match.selected)
+        self.assertIsNone(match.feature)
+
+    def test_two_equal_counts_leave_the_title_for_review(self):
+        # Two image-only features one chapter apart cannot be told apart for a title between them.
+        catalog = self._catalog(_feature("Test Movie", 7200), _storyboard(15), _storyboard(17))
+
+        result = match_disc(
+            make_disc([make_title(0, "Movie", duration=7200), make_title(1, "Storyboard", duration=20, chapters=16)]),
+            catalog,
+        )
+
+        match = result.title_matches[1]
+        self.assertIsNone(match.selected)
+        self.assertEqual(len(match.candidates), 2)
+        self.assertIn("ambiguous", " ".join(match.evidence))
+
+    def test_an_exact_count_separates_from_a_close_one(self):
+        # The exact count with a strictly worse runner-up separates, as in the runtime pass.
+        catalog = self._catalog(_feature("Test Movie", 7200), _storyboard(16), _storyboard(18))
+
+        result = match_disc(
+            make_disc([make_title(0, "Movie", duration=7200), make_title(1, "Storyboard", duration=20, chapters=16)]),
+            catalog,
+        )
+
+        match = result.title_matches[1]
+        self.assertIsNotNone(match.selected)
+        self.assertEqual(match.selected.confidence, 0.7)
+
+    def test_a_runtime_pairing_wins_over_a_chapter_count(self):
+        # The title's chapters also fit the storyboard's count, but its runtime placed it on the
+        # film: the selection stands. The storyboard still rides along among the candidates — an
+        # exact runtime pairing can be a coincidence the chapter count exposes, and the review UI
+        # can only offer what it sees.
+        catalog = self._catalog(_feature("Test Movie", 7200), _storyboard(16))
+
+        result = match_disc(
+            make_disc([make_title(0, "Movie", duration=7200, chapters=16)]),
+            catalog,
+        )
+
+        match = result.title_matches[0]
+        self.assertEqual(match.selected.label, "Test Movie")
+        self.assertEqual(match.runtime_delta, 0)
+        self.assertEqual(
+            [candidate.label for candidate in match.candidates], ["Test Movie", "Storyboard Sequence"]
+        )
+        self.assertEqual(match.candidates[1].confidence, 0.7)
+        self.assertIn("chapter count also matches Storyboard Sequence (16 images)", " ".join(match.evidence))
+
+    def test_a_near_chapter_count_also_rides_along_as_an_alternative(self):
+        # One chapter off still fits the storyboard's count: offered as the weaker alternative,
+        # with the evidence saying it is a near fit rather than an exact one.
+        catalog = self._catalog(_feature("Test Movie", 7200), _storyboard(16))
+
+        result = match_disc(
+            make_disc([make_title(0, "Movie", duration=7200, chapters=17)]),
+            catalog,
+        )
+
+        match = result.title_matches[0]
+        self.assertEqual(match.selected.label, "Test Movie")
+        self.assertEqual(
+            [candidate.label for candidate in match.candidates], ["Test Movie", "Storyboard Sequence"]
+        )
+        self.assertEqual(match.candidates[1].confidence, 0.4)
+        self.assertIn("chapter count is also within 1 of Storyboard Sequence (16 images)", " ".join(match.evidence))
+
+    def test_a_title_the_runtime_left_unpaired_still_chapter_pairs(self):
+        # The storyboard title's runtime is near nothing the page lists; the chapter count places it.
+        catalog = self._catalog(_feature("Test Movie", 7200), _storyboard(22))
+
+        result = match_disc(
+            make_disc([make_title(0, "Movie", duration=7200), make_title(1, "Storyboard", duration=30, chapters=22)]),
+            catalog,
+        )
+
+        match = result.title_matches[1]
+        self.assertIsNotNone(match.selected)
+        self.assertEqual(match.selected.label, "Storyboard Sequence")
+
+    def test_the_evidence_notes_when_runtime_saw_features_but_placed_none(self):
+        # The storyboard title's one runtime candidate is held by another title; the chapter count
+        # places it, and the evidence says the runtime saw the feature but placed none on it.
+        catalog = self._catalog(
+            _feature("Test Movie", 7200), _feature("Extra One", 600), _feature("Far Extra", 2000),
+            _storyboard(16),
+        )
+
+        result = match_disc(
+            make_disc([
+                make_title(0, "Movie", duration=7200, chapters=24),
+                make_title(1, "Extra A", duration=600, chapters=10),
+                make_title(2, "Extra B", duration=602, chapters=16),
+            ]),
+            catalog,
+        )
+
+        match = result.title_matches[2]
+        self.assertIsNotNone(match.selected)
+        self.assertEqual(match.selected.label, "Storyboard Sequence")
+        self.assertIn(
+            "runtime saw 1 feature(s) within tolerance but placed none on this title",
+            " ".join(match.evidence),
+        )
+
+    def test_a_chapter_candidate_carries_its_parent_heading(self):
+        # The heading a storyboard is listed under rides on the candidate, so the naming layer can
+        # group the title under it.
+        catalog = self._catalog(_feature("Test Movie", 7200), _storyboard(16, parent_title="Archives"))
+
+        result = match_disc(
+            make_disc([make_title(0, "Movie", duration=7200), make_title(1, "Storyboard", duration=20, chapters=16)]),
+            catalog,
+        )
+
+        match = result.title_matches[1]
+        self.assertEqual(match.selected.parent_title, "Archives")
+        self.assertEqual(match.candidates[0].parent_title, "Archives")
+
+
+class GroupFlowTests(unittest.TestCase):
+    """Two titles whose chapter counts equal two image-only features' counts tie at the same fit,
+    and the chapter greedy settles the tie in page order — arbitrary. Disc titles flow through the
+    page's groups in order, so the immediate neighbors' matched headings decide: one side's
+    neighbors flowing with the other feature's heading, and neither side's arguing for keeping,
+    exchanges the two placements."""
+
+    def _catalog(self, *features):
+        film = _film(releases=[_release(discs=[_disc_entry(features=list(features))])])
+        return _FakeCatalog([_search_result()], {1: film})
+
+    def _features(self):
+        return (
+            _feature("Test Movie", 7200),
+            _feature("Reel One", image_count=16, parent_title="Reel Sequences"),
+            _feature("Reel Two", image_count=22, parent_title="Reel Sequences"),
+            _feature("Vault Print", image_count=30, parent_title="Archive Vault"),
+            _feature("Vault Card", image_count=8, parent_title="Archive Vault"),
+            _feature("Vault Reel", image_count=12, parent_title="Archive Vault"),
+            _feature("Vault Token", image_count=16, parent_title="Archive Vault"),
+            _feature("Lobby Tour", 17, parent_title="Guided Tours"),
+        )
+
+    def _titles(self):
+        return [
+            make_title(0, "Movie", duration=7200, chapters=20),
+            make_title(1, "Extra A", duration=3600, chapters=30),
+            make_title(2, "Extra B", duration=3600, chapters=8),
+            make_title(3, "Extra C", duration=16, chapters=16),
+            make_title(4, "Extra D", duration=3600, chapters=12),
+            make_title(5, "Extra E", duration=17, chapters=17),
+            make_title(6, "Extra F", duration=16, chapters=16),
+            make_title(7, "Extra G", duration=3600, chapters=22),
+        ]
+
+    def _disc(self):
+        return make_disc(self._titles())
+
+    def test_the_neighbors_groups_exchange_two_tied_placements(self):
+        # The mirror of the wide test's swapped pair: a mid-run title sits among vault listings
+        # and the second tied title beside the reel listing that follows, while the page order —
+        # reel group first — places them the wrong way round.
+        result = match_disc(self._disc(), self._catalog(*self._features()))
+
+        # The greedy placed the mid-run title on the reel group's listing; the neighbors' vault
+        # headings exchange it for the vault group's tied listing, and the second title takes the
+        # reel one. The confident titles around them do not move.
+        self.assertEqual(result.title_matches[3].selected.label, "Vault Token")
+        self.assertEqual(result.title_matches[3].selected.parent_title, "Archive Vault")
+        self.assertEqual(result.title_matches[3].selected.confidence, 0.7)
+        self.assertEqual(result.title_matches[6].selected.label, "Reel One")
+        self.assertEqual(result.title_matches[6].selected.parent_title, "Reel Sequences")
+        self.assertEqual(result.title_matches[4].selected.label, "Vault Reel")
+        self.assertEqual(result.title_matches[7].selected.label, "Reel Two")
+        self.assertEqual(result.title_matches[5].selected.label, "Lobby Tour")
+        for index in (3, 6):
+            self.assertIn(
+                "neighboring titles group with this feature's heading",
+                " ".join(result.title_matches[index].evidence),
+            )
+
+    def test_one_groups_side_is_enough_to_exchange(self):
+        # The mid-run title's vault neighbors flow the other way while the second tied title's
+        # only neighbor is a third group's: one side flowing is enough — the two tied features
+        # split between the two titles either way.
+        result = match_disc(make_disc(self._titles()[:7]), self._catalog(*self._features()))
+
+        self.assertEqual(result.title_matches[3].selected.label, "Vault Token")
+        self.assertEqual(result.title_matches[6].selected.label, "Reel One")
+        for index in (3, 6):
+            self.assertIn(
+                "neighboring titles group with this feature's heading",
+                " ".join(result.title_matches[index].evidence),
+            )
+
+    def test_without_neighbor_evidence_the_page_order_stands(self):
+        # The same tie with the neighbors' listings carrying no heading: nothing flows either way,
+        # so the page order's placement stands and no exchange note rides the evidence.
+        features = (
+            _feature("Test Movie", 7200),
+            _feature("Reel One", image_count=16, parent_title="Reel Sequences"),
+            _feature("Reel Two", image_count=22),
+            _feature("Vault Print", image_count=30),
+            _feature("Vault Card", image_count=8),
+            _feature("Vault Reel", image_count=12),
+            _feature("Vault Token", image_count=16, parent_title="Archive Vault"),
+            _feature("Lobby Tour", 17),
+        )
+
+        result = match_disc(self._disc(), self._catalog(*features))
+
+        self.assertEqual(result.title_matches[3].selected.label, "Reel One")
+        self.assertEqual(result.title_matches[6].selected.label, "Vault Token")
+        for index in (3, 6):
+            self.assertNotIn(
+                "neighboring titles group with this feature's heading",
+                " ".join(result.title_matches[index].evidence),
+            )
+
+    def test_neighbors_that_argue_for_keeping_block_the_exchange(self):
+        # The same tie placed where each tied title sits beside a listing of the group it is
+        # already placed in: both sides argue for keeping, and the exchange does not happen.
+        features = (
+            _feature("Test Movie", 7200),
+            _feature("Reel One", image_count=16, parent_title="Reel Sequences"),
+            _feature("Reel Two", image_count=22, parent_title="Reel Sequences"),
+            _feature("Vault Card", image_count=8, parent_title="Archive Vault"),
+            _feature("Vault Token", image_count=16, parent_title="Archive Vault"),
+        )
+        disc = make_disc([
+            make_title(0, "Movie", duration=7200, chapters=20),
+            make_title(1, "Extra A", duration=3600, chapters=22),
+            make_title(2, "Extra B", duration=16, chapters=16),
+            make_title(3, "Extra C", duration=16, chapters=16),
+            make_title(4, "Extra D", duration=3600, chapters=8),
+        ])
+
+        result = match_disc(disc, self._catalog(*features))
+
+        self.assertEqual(result.title_matches[2].selected.label, "Reel One")
+        self.assertEqual(result.title_matches[3].selected.label, "Vault Token")
+        for index in (2, 3):
+            self.assertNotIn(
+                "neighboring titles group with this feature's heading",
+                " ".join(result.title_matches[index].evidence),
+            )
+
+
 # -- the precision layer ------------------------------------------------------------------------------
 
 
@@ -1038,7 +1348,9 @@ class PrecisionTests(unittest.TestCase):
         self.assertEqual(result.precision, precision)
         for match in result.title_matches:
             self.assertIsNotNone(match.precision)
-            self.assertEqual(match.selected.source, SOURCE_THEDISCDB)
+        # The named row carries the selection; the unnamed one keeps the name the page gave it.
+        self.assertEqual(result.title_matches[0].selected.source, SOURCE_DVDIGNORE)
+        self.assertEqual(result.title_matches[1].selected.source, SOURCE_THEDISCDB)
 
     def test_a_pairing_is_named_only_when_the_row_gives_a_title(self):
         # The unnamed row names itself by index alone: the pairing is real, but it is not a
@@ -1109,10 +1421,26 @@ class PrecisionTests(unittest.TestCase):
 
         self.assertEqual(result.confidence, CONF_MEDIUM)
         by_key = {match.scan_local_key: match for match in result.title_matches}
-        self.assertEqual(by_key["scan-1:0"].selected.source, SOURCE_THEDISCDB)
+        # The unnamed pairing never displaces the named page pairing it lands on.
+        self.assertEqual(by_key["scan-1:0"].selected.source, SOURCE_DVDIGNORE)
         self.assertEqual(by_key["scan-1:1"].selected.source, SOURCE_DVDIGNORE)
         # The runtime candidates stay visible behind the precision one.
         self.assertEqual(len(by_key["scan-1:0"].candidates), 2)
+
+    def test_a_named_pairing_displaces_the_pages_pairing(self):
+        # The page pairs the title by runtime; the precision row names it exactly — the exact
+        # identification becomes the selection, the page's candidate staying visible behind it.
+        film = _film(releases=[_release(discs=[_disc_entry(features=[_feature("Test Movie", 7200)])])])
+        catalog = _FakeCatalog([_search_result()], {1: film})
+        precision = _precision_match([_pairing("scan-1:0", _discdb_title(description="Feature Film"))])
+
+        result = match_disc(make_disc([make_title(0, "Movie", duration=7200)]), catalog, precision=(precision,))
+
+        match = result.title_matches[0]
+        self.assertEqual(match.selected.source, SOURCE_THEDISCDB)
+        self.assertEqual(match.selected.label, "Feature Film")
+        self.assertIsNotNone(match.precision)
+        self.assertEqual(len(match.candidates), 2)
 
     def test_a_precision_hit_with_no_pairings_changes_nothing(self):
         film = _film(releases=[_release(discs=[_disc_entry(features=[_feature("Test Movie", 7200)])])])
@@ -1135,6 +1463,249 @@ class PrecisionTests(unittest.TestCase):
         result = match_disc(make_disc([make_title(0, "Movie", duration=7200)]), catalog, precision=(best, worse))
 
         self.assertEqual(result.precision.item.title, "Test Movie")
+
+    def test_a_grouped_page_candidate_wins_over_the_rows_bare_label(self):
+        # TheDiscDB names the piece but not the heading; the page lists the same name under a
+        # heading. With grouping on, the grouped candidate is the selection, so the name carries
+        # its group without the user picking it from the dropdown.
+        film = _film(releases=[_release(discs=[_disc_entry(features=[
+            _feature("Cabinet Demo", 62, parent_title="Archives")
+        ])])])
+        catalog = _FakeCatalog([_search_result()], {1: film})
+        precision = _precision_match(
+            [_pairing("scan-1:0", _discdb_title(description="Cabinet Demo", duration=60))]
+        )
+
+        result = match_disc(make_disc([make_title(0, "Movie", duration=60)]), catalog, precision=(precision,))
+
+        selected = result.title_matches[0].selected
+        self.assertEqual(selected.source, SOURCE_DVDIGNORE)
+        self.assertEqual(selected.label, "Cabinet Demo")
+        self.assertEqual(selected.parent_title, "Archives")
+
+    def test_grouping_off_keeps_the_rows_bare_label(self):
+        # The grouped preference stands on the grouping setting: with it off, the exact pairing
+        # stays the selection and the page candidate remains behind it.
+        film = _film(releases=[_release(discs=[_disc_entry(features=[
+            _feature("Cabinet Demo", 62, parent_title="Archives")
+        ])])])
+        catalog = _FakeCatalog([_search_result()], {1: film})
+        precision = _precision_match(
+            [_pairing("scan-1:0", _discdb_title(description="Cabinet Demo", duration=60))]
+        )
+
+        result = match_disc(
+            make_disc([make_title(0, "Movie", duration=60)]), catalog, precision=(precision,), group_features=False
+        )
+
+        selected = result.title_matches[0].selected
+        self.assertEqual(selected.source, SOURCE_THEDISCDB)
+        self.assertIsNone(selected.parent_title)
+        self.assertEqual(len(result.title_matches[0].candidates), 2)
+
+
+class ContestedFeatureTests(unittest.TestCase):
+    """Two titles selecting the same named feature is a dispute: the stronger claim keeps it —
+    the exact pairing first, then the closer runtime, then the earlier title — and the other is
+    released: its candidates stay for the dropdown, and its chapter count places it on an
+    image-only feature no other title holds when the counts separate cleanly."""
+
+    def test_an_exact_pairing_keeps_the_feature_over_a_runtime_claim(self):
+        # Title 0 pairs the page's "Deleted scene #1" by runtime; title 1's TheDiscDB row names
+        # the same piece exactly. The exact pairing keeps it; title 0 is released, its candidates
+        # and the dispute noted for the review UI.
+        film = _film(releases=[_release(discs=[_disc_entry(features=[_feature("Deleted scene #1", 58)])])])
+        catalog = _FakeCatalog([_search_result()], {1: film})
+        precision = _precision_match(
+            [_pairing("scan-1:1", _discdb_title(index=1, description="Deleted Scene #1", duration=56))]
+        )
+
+        result = match_disc(
+            make_disc([make_title(0, "Movie", duration=59), make_title(1, "Extra", duration=56)]),
+            catalog, precision=(precision,),
+        )
+
+        by_key = {match.scan_local_key: match for match in result.title_matches}
+        self.assertEqual(by_key["scan-1:1"].selected.label, "Deleted Scene #1")
+        self.assertIsNone(by_key["scan-1:0"].selected)
+        self.assertTrue(
+            any(candidate.label == "Deleted scene #1" for candidate in by_key["scan-1:0"].candidates),
+            "the disputed feature stays among the released title's candidates",
+        )
+        self.assertTrue(
+            any("title 1" in note and "through its TheDiscDB pairing" in note for note in by_key["scan-1:0"].evidence),
+            "the evidence names the winner and why it kept the feature",
+        )
+
+    def test_a_released_title_is_placed_by_its_chapter_count(self):
+        # Two titles of one runtime: the exact TheDiscDB pairing keeps the timed feature for the
+        # later title, releasing the earlier one — whose chapter count also fits an image-only
+        # feature exactly. The release voids the runtime claim the dispute settled, so the chapter
+        # match is uncontested and selects; the disputed feature stays among the candidates.
+        film = _film(releases=[_release(discs=[_disc_entry(features=[
+            _feature("Archive Reel", 32), _storyboard(32, parent_title="Archives")
+        ])])])
+        catalog = _FakeCatalog([_search_result()], {1: film})
+        precision = _precision_match(
+            [_pairing("scan-1:1", _discdb_title(index=1, description="Archive Reel", duration=32))]
+        )
+
+        result = match_disc(
+            make_disc([make_title(0, "Movie", duration=32, chapters=32), make_title(1, "Extra", duration=32)]),
+            catalog, precision=(precision,),
+        )
+
+        by_key = {match.scan_local_key: match for match in result.title_matches}
+        self.assertEqual(by_key["scan-1:1"].selected.label, "Archive Reel")
+        placed = by_key["scan-1:0"]
+        self.assertEqual(placed.selected.label, "Storyboard Sequence")
+        self.assertEqual(placed.selected.source, SOURCE_DVDIGNORE)
+        self.assertEqual(placed.selected.parent_title, "Archives")
+        self.assertEqual(placed.feature.title, "Storyboard Sequence")
+        self.assertEqual(
+            [candidate.label for candidate in placed.candidates], ["Archive Reel", "Storyboard Sequence"]
+        )
+        self.assertTrue(
+            any("title 1" in note and "released" in note for note in placed.evidence),
+            "the evidence still says the dispute released the runtime claim",
+        )
+        self.assertTrue(
+            any("chapter count matches the feature's 32 images" in note for note in placed.evidence),
+        )
+
+    def test_two_released_titles_share_one_chapter_feature(self):
+        # Two disputes release two titles, and one image-only feature fits both chapters: the
+        # earlier title takes it in title order and the later one stays released for review. Both
+        # released titles were runtime-paired, so the page's chapter pass never touched the free
+        # feature — the fallback is what offers it to them.
+        film = _film(releases=[_release(discs=[_disc_entry(features=[
+            _feature("Reel One", 40), _feature("Reel Two", 44),
+            _feature("Sketch Gallery", image_count=30, parent_title="Archives"),
+        ])])])
+        catalog = _FakeCatalog([_search_result()], {1: film})
+        precision = _precision_match([
+            _pairing("scan-1:1", _discdb_title(index=1, description="Reel One", duration=40)),
+            _pairing("scan-1:3", _discdb_title(index=3, description="Reel Two", duration=44)),
+        ])
+
+        result = match_disc(
+            make_disc([
+                make_title(0, "Movie", duration=40, chapters=30),
+                make_title(1, "Extra", duration=40, chapters=None),
+                make_title(2, "More", duration=44, chapters=30),
+                make_title(3, "Yet More", duration=44, chapters=None),
+            ]),
+            catalog, precision=(precision,),
+        )
+
+        by_key = {match.scan_local_key: match for match in result.title_matches}
+        self.assertEqual(by_key["scan-1:1"].selected.label, "Reel One")
+        self.assertEqual(by_key["scan-1:3"].selected.label, "Reel Two")
+        self.assertEqual(by_key["scan-1:0"].selected.label, "Sketch Gallery")
+        self.assertIsNone(by_key["scan-1:2"].selected)
+        self.assertTrue(any("released" in note for note in by_key["scan-1:2"].evidence))
+        self.assertFalse(
+            any("chapter count matches the feature's" in note for note in by_key["scan-1:2"].evidence),
+            "the title with no free feature left is not placed",
+        )
+
+    def test_a_released_title_with_ambiguous_chapters_stays_released(self):
+        # The released title's chapter count fits two image-only features equally: no count
+        # separates them, so the title stays released for review rather than guessing one.
+        film = _film(releases=[_release(discs=[_disc_entry(features=[
+            _feature("Archive Reel", 32),
+            _feature("Plate Gallery", image_count=30, parent_title="Archives"),
+            _feature("Sketch Gallery", image_count=30, parent_title="Archives"),
+        ])])])
+        catalog = _FakeCatalog([_search_result()], {1: film})
+        precision = _precision_match(
+            [_pairing("scan-1:1", _discdb_title(index=1, description="Archive Reel", duration=32))]
+        )
+
+        result = match_disc(
+            make_disc([
+                make_title(0, "Movie", duration=32, chapters=30),
+                make_title(1, "Extra", duration=32, chapters=None),
+            ]),
+            catalog, precision=(precision,),
+        )
+
+        by_key = {match.scan_local_key: match for match in result.title_matches}
+        self.assertEqual(by_key["scan-1:1"].selected.label, "Archive Reel")
+        released = by_key["scan-1:0"]
+        self.assertIsNone(released.selected)
+        self.assertTrue(any("released" in note for note in released.evidence))
+        self.assertFalse(any("chapter count matches" in note for note in released.evidence))
+        self.assertEqual(
+            sorted(candidate.label for candidate in released.candidates),
+            ["Archive Reel", "Plate Gallery", "Sketch Gallery"],
+        )
+
+    def test_the_closer_runtime_keeps_it_between_two_exact_pairings(self):
+        # Two TheDiscDB rows name the same piece; the title whose runtime the row matches exactly
+        # keeps it, the further one is released.
+        catalog = _FakeCatalog([], {})
+        precision = _precision_match([
+            _pairing("scan-1:0", _discdb_title(index=0, description="Deleted Scene #1", duration=56)),
+            _pairing("scan-1:1", _discdb_title(index=1, description="Deleted Scene #1", duration=56)),
+        ])
+
+        result = match_disc(
+            make_disc([make_title(0, "Movie", duration=56), make_title(1, "Extra", duration=59)]),
+            catalog, precision=(precision,),
+        )
+
+        by_key = {match.scan_local_key: match for match in result.title_matches}
+        self.assertEqual(by_key["scan-1:0"].selected.label, "Deleted Scene #1")
+        self.assertIsNone(by_key["scan-1:1"].selected)
+        self.assertTrue(
+            any("title 0" in note and "at a closer runtime" in note for note in by_key["scan-1:1"].evidence),
+        )
+
+    def test_a_true_tie_goes_to_the_earlier_title(self):
+        # Both rows sit exactly on their title's runtime: no runtime separates them, so the
+        # earlier title number keeps the feature.
+        catalog = _FakeCatalog([], {})
+        precision = _precision_match([
+            _pairing("scan-1:0", _discdb_title(index=0, description="Deleted Scene #1", duration=56)),
+            _pairing("scan-1:1", _discdb_title(index=1, description="Deleted Scene #1", duration=59)),
+        ])
+
+        result = match_disc(
+            make_disc([make_title(0, "Movie", duration=56), make_title(1, "Extra", duration=59)]),
+            catalog, precision=(precision,),
+        )
+
+        by_key = {match.scan_local_key: match for match in result.title_matches}
+        self.assertEqual(by_key["scan-1:0"].selected.label, "Deleted Scene #1")
+        self.assertIsNone(by_key["scan-1:1"].selected)
+        self.assertTrue(
+            any("title 0" in note and "at the same runtime" in note for note in by_key["scan-1:1"].evidence),
+        )
+
+    def test_distinct_features_are_never_disputed(self):
+        # One feature each: no dispute, nothing released.
+        film = _film(releases=[_release(discs=[
+            _disc_entry(features=[_feature("Deleted scene #1", 58)]),
+            _disc_entry(number=2, features=[_feature("Deleted scene #2", 70)]),
+        ])])
+        catalog = _FakeCatalog([_search_result()], {1: film})
+        precision = _precision_match([
+            _pairing("scan-1:0", _discdb_title(index=0, description="Deleted Scene #1", duration=58)),
+            _pairing("scan-1:1", _discdb_title(index=1, description="Deleted Scene #2", duration=70)),
+        ])
+
+        result = match_disc(
+            make_disc([make_title(0, "Movie", duration=58), make_title(1, "Extra", duration=70)]),
+            catalog, precision=(precision,),
+        )
+
+        by_key = {match.scan_local_key: match for match in result.title_matches}
+        self.assertEqual(by_key["scan-1:0"].selected.label, "Deleted Scene #1")
+        self.assertEqual(by_key["scan-1:1"].selected.label, "Deleted Scene #2")
+        self.assertEqual(
+            sum(1 for match in result.title_matches if "is claimed by title" in " ".join(match.evidence)), 0
+        )
 
 
 class MissHandlingTests(unittest.TestCase):
@@ -1326,7 +1897,7 @@ class ManualSelectionTests(unittest.TestCase):
         german = _release(name="Blu-ray ALL Germany - Test", discs=[_disc_entry(features=[_feature("Movie", 7200)])])
         film = _film(film_id=1, releases=[american, german])
         catalog = _FakeCatalog([_search_result(film_id=1)], {1: film})
-        precision = _precision_match([_pairing("scan-1:0")])
+        precision = _precision_match([_pairing("scan-1:0", _discdb_title(index=0, description="Movie"))])
 
         result = match_disc(
             make_disc([make_title(0, "Movie", duration=7200)]),

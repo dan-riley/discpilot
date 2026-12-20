@@ -41,7 +41,9 @@ class AppSettings:
     pins the customization — so an untouched settings file resolves to the bare preset whichever
     server it names. `tag_separator` follows the same pattern (None: the preset's hyphen default).
     `output_folder` empty means the default ~/Videos. The TMDb key is optional —
-    the app is fully usable without one.
+    the app is fully usable without one. The grouping knobs are app behaviour, not preset
+    values, so they carry their defaults outright: grouped features are named under their
+    heading, and trailers under "Trailers - ".
     """
 
     tmdb_api_key: str = ""
@@ -55,6 +57,8 @@ class AppSettings:
     include_resolution: Optional[bool] = None
     include_audio: Optional[bool] = None
     tag_separator: Optional[str] = None
+    group_features: bool = True
+    group_trailers: bool = True
     output_folder: str = ""
 
     def resolved_style(self) -> NamingStyle:
@@ -71,6 +75,8 @@ class AppSettings:
             changes["extras_folder_name"] = self.extras_folder or None
         if self.tag_separator in TAG_SEPARATORS:
             changes["tag_separator"] = self.tag_separator
+        changes["group_features"] = self.group_features
+        changes["group_trailers"] = self.group_trailers
         return replace(style, **changes)
 
 
@@ -92,6 +98,8 @@ def load_settings(path: Path) -> AppSettings:
         extras_style=extras if extras in EXTRAS_STYLES else None,
         extras_folder=_text(extras_folder) if isinstance(extras_folder, str) else None,
         tag_separator=separator if separator in TAG_SEPARATORS else None,
+        group_features=_checked(raw.get("group_features")),
+        group_trailers=_checked(raw.get("group_trailers")),
         **{field: _flag(raw.get(field)) for field in NAMING_KNOBS},
         output_folder=_text(raw.get("output_folder")),
     )
@@ -110,3 +118,8 @@ def _text(value: object) -> str:
 def _flag(value: object) -> Optional[bool]:
     """A persisted knob: its bool when it is one, None (follow the preset) otherwise."""
     return value if isinstance(value, bool) else None
+
+
+def _checked(value: object) -> bool:
+    """A persisted app-behaviour toggle: its bool when it is one, the default otherwise."""
+    return value if isinstance(value, bool) else True

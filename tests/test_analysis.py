@@ -8,9 +8,10 @@ message log carries.
 """
 
 import unittest
+from dataclasses import replace
 from typing import List, Optional, Tuple
 
-from discpilot.analysis import DiscAnalysis, analyze_disc
+from discpilot.analysis import DEFAULT_STYLE, DiscAnalysis, analyze_disc
 from discpilot.catalog.base import (
     CatalogMiss,
     CatalogUnavailable,
@@ -33,7 +34,7 @@ from discpilot.catalog.thediscdb import (
 )
 from discpilot.classify import BEHIND_THE_SCENES, MAIN_FEATURE
 from discpilot.engine.adapter import ScannedTitle, ScannedTrack
-from discpilot.matcher import CONF_HIGH, CONF_MEDIUM, MatchSelection
+from discpilot.matcher import CONF_HIGH, CONF_MEDIUM, SOURCE_DVDIGNORE, SOURCE_THEDISCDB, MatchSelection
 
 
 # -- scan builders -------------------------------------------------------------------------------
@@ -235,6 +236,45 @@ class AnalyzeDiscTests(unittest.TestCase):
         self.assertIsNotNone(analysis.match.precision)
         self.assertEqual(analysis.naming.folder, "Street Fighter (1994) [tmdbid-11667]")
         self.assertEqual(analysis.naming.proposals[0].display_name, "Street Fighter")
+
+    def test_the_grouping_setting_reaches_the_matcher(self):
+        # analyze_disc threads the style's grouping flag into matching: a TheDiscDB row whose
+        # name a page also lists under a heading selects the grouped candidate with grouping on
+        # and keeps the row's bare label with it off.
+        page = FilmComparison(
+            title="Test Movie", year=2020, format="Blu-ray", film_id=1, imdb_id="tt0000001",
+            releases=(
+                Release(
+                    name="Blu-ray ALL America - Test",
+                    discs=(
+                        Disc(
+                            number=1, format="Blu-ray", is_film=True, title="",
+                            features=(
+                                Feature(title="The Film", runtime_seconds=7200),
+                                Feature(title="Making Of", runtime_seconds=120, parent_title="Archives"),
+                            ),
+                        ),
+                    ),
+                ),
+            ),
+        )
+        catalog = _FakeCatalog(
+            search_results=(SearchResult(title="Test Movie", url="", film_id=1, year=2020, disc_format="Blu-ray"),),
+            films={1: page},
+        )
+        flat = replace(DEFAULT_STYLE, group_features=False)
+
+        thediscdb = _FakeDiscDb(item=_item(title="Test Movie", year=2020))
+        grouped, _ = self._run(catalog=catalog, thediscdb=thediscdb, scan_id="scan-1")
+        plain, _ = self._run(catalog=catalog, thediscdb=thediscdb, style=flat, scan_id="scan-1")
+
+        assert grouped.match is not None and plain.match is not None
+        grouped_selected = {tm.scan_local_key: tm for tm in grouped.match.title_matches}["scan-1:1"].selected
+        self.assertEqual(grouped_selected.source, SOURCE_DVDIGNORE)
+        self.assertEqual(grouped_selected.parent_title, "Archives")
+        plain_selected = {tm.scan_local_key: tm for tm in plain.match.title_matches}["scan-1:1"].selected
+        self.assertEqual(plain_selected.source, SOURCE_THEDISCDB)
+        self.assertIsNone(plain_selected.parent_title)
 
     def test_catalog_unavailable_degrades_to_the_scan_alone(self):
         catalog = _FakeCatalog(search_error=CatalogUnavailable("site down"))

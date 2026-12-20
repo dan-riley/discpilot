@@ -214,15 +214,29 @@ def _map_search_result(result: _library_models.SearchResult) -> SearchResult:
     )
 
 
-def _map_feature(feature: _library_models.Feature) -> Feature:
+# A feature_type like "(16 images)" is the only place an image-only listing carries its count;
+# the number stands in for the chapters the disc's own title will carry.
+_IMAGE_COUNT_RE = re.compile(r"\((\d+)\s+images?\)", re.IGNORECASE)
+
+
+def _image_count(feature_type: Optional[str]) -> Optional[int]:
+    match = _IMAGE_COUNT_RE.search(feature_type or "")
+    return int(match.group(1)) if match else None
+
+
+def _map_feature(feature: _library_models.Feature, parent: Optional[_library_models.Feature] = None) -> Feature:
     return Feature(
         title=_clean(feature.title) or "",
         runtime_seconds=feature.runtime_seconds,
         feature_type=_clean(feature.feature_type),
+        image_count=_image_count(feature.feature_type),
         year=feature.year,
         technical_notes=_clean(feature.technical_notes),
         is_play_all=feature.is_play_all,
-        children=tuple(_map_feature(child) for child in feature.children),
+        # A child of a heading with no runtime of its own carries the heading's name, so the
+        # naming layer can group it under the heading; a play-all or timed parent's children do not.
+        parent_title=_clean(parent.title) if parent is not None and parent.runtime_seconds is None else None,
+        children=tuple(_map_feature(child, feature) for child in feature.children),
         pointer_fid=feature.pointer_fid,
         pointer_url=feature.pointer_url,
     )
@@ -297,15 +311,20 @@ def _disc_from_dict(data: Dict[str, Any]) -> Disc:
     )
 
 
-def _feature_from_dict(data: Dict[str, Any]) -> Feature:
+def _feature_from_dict(data: Dict[str, Any], parent: Optional[Dict[str, Any]] = None) -> Feature:
+    # image_count and parent_title are re-derived from the cached text and tree rather than read
+    # back, so a cache entry written before the fields existed still carries them.
+    parent_title = _clean(parent.get("title")) if parent is not None and parent.get("runtime_seconds") is None else None
     return Feature(
         title=_clean(data["title"]) or "",
         runtime_seconds=data.get("runtime_seconds"),
         feature_type=_clean(data.get("feature_type")),
+        image_count=_image_count(data.get("feature_type")),
         year=data.get("year"),
         technical_notes=_clean(data.get("technical_notes")),
         is_play_all=bool(data.get("is_play_all", False)),
-        children=tuple(_feature_from_dict(item) for item in data.get("children", ())),
+        parent_title=parent_title,
+        children=tuple(_feature_from_dict(item, data) for item in data.get("children", ())),
         pointer_fid=data.get("pointer_fid"),
         pointer_url=data.get("pointer_url"),
     )

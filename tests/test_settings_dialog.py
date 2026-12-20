@@ -269,5 +269,36 @@ class NamingKnobDialogTests(unittest.TestCase):
         self.assertEqual(dialog.extras_folder_edit.text(), "")
 
 
+class GroupingDialogTests(unittest.TestCase):
+    """The grouping checkboxes: seeded from the settings, the trailers check beneath the grouping
+    toggle, edited values handed back."""
+
+    def setUp(self):
+        QApplication.instance() or QApplication([])
+
+    def test_the_checks_seed_from_the_settings(self):
+        dialog = SettingsDialog(AppSettings(group_features=False, group_trailers=True))
+        self.addCleanup(dialog.deleteLater)
+        self.assertFalse(dialog.group_features_check.isChecked())
+        self.assertTrue(dialog.group_trailers_check.isChecked())
+        # Flattening turns the trailers prefix off: its check stands disabled.
+        self.assertFalse(dialog.group_trailers_check.isEnabled())
+
+    def test_turning_grouping_off_disables_the_trailers_check(self):
+        dialog = SettingsDialog(AppSettings())
+        self.addCleanup(dialog.deleteLater)
+        self.assertTrue(dialog.group_trailers_check.isEnabled())
+        dialog.group_features_check.setChecked(False)
+        self.assertFalse(dialog.group_trailers_check.isEnabled())
+
+    def test_settings_hands_back_the_grouping_checks(self):
+        dialog = SettingsDialog(AppSettings())
+        self.addCleanup(dialog.deleteLater)
+        dialog.group_trailers_check.setChecked(False)
+        edited = dialog.settings()
+        self.assertTrue(edited.group_features)
+        self.assertFalse(edited.group_trailers)
+
+
 if __name__ == "__main__":
     unittest.main()
