@@ -2,10 +2,12 @@ import unittest
 
 from discpilot.discinfo import (
     VideoFacts,
+    derive_query,
     disc_facts,
     label_key,
     parse_duration_seconds,
     parse_size_bytes,
+    search_attempts,
     title_facts,
 )
 from discpilot.engine.adapter import ScannedTitle, ScannedTrack
@@ -117,6 +119,55 @@ class LabelKeyTests(unittest.TestCase):
         self.assertEqual(
             label_key("SHOW_S1_D1"), label_key("SHOW_S1_D2"),
         )
+
+
+class SearchAttemptsTests(unittest.TestCase):
+    def test_the_query_is_tried_first_then_tail_dropped(self):
+        self.assertEqual(
+            search_attempts("Test Movie Remastered"), ("Test Movie Remastered", "Test Movie", "Test")
+        )
+
+    def test_punctuation_becomes_a_space_so_the_words_reach_the_catalog(self):
+        # A colon glued to a word survives the tail drop ("Test Movie:"), and no catalog entry
+        # answers to it — the query is cleaned to words before the drop runs.
+        self.assertEqual(
+            search_attempts("Test Movie: Special Edition"),
+            ("Test Movie Special Edition", "Test Movie Special", "Test Movie", "Test"),
+        )
+
+    def test_apostrophes_and_quotes_join_the_word_they_sit_in(self):
+        self.assertEqual(search_attempts("Test Movie's Cut"), ("Test Movies Cut", "Test Movies", "Test"))
+        self.assertEqual(search_attempts('Test "Movie" Cut'), ("Test Movie Cut", "Test Movie", "Test"))
+
+    def test_accented_letters_survive(self):
+        self.assertEqual(search_attempts("Café Movie"), ("Café Movie", "Café"))
+
+    def test_an_underscore_is_a_word_separator(self):
+        self.assertEqual(search_attempts("TEST_MOVIE"), ("TEST MOVIE", "TEST"))
+
+    def test_a_query_of_nothing_but_punctuation_yields_no_attempts(self):
+        self.assertEqual(search_attempts("!!!"), ())
+        self.assertEqual(search_attempts("   "), ())
+
+    def test_an_article_only_remainder_is_not_searched(self):
+        self.assertEqual(search_attempts("The Test Movie"), ("The Test Movie", "The Test"))
+
+
+class DeriveQueryTests(unittest.TestCase):
+    def test_the_label_is_the_query_normalized(self):
+        facts = disc_facts("scan-1", "disc", [_title()], disc_label="test_movie_2")
+        self.assertEqual(derive_query(facts), "TEST MOVIE 2")
+
+    def test_without_a_label_the_longest_title_names_it(self):
+        facts = disc_facts(
+            "scan-1", "disc", [_title(number=1, name="Trailer", duration_seconds=120),
+                               _title(number=2, name="The Long Movie", duration_seconds=7200)]
+        )
+        self.assertEqual(derive_query(facts), "The Long Movie")
+
+    def test_a_disc_with_no_label_and_no_names_yields_no_query(self):
+        facts = disc_facts("scan-1", "disc", [_title(name="")])
+        self.assertEqual(derive_query(facts), "")
 
 
 class TitleFactsTests(unittest.TestCase):

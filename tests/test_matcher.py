@@ -321,14 +321,44 @@ class SearchFallbackTests(unittest.TestCase):
     def test_every_shortening_misses_leaves_the_none_match_on_the_original_query(self):
         catalog = self._TailCatalog({})
         result = match_disc(self._disc(), catalog, query="Test Movie Remastered")
-        self.assertEqual(catalog.searches, ["Test Movie Remastered", "Test Movie"])
+        self.assertEqual(catalog.searches, ["Test Movie Remastered", "Test Movie", "Test"])
         self.assertEqual(result.query, "Test Movie Remastered")
         self.assertEqual(result.confidence, CONF_NONE)
 
-    def test_a_two_word_query_never_shortens(self):
+    def test_a_two_word_query_shortens_to_its_single_word(self):
+        # The tail drop keeps the leading words: "Test Movie" reaches "Test", the single word
+        # whose search a one-word film title answers to.
+        catalog = self._TailCatalog({"Test": (_search_result(film_id=5),)}, {5: self._film_page()})
+        result = match_disc(self._disc(), catalog, query="Test Movie")
+        self.assertEqual(catalog.searches, ["Test Movie", "Test"])
+        self.assertEqual(result.film.film_id, 5)
+
+    def test_a_three_word_query_falls_to_a_single_word(self):
+        # An edition-laden label whose film's page answers only the bare title: the tail drops
+        # one word at a time until "Movie" answers.
+        catalog = self._TailCatalog({"Movie": (_search_result(film_id=5),)}, {5: self._film_page()})
+        result = match_disc(self._disc(), catalog, query="Movie Special Edition")
+        self.assertEqual(catalog.searches, ["Movie Special Edition", "Movie Special", "Movie"])
+        self.assertEqual(result.film.film_id, 5)
+
+    def test_an_article_only_remainder_is_not_searched(self):
+        # "The" off "The Test Movie" would spend a paced request on every page whose title
+        # carries the article; the tail stops at the last meaningful word instead.
         catalog = self._TailCatalog({})
-        match_disc(self._disc(), catalog, query="Test Movie")
-        self.assertEqual(catalog.searches, ["Test Movie"])
+        match_disc(self._disc(), catalog, query="The Test Movie")
+        self.assertEqual(catalog.searches, ["The Test Movie", "The Test"])
+
+    def test_punctuation_is_cleaned_to_words_before_the_drop_runs(self):
+        # A colon glued to a word survives the tail drop ("Test Movie:") and no page answers to
+        # it — the query is cleaned first, so the drop sheds whole words as usual.
+        catalog = self._TailCatalog({"Test Movie": (_search_result(film_id=5),)}, {5: self._film_page()})
+        result = match_disc(self._disc(), catalog, query="Test Movie: Special Edition")
+        self.assertEqual(
+            catalog.searches,
+            ["Test Movie Special Edition", "Test Movie Special", "Test Movie"],
+        )
+        self.assertEqual(result.query, "Test Movie")
+        self.assertEqual(result.film.film_id, 5)
 
 
 class CrossPageFallbackTests(unittest.TestCase):
@@ -1736,8 +1766,8 @@ class MissHandlingTests(unittest.TestCase):
         match_disc(make_disc([make_title(0, "Movie", duration=7200)], label="TEST_MOVIE_2"), catalog)
 
         # The label is normalized and the sequel number kept: the film, not disc 2 of another. The
-        # search finds nothing, so the retry shortens the title to its first two words.
-        self.assertEqual(catalog.searches, ["TEST MOVIE 2", "TEST MOVIE"])
+        # search finds nothing, so the retry drops the tail one word at a time, to the single word.
+        self.assertEqual(catalog.searches, ["TEST MOVIE 2", "TEST MOVIE", "TEST"])
 
 
 class ManualSelectionTests(unittest.TestCase):

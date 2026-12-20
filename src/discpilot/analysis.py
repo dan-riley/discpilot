@@ -66,8 +66,9 @@ def analyze_disc(
     any other source looks TheDiscDB up by title sizes (the pipeline cannot know a disc's mount
     point). `catalog`/`thediscdb`/`cache` exist for tests, which inject fakes; production leaves
     them None and real clients are built per call. `query` overrides the film title derived from
-    the disc's label. `on_message` receives the one-line summary and any lookup failure — the
-    worker's message log is where the checkpoint reads them.
+    the disc's label — for the DVDCompare search and, when the fingerprint and size paths find
+    nothing, for TheDiscDB's title search. `on_message` receives the one-line summary and any
+    lookup failure — the worker's message log is where the checkpoint reads them.
 
     `on_progress` receives one-line stage messages while the catalog lookups run ("Checking
     TheDiscDB…", a search, a page fetch) — the UI's status line, so a multi-second lookup never
@@ -85,7 +86,7 @@ def analyze_disc(
     facts = disc_facts(scan_id or str(uuid.uuid4()), _source_kind(source), titles)
     if precision is None:
         progress("Checking TheDiscDB for this disc…")
-        precision = _precision_lookup(source, facts, cache, thediscdb, report)
+        precision = _precision_lookup(source, facts, cache, thediscdb, report, title_query=query)
     naming_style = style or DEFAULT_STYLE
     match = _run_match(
         facts,
@@ -120,12 +121,15 @@ def _precision_lookup(
     cache: Optional[FileCache],
     thediscdb: Optional[TheDiscDbCatalog],
     report: Callable[[str], None],
+    title_query: Optional[str] = None,
 ) -> Tuple[TheDiscDbMatch, ...]:
     """Trusted TheDiscDB candidates for the disc, best-first; () on a miss or a failure.
 
     A "file:" source fingerprints its own folder; every other source has no folder the pipeline
     can walk (a "disc:0" string does not say where the disc's files live), so the title-size
-    probe carries the lookup. A failure is reported and never sinks the analysis.
+    probe carries the lookup, and when both content paths find nothing a title search —
+    `title_query` when the caller has a typed film title, else the disc's label-derived one — is
+    the last resort. A failure is reported and never sinks the analysis.
     """
     owned = thediscdb is None
     if thediscdb is None:
@@ -135,7 +139,7 @@ def _precision_lookup(
         fingerprint = fingerprint_disc(root) if root else None
         if root and fingerprint is None:
             report("TheDiscDB: no fingerprintable layout under {}; looking up by title sizes".format(root))
-        return thediscdb.lookup(facts, fingerprint=fingerprint)
+        return thediscdb.lookup(facts, fingerprint=fingerprint, title_query=title_query)
     except CatalogError as error:
         report("TheDiscDB lookup failed: {:s} — continuing without the precision layer".format(str(error)))
         return ()

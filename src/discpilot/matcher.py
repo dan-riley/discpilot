@@ -43,14 +43,8 @@ from .catalog.base import (
     Release,
     SearchResult,
 )
-from .catalog.thediscdb import (
-    FOUND_BY_FINGERPRINT,
-    PAIRED_BY_SIZE,
-    DiscDbItem,
-    TheDiscDbMatch,
-    TitlePairing,
-)
-from .discinfo import DiscFacts, TitleFacts, label_key
+from .catalog.thediscdb import PAIRED_BY_SIZE, DiscDbItem, TheDiscDbMatch, TitlePairing
+from .discinfo import DiscFacts, TitleFacts, derive_query, search_attempts
 
 # -- evidence sources, per docs/naming-integration.md's hierarchy -------------------------
 
@@ -266,20 +260,15 @@ def _search_pages(
     catalog: CatalogSource, query: str, report: Optional[Callable[[str], None]]
 ) -> Tuple[str, Tuple[SearchResult, ...]]:
     """The catalog's answer to the query, retried with the title's tail dropped when it finds
-    nothing: the query that answered, and its results.
+    nothing (see `search_attempts`): the query that answered, and its results.
 
-    Disc labels carry edition words — "Remastered", "Extended Cut" — that no DVDCompare page title
-    contains, and a search carrying them finds nothing at all, leaving the disc with no pages to
-    compare against the precision layer. The full query is tried first, so a page that does carry
-    the edition still wins; only a zero-result search drops its last word, one at a time down to
-    two, so an edition-laden disc stays on its film's pages."""
-    attempts = [query]
-    words = query.split()
-    while len(words) > 2:
-        words = words[:-1]
-        attempts.append(" ".join(words))
-    for attempt in attempts:
-        if attempt != query and report is not None:
+    Disc labels carry edition words that no DVDCompare page title contains, and a search carrying
+    them finds nothing at all, leaving the disc with no pages to compare against the precision
+    layer. The drop keeps an edition-laden disc on its film's pages. Only a dropped-tail retry is
+    reported — the first attempt, cleaned or not, is the query as searched."""
+    attempts = search_attempts(query)
+    for index, attempt in enumerate(attempts):
+        if index > 0 and report is not None:
             report('No DVDCompare page for "{:s}" — searching "{:s}" instead…'.format(query, attempt))
         results = catalog.search(attempt)
         if results:
@@ -307,7 +296,7 @@ def _match_via_catalog(
     if selection is not None and (selection.thediscdb or selection.page_id is not None):
         return _match_pinned(disc, catalog, selection, candidates, report)
 
-    search_query = (query or _derive_query(disc)).strip()
+    search_query = (query or derive_query(disc)).strip()
     if not search_query:
         return DiscMatch(
             query="",
@@ -622,27 +611,11 @@ def _pairing_evidence(pairing: TitlePairing) -> str:
 
 
 def _precision_evidence(winner: TheDiscDbMatch, paired: int, total: int) -> str:
-    how = "fingerprint" if winner.found_by == FOUND_BY_FINGERPRINT else "title sizes"
+    how = winner.found_by
     year = str(winner.item.year) if winner.item.year is not None else "????"
     return "TheDiscDB {:s} hit: {:s} ({:s}) — {:d}/{:d} title(s) paired exactly".format(
         how, winner.item.title, year, paired, total
     )
-
-
-def _derive_query(disc: DiscFacts) -> str:
-    """The film title to search: the disc's label when it carries one, else the longest title's name.
-
-    The label is normalized so discs of one set search alike; a trailing disc marker drops but a
-    sequel number is kept, because "THE_SANTA_CLAUSE_2" is the film, not disc 2 of another.
-    """
-    if disc.disc_label:
-        key = label_key(disc.disc_label, keep_number=True)
-        if key:
-            return key
-    longest = max(disc.titles, key=lambda title: title.duration_seconds or 0, default=None)
-    if longest is not None and longest.original_name:
-        return longest.original_name
-    return ""
 
 
 # -- format narrowing ---------------------------------------------------------------------------
@@ -931,7 +904,7 @@ def _match_pinned(
     the release is the user's pick when the page still lists it, else the automatic preference.
     CatalogUnavailable is not caught: an unreachable source is a failure the pipeline reports.
     """
-    query = _derive_query(disc)
+    query = derive_query(disc)
     if selection.thediscdb:
         # No page: the TheDiscDB pairing carries the match on its own. This bare result is what
         # _apply_precision lifts — the pairings become the selected evidence and a full hit raises

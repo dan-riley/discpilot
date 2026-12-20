@@ -111,10 +111,10 @@ class _FakeDiscDb(TheDiscDbCatalog):
         self._item = item
         self._error = error
         self._described = described
-        self.calls: List[Tuple[object, Optional[object]]] = []
+        self.calls: List[Tuple[object, Optional[object], Optional[str]]] = []
 
-    def lookup(self, disc, *, fingerprint=None):
-        self.calls.append((disc, fingerprint))
+    def lookup(self, disc, *, fingerprint=None, title_query=None):
+        self.calls.append((disc, fingerprint, title_query))
         if self._error is not None:
             raise self._error
         if self._item is None:
@@ -337,6 +337,14 @@ class AnalyzeDiscTests(unittest.TestCase):
         self._run(source="disc:0", catalog=_FakeCatalog(), thediscdb=thediscdb)
         self.assertEqual(len(thediscdb.calls), 1)
         self.assertIsNone(thediscdb.calls[0][1])
+        self.assertIsNone(thediscdb.calls[0][2])
+
+    def test_a_typed_query_reaches_the_title_search(self):
+        # A manual search's text is the TheDiscDB title path's query when the lookup runs: the
+        # fingerprint and size queries are cached, so the typed text is what reaches the wire.
+        thediscdb = _FakeDiscDb()
+        self._run(source="disc:0", catalog=_FakeCatalog(), thediscdb=thediscdb, query="Typed Name")
+        self.assertEqual(thediscdb.calls[0][2], "Typed Name")
 
     def test_on_progress_reports_the_lookup_stages(self):
         # The multi-second catalog phase reports a stage line as it runs, so the UI never looks

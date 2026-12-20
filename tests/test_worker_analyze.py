@@ -246,5 +246,116 @@ class WorkerRematchTests(unittest.TestCase):
         self.assertEqual(len(self.finished), 1)
 
 
+class WorkerSearchTests(unittest.TestCase):
+    """The worker's search() slot: a manual search re-runs the pipeline with the given title as
+    the catalog query, reusing the scan's titles and — when the scan found one — its TheDiscDB
+    hit; with no hit the lookup re-runs, so the typed title can reach TheDiscDB's title search.
+    analyze_disc itself is patched here — its own tests live in test_analysis.py."""
+
+    def setUp(self):
+        QApplication.instance() or QApplication([])
+        self.worker = EngineWorker()
+        self.worker._adapter = _FakeAdapter()
+        self.analyses: List[object] = []
+        self.messages: List[str] = []
+        self.failures: List[str] = []
+        self.finished: List[None] = []
+        self.worker.analysis_completed.connect(self.analyses.append)
+        self.worker.message_received.connect(self.messages.append)
+        self.worker.operation_failed.connect(self.failures.append)
+        self.worker.operation_finished.connect(lambda: self.finished.append(None))
+
+    def test_search_carries_the_query_and_reuses_the_scan_and_its_hit(self):
+        winner = mock.Mock()
+        self.worker._last_scan = ("disc:0", [])
+        self.worker._last_analysis = _prior_analysis()
+        self.worker._last_precision = winner
+        # The search's own analysis carries the hit back on its match, as the pipeline does.
+        sentinel = _prior_analysis(precision=winner)
+        with mock.patch.object(worker_module, "analyze_disc", return_value=sentinel) as analyze:
+            self.worker.search("The Movie")
+        args, kwargs = analyze.call_args
+        self.assertEqual(args[:2], ("disc:0", []))
+        # A fresh search: no selection and no carried candidates pin the funnel.
+        self.assertEqual(kwargs["query"], "The Movie")
+        self.assertIsNone(kwargs.get("selection"))
+        self.assertEqual(kwargs.get("candidates", ()), ())
+        # The scan's hit and its id ride along, as in a re-match.
+        self.assertEqual(kwargs["precision"], (winner,))
+        self.assertEqual(kwargs["scan_id"], "scan-77")
+        self.assertEqual(self.analyses, [sentinel])
+        self.assertIs(self.worker._last_analysis, sentinel)
+        self.assertIs(self.worker._last_precision, winner)
+        self.assertEqual(self.failures, [])
+        self.assertEqual(len(self.finished), 1)
+
+    def test_an_empty_query_falls_back_to_the_disc_s_own_label(self):
+        # An empty field re-runs the default matching: None, so the pipeline derives the query
+        # from the disc's label. No precision hit: None re-runs the TheDiscDB lookup — the typed
+        # (here derived) title can reach its title search — and a fresh scan id.
+        self.worker._last_scan = ("disc:0", [])
+        self.worker._last_analysis = _prior_analysis()
+        with mock.patch.object(worker_module, "analyze_disc", return_value=_prior_analysis()) as analyze:
+            self.worker.search("   ")
+        self.assertIsNone(analyze.call_args.kwargs["query"])
+        self.assertIsNone(analyze.call_args.kwargs["precision"])
+
+    def test_search_without_a_prior_analysis_searches_from_the_scan_alone(self):
+        # A scan whose analysis never landed still searches: a fresh scan id, and the lookup runs
+        # again from scratch (None, not an empty layer).
+        self.worker._last_scan = ("disc:0", [])
+        with mock.patch.object(worker_module, "analyze_disc", return_value=_prior_analysis()) as analyze:
+            self.worker.search("The Movie")
+        self.assertIsNone(analyze.call_args.kwargs["scan_id"])
+        self.assertIsNone(analyze.call_args.kwargs["precision"])
+        self.assertEqual(len(self.finished), 1)
+
+    def test_a_search_that_finds_a_new_hit_carries_it_into_later_re_matches(self):
+        # The title path can find a TheDiscDB hit the scan missed; it must ride `_last_precision`
+        # into the re-matches that follow, as the scan's own hit does.
+        found = mock.Mock()
+        self.worker._last_scan = ("disc:0", [])
+        self.worker._last_analysis = _prior_analysis()
+        with mock.patch.object(worker_module, "analyze_disc", return_value=_prior_analysis(precision=found)):
+            self.worker.search("The Movie")
+        self.assertIs(self.worker._last_precision, found)
+
+    def test_a_search_whose_match_never_landed_keeps_the_scans_hit(self):
+        # An unreachable DVDCompare catalog leaves the search without a match; the hit the scan
+        # carried must survive for the re-matches that follow.
+        carried = mock.Mock()
+        analysis = mock.Mock()
+        analysis.match = None
+        analysis.facts = mock.Mock(scan_id="scan-77")
+        self.worker._last_scan = ("disc:0", [])
+        self.worker._last_analysis = _prior_analysis()
+        self.worker._last_precision = carried
+        with mock.patch.object(worker_module, "analyze_disc", return_value=analysis):
+            self.worker.search("The Movie")
+        self.assertIs(self.worker._last_precision, carried)
+        self.assertEqual(self.messages, [])
+
+    def test_search_failure_reports_on_the_message_log_and_still_finishes(self):
+        self.worker._last_scan = ("disc:0", [])
+        self.worker._last_analysis = _prior_analysis()
+
+        def fake_analyze(*args, **kwargs):
+            raise RuntimeError("boom")
+
+        with mock.patch.object(worker_module, "analyze_disc", fake_analyze):
+            self.worker.search("The Movie")
+        self.assertEqual(self.messages, ["search failed: boom"])
+        self.assertEqual(self.failures, [])
+        self.assertEqual(len(self.finished), 1)
+
+    def test_search_without_a_scan_is_refused_but_finishes(self):
+        # The UI waits busy on a search, so even the refusal must end the operation.
+        with mock.patch.object(worker_module, "analyze_disc") as analyze:
+            self.worker.search("The Movie")
+        analyze.assert_not_called()
+        self.assertEqual(self.failures, ["scan a source before searching it"])
+        self.assertEqual(len(self.finished), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -17,6 +17,7 @@ from discpilot.catalog.base import CatalogUnavailable
 from discpilot.catalog.cache import FileCache
 from discpilot.catalog.thediscdb import (
     FOUND_BY_FINGERPRINT,
+    FOUND_BY_TITLE,
     FOUND_BY_TITLE_SIZES,
     PAIRED_BY_DURATION_PLAYLIST,
     PAIRED_BY_SIZE,
@@ -87,6 +88,7 @@ def _response(nodes: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
 def _our_title(
     key="scan-1:0",
     *,
+    name=None,
     size_bytes=60_000_000,
     duration_seconds=7200,
     source_file="",
@@ -95,7 +97,7 @@ def _our_title(
     scan_id, number = key.split(":", 1)
     return make_title(
         int(number),
-        "Title {:d}".format(int(number)),
+        name if name is not None else "Title {:d}".format(int(number)),
         duration=duration_seconds,
         size=size_bytes,
         source=source_file,
@@ -189,6 +191,23 @@ class QueryShapeTests(ClientTestCase):
         catalog = self._catalog([_response([])])
 
         self.assertEqual(catalog.find_by_title_sizes(()), ())
+        self.assertEqual(self.transport.requests, [])
+
+    def test_title_query_posts_the_expected_body(self):
+        catalog = self._catalog([_response([])])
+
+        catalog.find_by_title("Example")
+
+        body = self.transport.bodies[0]
+        # TheDiscDB's title filter is a case-insensitive substring match on the item title
+        # (verified against the live API 2026-12-20).
+        self.assertIn("title: { contains: $t }", body["query"])
+        self.assertEqual(body["variables"], {"t": "Example"})
+
+    def test_blank_title_query_is_not_sent(self):
+        catalog = self._catalog([_response([])])
+
+        self.assertEqual(catalog.find_by_title("   "), ())
         self.assertEqual(self.transport.requests, [])
 
 
@@ -419,6 +438,17 @@ class CacheTests(ClientTestCase):
         self.assertEqual(len(self.transport.requests), 2)
         self.assertEqual(len(again), 1)
 
+    def test_title_lookup_cache_ignores_case(self):
+        # The contains filter is case-insensitive, so "Example" and "EXAMPLE" share one entry.
+        node = _item_node(releases=[_release_node(discs=[_disc_node(titles=[_title_node()])])])
+        catalog = self._catalog([_response([node])], cache=self.cache)
+
+        first = catalog.find_by_title("Example")
+        second = catalog.find_by_title("EXAMPLE")
+
+        self.assertEqual(len(self.transport.requests), 1)
+        self.assertEqual(first, second)
+
 
 class TitleSizeProbeTests(unittest.TestCase):
     def _titles(self, *sizes):
@@ -435,6 +465,217 @@ class TitleSizeProbeTests(unittest.TestCase):
     def test_single_big_title(self):
         probe = title_size_probe(self._titles(60_000_000))
         self.assertEqual(probe, (60_000_000,))
+
+
+class TitleSearchTests(ClientTestCase):
+    """The last-resort path: a title search runs only when both content paths found nothing."""
+
+    def test_title_path_runs_only_after_fingerprint_and_size_miss(self):
+        node = _item_node(releases=[_release_node(discs=[_disc_node(titles=[_title_node(size=60_000_000)])])])
+        catalog = self._catalog([_response([]), _response([]), _response([node])])
+        disc = _disc([_our_title(size_bytes=60_000_000)])
+        fingerprint = DiscFingerprint(content_hash="ABC123", layout="bluray", file_count=300)
+
+        matches = catalog.lookup(disc, fingerprint=fingerprint)
+
+        # The hash query, then the size probe, then the title search on the derived name.
+        variables = [body["variables"] for body in self.transport.bodies]
+        self.assertEqual(variables, [{"h": "ABC123"}, {"s0": 60_000_000}, {"t": "Title 0"}])
+        self.assertEqual(len(matches), 1)
+        self.assertEqual(matches[0].found_by, FOUND_BY_TITLE)
+
+    def test_fingerprint_hit_sends_no_title_query(self):
+        node = _item_node(
+            releases=[_release_node(discs=[_disc_node(titles=[_title_node(size=60_000_000)])])]
+        )
+        catalog = self._catalog([_response([node])])
+        disc = _disc([_our_title(size_bytes=60_000_000)])
+        fingerprint = DiscFingerprint(content_hash="ABC123", layout="bluray", file_count=300)
+
+        matches = catalog.lookup(disc, fingerprint=fingerprint)
+
+        self.assertEqual(len(matches), 1)
+        self.assertEqual(matches[0].found_by, FOUND_BY_FINGERPRINT)
+        self.assertEqual(len(self.transport.bodies), 1)
+
+    def test_size_probe_hit_sends_no_title_query(self):
+        node = _item_node(
+            releases=[
+                _release_node(
+                    discs=[
+                        _disc_node(
+                            titles=[
+                                _title_node(index=0, size=60_000_000),
+                                _title_node(index=1, size=55_000_000),
+                            ]
+                        )
+                    ]
+                )
+            ]
+        )
+        catalog = self._catalog([_response([node])])
+        disc = _disc(
+            [
+                _our_title("scan-1:0", size_bytes=60_000_000, duration_seconds=7200),
+                _our_title("scan-1:1", size_bytes=55_000_000, duration_seconds=3600),
+            ]
+        )
+
+        matches = catalog.lookup(disc)
+
+        self.assertEqual(len(matches), 1)
+        self.assertEqual(matches[0].found_by, FOUND_BY_TITLE_SIZES)
+        self.assertEqual(len(self.transport.bodies), 1)
+
+    def test_typed_title_query_wins_over_the_label_derived_one(self):
+        node = _item_node(releases=[_release_node(discs=[_disc_node(titles=[_title_node(size=60_000_000)])])])
+        catalog = self._catalog([_response([]), _response([node])])
+        disc = make_disc([_our_title(size_bytes=60_000_000)], label="Some Other Film")
+
+        matches = catalog.lookup(disc, title_query="Typed Name")
+
+        self.assertEqual(
+            [body["variables"] for body in self.transport.bodies], [{"s0": 60_000_000}, {"t": "Typed Name"}]
+        )
+        self.assertEqual(len(matches), 1)
+        self.assertEqual(matches[0].found_by, FOUND_BY_TITLE)
+
+    def test_label_derived_title_search_drops_its_tail_until_it_answers(self):
+        node = _item_node(releases=[_release_node(discs=[_disc_node(titles=[_title_node(size=60_000_000)])])])
+        catalog = self._catalog([_response([]), _response([]), _response([]), _response([node])])
+        disc = make_disc([_our_title(size_bytes=60_000_000)], label="Test Movie Special Edition")
+
+        matches = catalog.lookup(disc)
+
+        # The label is searched as-is first, then one tail word at a time — "TEST MOVIE" answers.
+        variables = [body["variables"] for body in self.transport.bodies]
+        self.assertEqual(
+            variables,
+            [
+                {"s0": 60_000_000},
+                {"t": "TEST MOVIE SPECIAL EDITION"},
+                {"t": "TEST MOVIE SPECIAL"},
+                {"t": "TEST MOVIE"},
+            ],
+        )
+        self.assertEqual(len(matches), 1)
+        self.assertEqual(matches[0].found_by, FOUND_BY_TITLE)
+
+    def test_a_label_with_punctuation_searches_clean_words(self):
+        # The label's colon is cleaned to a space before the search: an attempt carrying it
+        # ("TEST MOVIE:") matches no item title, and the tail drop cannot shed it.
+        node = _item_node(releases=[_release_node(discs=[_disc_node(titles=[_title_node(size=60_000_000)])])])
+        catalog = self._catalog([_response([]), _response([node])])
+        disc = make_disc([_our_title(size_bytes=60_000_000)], label="Test Movie: Special Edition")
+
+        matches = catalog.lookup(disc)
+
+        self.assertEqual(
+            [body["variables"] for body in self.transport.bodies],
+            [{"s0": 60_000_000}, {"t": "TEST MOVIE SPECIAL EDITION"}],
+        )
+        self.assertEqual(len(matches), 1)
+        self.assertEqual(matches[0].found_by, FOUND_BY_TITLE)
+
+    def test_a_disc_with_nothing_to_search_by_sends_no_title_query(self):
+        catalog = self._catalog([_response([])])
+        disc = _disc([_our_title(size_bytes=10_000_000, name="")])  # under the floor, no label, no name
+
+        self.assertEqual(catalog.lookup(disc), ())
+        self.assertEqual(self.transport.requests, [])
+
+    def test_title_hit_with_two_playlist_pairings_is_trusted(self):
+        # The re-rip case: the sizes differ from the disc TheDiscDB recorded, so only
+        # duration+playlist pairs — two of those still carry the hit.
+        node = _item_node(
+            releases=[
+                _release_node(
+                    discs=[
+                        _disc_node(
+                            titles=[
+                                _title_node(index=0, size=99_000_000, duration="2:00:00", source_file="00800.m2ts"),
+                                _title_node(index=1, size=98_000_000, duration="1:00:00", source_file="00801.m2ts"),
+                            ]
+                        )
+                    ]
+                )
+            ]
+        )
+        catalog = self._catalog([_response([]), _response([node])])
+        disc = make_disc(
+            [
+                _our_title("scan-1:0", size_bytes=60_000_000, duration_seconds=7200, source_file="00800.m2ts"),
+                _our_title("scan-1:1", size_bytes=55_000_000, duration_seconds=3600, source_file="00801.m2ts"),
+            ]
+        )
+
+        matches = catalog.lookup(disc)
+
+        self.assertEqual(len(matches), 1)
+        self.assertEqual(matches[0].found_by, FOUND_BY_TITLE)
+        self.assertEqual(matches[0].exact_size_hits, 0)
+        self.assertEqual(len(matches[0].pairings), 2)
+
+    def test_title_hit_with_one_playlist_pairing_on_a_multi_title_disc_is_dropped(self):
+        node = _item_node(
+            releases=[
+                _release_node(
+                    discs=[
+                        _disc_node(
+                            titles=[_title_node(index=0, size=99_000_000, duration="2:00:00", source_file="00800.m2ts")]
+                        )
+                    ]
+                )
+            ]
+        )
+        catalog = self._catalog([_response([]), _response([node])])
+        disc = make_disc(
+            [
+                _our_title("scan-1:0", size_bytes=60_000_000, duration_seconds=7200, source_file="00800.m2ts"),
+                _our_title("scan-1:1", size_bytes=55_000_000, duration_seconds=3600, source_file="00801.m2ts"),
+            ]
+        )
+
+        self.assertEqual(catalog.lookup(disc), ())
+
+    def test_title_hit_with_one_pairing_on_a_single_title_disc_is_trusted(self):
+        node = _item_node(
+            releases=[
+                _release_node(
+                    discs=[
+                        _disc_node(
+                            titles=[_title_node(size=99_000_000, duration="2:00:00", source_file="00800.m2ts")]
+                        )
+                    ]
+                )
+            ]
+        )
+        catalog = self._catalog([_response([]), _response([node])])
+        disc = _disc([_our_title(size_bytes=60_000_000, duration_seconds=7200, source_file="00800.m2ts")])
+
+        matches = catalog.lookup(disc)
+
+        self.assertEqual(len(matches), 1)
+        self.assertEqual(matches[0].exact_size_hits, 0)
+        self.assertEqual(len(matches[0].pairings), 1)
+
+    def test_title_hit_that_pairs_nothing_is_dropped(self):
+        # The title path finds by name alone; with no pairing evidence the hit proves nothing.
+        node = _item_node(
+            releases=[
+                _release_node(
+                    discs=[
+                        _disc_node(
+                            titles=[_title_node(size=99_000_000, duration="3:00:00", source_file="other.m2ts")]
+                        )
+                    ]
+                )
+            ]
+        )
+        catalog = self._catalog([_response([]), _response([node])])
+        disc = _disc([_our_title(size_bytes=60_000_000, duration_seconds=7200, source_file="00800.m2ts")])
+
+        self.assertEqual(catalog.lookup(disc), ())
 
 
 class PairingTests(unittest.TestCase):
@@ -609,7 +850,8 @@ class LookupFunnelTests(ClientTestCase):
 
     def test_no_fingerprint_and_no_probe_sends_nothing(self):
         catalog = self._catalog([_response([])])
-        disc = _disc([_our_title(size_bytes=10_000_000)])  # under the 50 MB floor
+        # Under the 50 MB floor, and no label or title name left to search by.
+        disc = _disc([_our_title(size_bytes=10_000_000, name="")])
 
         self.assertEqual(catalog.lookup(disc), ())
         self.assertEqual(self.transport.requests, [])

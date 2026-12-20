@@ -613,6 +613,7 @@ class MainWindow(QMainWindow):
     scan_requested = Signal(str)
     rip_requested = Signal(object)
     rematch_requested = Signal(object)
+    search_requested = Signal(str)
     shutdown_requested = Signal()
 
     def __init__(self, auto_scan_drives: bool = True, settings_path: Optional[Path] = None) -> None:
@@ -641,6 +642,10 @@ class MainWindow(QMainWindow):
         # The pick the current analysis was re-matched on: the page combo stands at it. None — a
         # fresh scan — stands at the combined entry, the default matching.
         self._pick: Optional[MatchSelection] = None
+        # The query a manual search last took to the catalog: the Movie field doubles as the search
+        # input, and a search that finds no work keeps its query in the field for a corrected
+        # retry instead of the field falling back to the disc label. A fresh scan drops it.
+        self._search_query: Optional[str] = None
         # The Movie field text the current naming was rendered under. The rip re-renders only when
         # the field stands somewhere else, so an uncommitted Movie edit still reaches the rip while
         # an unconditional re-render would not re-parse an edited main feature and drop a
@@ -702,17 +707,20 @@ class MainWindow(QMainWindow):
         # re-renders the library folder and every row still standing at its proposal. The two
         # combos beside it are the manual movie/release selection: the page combo appears whenever
         # a DVDCompare page or a TheDiscDB entry exists to compare against the combined match, and
-        # picking one re-matches against it.
+        # picking one re-matches against it. The field doubles as a search input: the Search button
+        # at the row's end (or Enter in the field) takes its text to the catalog afresh.
         movie_row = QHBoxLayout()
         movie_row.addWidget(QLabel("Movie"))
         self.movie_edit = QLineEdit()
         self.movie_edit.setPlaceholderText("Detected after scan")
         self.movie_edit.setToolTip(
-            "The detected movie name; editing it renames the library folder and the main feature's proposed names."
+            "The detected movie name; editing it renames the library folder and the main feature's "
+            "proposed names. Pressing Enter searches the catalog for it (the Search button does the same)."
         )
         self.movie_edit.setEnabled(False)
         self.movie_edit.setMinimumWidth(180)
         self.movie_edit.editingFinished.connect(self._movie_name_edited)
+        self.movie_edit.returnPressed.connect(self._search)
         movie_row.addWidget(self.movie_edit)
         self.page_combo = QComboBox()
         self.page_combo.setToolTip(
@@ -736,6 +744,18 @@ class MainWindow(QMainWindow):
         self.release_combo.currentIndexChanged.connect(self._release_chosen)
         self.release_combo.setVisible(False)
         movie_row.addWidget(self.release_combo)
+        # The manual search: the Movie field's text goes to DVDCompare as a fresh search, and the
+        # disc re-matches against the results. The scan's titles ride along and a TheDiscDB hit the
+        # scan found is reused as-is; a search with no hit re-runs the TheDiscDB lookup, so the
+        # typed title can reach its title search. An empty field re-runs the default matching.
+        self.search_button = QPushButton("Search")
+        self.search_button.setToolTip(
+            "Search the catalog for the Movie field's title and re-match the disc against the results. "
+            "The scan's titles are reused and a TheDiscDB hit the scan found rides along — the disc is "
+            "not rescanned. Pressing Enter in the Movie field searches too."
+        )
+        self.search_button.clicked.connect(self._search)
+        movie_row.addWidget(self.search_button)
         layout.addLayout(movie_row)
 
         self.title_tree = QTreeWidget()
@@ -834,6 +854,7 @@ class MainWindow(QMainWindow):
         self.scan_requested.connect(self._worker.scan, Qt.ConnectionType.QueuedConnection)
         self.rip_requested.connect(self._worker.rip, Qt.ConnectionType.QueuedConnection)
         self.rematch_requested.connect(self._worker.rematch, Qt.ConnectionType.QueuedConnection)
+        self.search_requested.connect(self._worker.search, Qt.ConnectionType.QueuedConnection)
         self.shutdown_requested.connect(self._worker.shutdown, Qt.ConnectionType.QueuedConnection)
         self._worker.drives_listed.connect(self._drives_listed)
         self._worker.scan_completed.connect(self._show_titles)
@@ -906,6 +927,9 @@ class MainWindow(QMainWindow):
         self._analysis = None
         # The TheDiscDB hit attaches to one scan too: the next scan looks the layer up anew.
         self._precision = None
+        # A fresh scan drops any manual search's pending query: the field stands at the new
+        # analysis's detection, not at what an old search typed.
+        self._search_query = None
         self._set_naming(None)
         self.movie_edit.clear()
         self._rendered_movie = ""
@@ -1217,10 +1241,18 @@ class MainWindow(QMainWindow):
         self._review = ReviewSession(analysis)
         self._analysis = analysis
         self._set_naming(naming)
-        # The Movie field seeds the detected work title — the naming's own best authored name —
-        # and stands down (empty, disabled) until an analysis has one to detect.
+        # The Movie field seeds the detected work title — the naming's own best authored name. A
+        # manual search that found no work keeps the query it typed in the field instead, so the
+        # title can be corrected and searched again; a detection ends the pending query.
         work = analysis.work
-        self.movie_edit.setText((work.title if work is not None and work.title else "") or analysis.facts.disc_label)
+        if work is not None and work.title:
+            seed = work.title
+            self._search_query = None
+        elif self._search_query:
+            seed = self._search_query
+        else:
+            seed = analysis.facts.disc_label
+        self.movie_edit.setText(seed)
         self._rendered_movie = self.movie_edit.text().strip()
         self.movie_edit.setEnabled(True)
         classified = 0
@@ -1290,6 +1322,29 @@ class MainWindow(QMainWindow):
         edited main feature re-parses so its title part takes the new name and its label stands.
         Other rows the user decided keep their text."""
         self._rerender_naming()
+
+    @Slot()
+    def _search(self) -> None:
+        """Manual search: take the Movie field's title to DVDCompare afresh and re-match the disc
+        against the results. The field doubles as the search input — what the scan detected stands
+        there until the user types over it, and Search (or Enter) searches for exactly what it
+        holds. The scan's titles ride along and a TheDiscDB hit the scan found is reused; a search
+        with no hit re-runs the TheDiscDB lookup, so the typed title can reach its title search.
+        An empty field re-runs the default matching: the query derives from the disc's label the
+        way a scan's does."""
+        if self._busy or not self._has_scan:
+            return
+        query = self.movie_edit.text().strip()
+        self._search_query = query or None
+        # The fresh search brings fresh candidates: the page combo stands at the combined entry,
+        # not at a pick from the search's previous list.
+        self._pick = None
+        if query:
+            self.status_label.setText('Searching for "{:s}"…'.format(query))
+        else:
+            self.status_label.setText("Re-running the combined match…")
+        self._set_busy(True)
+        self.search_requested.emit(query)
 
     # -- movie/release selection -------------------------------------------------------------------
 
@@ -1843,6 +1898,8 @@ class MainWindow(QMainWindow):
 
     @Slot()
     def _update_actions(self, *_args: object) -> None:
+        # The search needs a scan to search: the field stands empty and disabled until one lands.
+        self.search_button.setEnabled(self._has_scan and not self._busy)
         self.rip_button.setEnabled(
             self._has_scan and not self._busy and bool(self._selected_title_numbers())
         )

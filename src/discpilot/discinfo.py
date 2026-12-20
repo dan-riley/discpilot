@@ -2,7 +2,8 @@
 
 MakeMKV reports several title facts as display strings rather than numbers: duration arrives as "0:50:25" and
 size as "11.9 GB". Matching a disc against a catalog needs exact numbers, so this module parses them, and
-it holds the facts model (DiscFacts/TitleFacts/TrackFacts) that the parsed values feed into.
+it holds the facts model (DiscFacts/TitleFacts/TrackFacts) that the parsed values feed into, plus the
+film-title derivation and tail-drop fallback both catalog clients search by.
 
 Nothing here imports the engine or Qt at runtime: the parsing helpers are plain functions over strings, and
 the facts builder only reads the app's own scan models (engine/adapter.py), so everything stays testable
@@ -268,3 +269,72 @@ def disc_facts(
         disc_type=disc_type,
         titles=tuple(title_facts(title, scan_id) for title in titles),
     )
+
+
+# -- from disc facts to search queries ---------------------------------------------------------
+# Both catalog clients search by a film title derived from the scan — DVDCompare's page search and
+# TheDiscDB's title search share the derivation and the tail-drop fallback — and this module is the
+# layer below both of them.
+
+
+# A search remainder made only of these words is no query: it would spend a request on whatever
+# the catalog answers to an article ("The" off "The Dark Knight").
+_ARTICLES = frozenset({"the", "a", "an"})
+
+# A query carries letters, digits and spaces: catalogs match titles on their words, and
+# punctuation in the query breaks the match — no page answers to "GRAVITY:" and TheDiscDB's
+# contains never matches an item whose title stops at "Gravity". Apostrophes and quotes drop
+# out, joining the word they sit in ("IT'S" searches as "ITS"); every other punctuation run
+# becomes one space, so "Gravity: Special Edition" searches as clean words. Unicode letters
+# survive — a foreign title keeps its accents.
+# The quote characters dropped: the ASCII and typographic apostrophes and quotes, the acute
+# accent, and the backtick — spelled by code point, since the glyphs are near-indistinguishable.
+_QUOTES_RE = re.compile("[\u0027\u0022\u2018\u2019\u02bc\u00b4`]")
+_PUNCT_RUN_RE = re.compile(r"[\W_]+")
+
+
+def _clean_query(query: str) -> str:
+    """The query as clean words: quotes drop out, punctuation runs collapse to single spaces."""
+    cleaned = _QUOTES_RE.sub("", query)
+    cleaned = _PUNCT_RUN_RE.sub(" ", cleaned)
+    return re.sub(r"\s+", " ", cleaned).strip()
+
+
+def search_attempts(query: str) -> Tuple[str, ...]:
+    """The queries to try for `query`, in order: cleaned of punctuation, then with the tail
+    dropped one word at a time — down to a single word — so an edition-laden label reaches the
+    film's bare title.
+
+    Disc labels carry edition words — "Remastered", "Extended Cut" — that catalog titles often do
+    not, and a search carrying them finds nothing at all. The full query is tried first, so a
+    listing that does carry the edition still wins; only a miss drops the last word. A remainder
+    that is nothing but an article is not searched. An empty query — or one that is nothing but
+    punctuation — yields no attempts.
+    """
+    cleaned = _clean_query(query)
+    if not cleaned:
+        return ()
+    attempts = [cleaned]
+    words = cleaned.split()
+    while len(words) > 1:
+        words = words[:-1]
+        attempt = " ".join(words)
+        if attempt and not all(word in _ARTICLES for word in attempt.lower().split()):
+            attempts.append(attempt)
+    return tuple(attempts)
+
+
+def derive_query(disc: DiscFacts) -> str:
+    """The film title to search: the disc's label when it carries one, else the longest title's name.
+
+    The label is normalized so discs of one set search alike; a trailing disc marker drops but a
+    sequel number is kept, because "THE_SANTA_CLAUSE_2" is the film, not disc 2 of another.
+    """
+    if disc.disc_label:
+        key = label_key(disc.disc_label, keep_number=True)
+        if key:
+            return key
+    longest = max(disc.titles, key=lambda title: title.duration_seconds or 0, default=None)
+    if longest is not None and longest.original_name:
+        return longest.original_name
+    return ""

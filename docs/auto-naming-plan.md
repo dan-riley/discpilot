@@ -1279,7 +1279,8 @@ functions.
     `tests/test_selection_wiring.py` cover the four pick shapes, the skipped lookups, the combined
     entry, the combos and — end to end over the real pipeline — a pick's re-render and the
     precision layer's dominance under a bias. A search for a title the catalog never returned is
-    not part of this — the Movie field renames, it does not re-search.
+    not part of this — the Movie field renames, it does not re-search (superseded by Manual
+    search, 2026-12-20, below).
 
     **Runtime pairing tolerance (2026-12-19).** The pairing's runtime tolerance was a flat 120
     seconds — right for a two-hour feature, where two minutes is a rounding error, but it paired a
@@ -1419,6 +1420,63 @@ functions.
     keeping (step 7's group-flow swap); the exchanged titles' evidence cites the neighbors'
     groups.
 
+    **Manual search (2026-12-20).** The Movie field renamed, it did not re-search, and Scan was
+    the only way back to the catalog — but Scan rescans the disc and re-queries TheDiscDB too,
+    for what is usually just a different search string. The field now doubles as the search
+    input: the Search button at the Movie row's end — or Enter in the field — takes its text to
+    DVDCompare afresh. A search reuses the scan's titles (the worker's `search()` slot, carrying
+    the scan id like a re-match does): no disc rescan. The scan's TheDiscDB hit rides along when
+    it found one; when it did not, the lookup re-runs and the typed title reaches TheDiscDB's
+    title search (below). The search, the ranking, the pairing, the classification and the naming
+    under it are what is new. An empty field re-runs the default matching: the query derives from
+    the disc's label the way a scan's does. A fresh search brings fresh candidates, so the page
+    pick does not survive it: the page combo stands at the combined entry again. A search that
+    finds no work keeps its query in the Movie field for a corrected retry instead of the field
+    falling back to the disc label; a detection ends the pending query, and a fresh scan drops it.
+
+    The report that motivated it also exposed a gap in the search's own fallback: the tail drop
+    stopped at two words, so an edition-laden label whose film's page answers only the bare title
+    found nothing at all. It now drops one word at a time to a single word — with a remainder that
+    is nothing but an article ("The") not searched, so the drop never spends a paced request on
+    every page carrying the article. `tests/test_matcher.py`'s `SearchFallbackTests`,
+    `tests/test_worker_analyze.py`'s `WorkerSearchTests` and `tests/test_selection_wiring.py`'s
+    `SearchButtonTests` cover the shortened searches, the worker's carried query/hit/scan id, the
+    refusals, the button and Enter, the reset pick and the kept query.
+
+    **TheDiscDB title search (2026-12-20).** TheDiscDB lookups were content-addressed — a
+    fingerprint hash, then a title-size probe — so a disc TheDiscDB did not know by content had
+    no TheDiscDB identity at all, and a manual search's typed title never reached it. There is
+    now a third path, and only a third: when both content paths find nothing, the disc's title
+    searches TheDiscDB's item titles — `title: { contains }`, case-insensitive, capped at ten
+    items — with the label-derived text at scan time and the typed text in a manual search. The
+    tail-drop fallback DVDCompare's search uses now serves both: `discinfo.search_attempts`, with
+    the label-to-query derivation beside it (`discinfo.derive_query`, moved out of the matcher
+    into the layer both clients share, since TheDiscDB's client cannot import the matcher). A hit
+    found this way is trusted on pairing alone: ≥2 titles paired on any evidence, or 1 on a
+    single-title disc. The size path's stricter gate — ≥2 *exact byte-size* pairings — would make
+    the path useless for exactly the disc it exists for: a re-rip's titles differ in size from
+    the disc TheDiscDB recorded, so it pairs on duration±1s and a matching playlist instead, and
+    a wrong disc cannot pair two titles that way. The typed text rides `analyze_disc(query=...)`
+    into the lookup; a manual search with no scan hit re-runs the lookup — the fingerprint and
+    size queries are cached from the scan, so the new wire traffic is the title search — and a
+    hit the search finds rides the worker's `_last_precision` into later re-matches.
+    `tests/test_catalog_thediscdb.py`'s `TitleSearchTests` cover the path order, the typed-text
+    precedence, the tail drop and the gate.
+
+    **Punctuation in search queries (2026-12-20).** The Gravity combo's labels — "Gravity:
+    Special Edition" on one disc, "Gravity: Special Edition Bonus" on the other — failed to match
+    on their own while a manual search for the bare "Gravity" worked: `label_key` keeps the colon
+    (only `_`, `-` and `.` separate), and the tail drop splits on whitespace, so every attempt
+    kept the punctuation glued to a word — "GRAVITY: SPECIAL EDITION" down to "GRAVITY:" — and a
+    query carrying punctuation matches no TheDiscDB item title or DVDCompare page. Queries are
+    now cleaned to clean words before the drop runs: apostrophes and quotes drop out and join the
+    word they sat in ("TEST MOVIE'S CUT" → "TEST MOVIES CUT"), every other punctuation run
+    collapses to a single space, an underscore is a word separator, and accented letters survive —
+    a page title may legitimately carry one. A query of nothing but punctuation yields no
+    attempts. The cleaning sits in `discinfo.search_attempts`, so both catalogs' searches and both
+    derived and typed queries are cleaned alike; `tests/test_discinfo.py`'s `SearchAttemptsTests`
+    and `DeriveQueryTests` plus the `SearchFallbackTests` and `TitleSearchTests` cases pin it.
+
 ## Cadence: chunks and Windows checkpoints
 
 Agreed 2026-12-12. The work proceeds in small chunks so each one is tested before
@@ -1458,3 +1516,6 @@ Windows checkpoints per step:
 | Wide-test fixes: grouping, chapters, precision | yes (built 2026-12-19) | re-rip the Street Fighter ISO — the storyboards group's titles pair by chapter count (the evidence cites the image count), the trailers take "Trailers - " prefixes and the other headings name their features ("Heading - feature"), with Settings… → Naming → Grouping toggling grouping (flatten the opt-out) and the trailers prefix beneath it; the prefix drops the redundant trailing "Trailer" (a trailer named only "Trailer" stands as "Trailers" alone) while a flattened or heading-grouped name keeps its word, and the Name field's dropdown shows the grouped names — a pick saves the grouped name and resolves its match — re-seeding when grouping toggles, no re-scan; the combined match keeps the name DVDCompare gave a title TheDiscDB pairs to an unnamed row — the short extra that showed "unnamed" on the combined match now shows its page name — and the decision log's naming settings carry the two grouping keys |
 | Wide-test fixes round two: disputes and grouping | yes (built 2026-12-19) | re-rip the Street Fighter ISO — the disputes land on the titles the corrections kept: the game feature TheDiscDB paired exactly arrives grouped ("2 video games sequences - …") with no dropdown pick, the mispaired 32-second title arrives matched to its true match — the image-only listing its chapter count equals — the disputed feature still among its candidates, and the deleted scene the exact pairing names keeps it while the page's runtime claim is released; the piece under "Archives" keeps the heading's name instead of a "Trailers - " prefix; the outtakes reel classifies as deleted scenes and names plainly |
 | Wide-test fixes round four: group flow | yes (built 2026-12-19) | re-rip the Street Fighter ISO — the two 16-chapter titles arrive on the listings the corrections kept: the mid-archives title on Trading Cards ("Archives - Trading Cards") and the storyboard title on Boardroom ("2 storyboard sequences - Boardroom"), the evidence citing the neighboring titles' groups; the rest of the disc unchanged |
+| Manual search | yes (built 2026-12-20) | scan a disc — type a title into the Movie field and press Enter (or click Search at the row's end): the disc is not rescanned and a TheDiscDB hit the scan found rides along, the status line reports the search and each page fetch, and the titles, names, library folder and combos re-render under the new match with the page combo back at the combined entry; empty the field and search — the default matching re-runs on the label-derived query; search a title the catalog does not know — the query stays in the field for a corrected retry while the rows fall back to the scan alone; an edition-laden label that matches nothing under the two-word floor now reaches its film's bare title on its own |
+| TheDiscDB title search | yes (built 2026-12-20) | scan a disc TheDiscDB does not know by fingerprint or size — a re-rip, say — the lookup now falls through to a title search on the disc's label: when the titles pair enough the evidence carries "TheDiscDB title hit: …" and the names follow the pairing; then with a scan whose TheDiscDB lookup missed, search a typed title — the typed text reaches TheDiscDB's title search, and a hit found that way still rides when a page is pinned afterwards |
+| Punctuation in search queries | yes (built 2026-12-20) | scan the Gravity combo — the labels carry colons ("Gravity: Special Edition", "Gravity: Special Edition Bonus") and now match on their own without a manual search: the search's queries are cleaned to words first, so the tail drop reaches the film's bare title; also type a punctuated title into the Movie field — the cleaning applies to typed text alike |

@@ -1,8 +1,9 @@
 """Selection wiring tests: the Movie row's page combo — the combined-match entry leading, then the
 TheDiscDB entry and the candidate pages — appears only when there is a choice to compare, stands at
 the pick that produced the analysis, and a pick re-matches through the worker (`rematch_requested`)
-rather than editing anything locally. The chain tests run the real analyze_disc against local fakes
-to see the whole pick-to-re-render path at once."""
+rather than editing anything locally; the row's Search button (and Enter in the Movie field) takes
+the field's text to the catalog as a fresh search (`search_requested`). The chain tests run the
+real analyze_disc against local fakes to see the whole pick-to-re-render path at once."""
 
 import os
 import tempfile
@@ -32,7 +33,7 @@ from discpilot.catalog.thediscdb import (
 from discpilot.classify import KEEP, MAIN_FEATURE, TitleAssessment
 from discpilot.discinfo import DiscFacts
 from discpilot.engine.adapter import ScannedTitle
-from discpilot.matcher import CONF_MEDIUM, CONF_HIGH, SOURCE_THEDISCDB, DiscMatch, MatchSelection
+from discpilot.matcher import CONF_MEDIUM, CONF_HIGH, CONF_NONE, SOURCE_THEDISCDB, DiscMatch, MatchSelection
 from discpilot.naming import JELLYFIN, WorkInfo, propose_names
 from discpilot.ui.main_window import _COMBINED_ITEM, _THEDISCDB_ITEM, MainWindow
 
@@ -143,7 +144,7 @@ class _ChainDiscDb(TheDiscDbCatalog):
     def __init__(self, winner: Optional[TheDiscDbMatch] = None):
         self._winner = winner
 
-    def lookup(self, disc: DiscFacts, *, fingerprint=None) -> Tuple[TheDiscDbMatch, ...]:
+    def lookup(self, disc: DiscFacts, *, fingerprint=None, title_query=None) -> Tuple[TheDiscDbMatch, ...]:
         return (self._winner,) if self._winner is not None else ()
 
 
@@ -503,6 +504,93 @@ class SelectionComboTests(_WindowHarness):
         self.assertEqual(self.window.page_combo.itemText(0), "Combined match")
         self.assertEqual(self.window.page_combo.itemText(1), "Some Movie (1999)")
         self.assertEqual(self.window.page_combo.itemText(2), "Another Movie (1999)")
+
+
+class SearchButtonTests(_WindowHarness):
+    """The Movie row's manual search: the Search button (and Enter in the Movie field) takes the
+    field's text to the catalog as a fresh search — `search_requested` carries it, the page pick
+    resets to the combined entry, and a search that finds no work keeps its query in the field for
+    a corrected retry. The worker's own search coverage lives in test_worker_analyze.py."""
+
+    def setUp(self):
+        super().setUp()
+        self.searches: List[str] = []
+        self.window.search_requested.disconnect()
+        self.window.search_requested.connect(self.searches.append)
+
+    def test_the_search_button_stays_disabled_until_a_scan_lands(self):
+        self.assertFalse(self.window.search_button.isEnabled())
+
+    def test_the_search_button_carries_the_field_text(self):
+        self.window._show_titles(_SCANNED)
+        self.window.movie_edit.setText("The Other Movie")
+        self.window.search_button.click()
+        self.assertEqual(self.searches, ["The Other Movie"])
+
+    def test_enter_in_the_movie_field_searches(self):
+        self.window._show_titles(_SCANNED)
+        self.window.movie_edit.setText("The Other Movie")
+        self.window.movie_edit.returnPressed.emit()
+        self.assertEqual(self.searches, ["The Other Movie"])
+
+    def test_an_empty_field_searches_with_no_query(self):
+        # The default matching's query derives from the disc's label; the worker decides that.
+        self.window._show_titles(_SCANNED)
+        self.window.movie_edit.setText("")
+        self.window.search_button.click()
+        self.assertEqual(self.searches, [""])
+
+    def test_a_search_resets_the_page_pick_to_the_combined_entry(self):
+        film = _film(8, "Blu-ray ALL America - Test")
+        self.window._show_titles(_SCANNED)
+        self.window._show_analysis(
+            _analysis(
+                DiscMatch(
+                    query="q",
+                    candidates=_candidates(7, 8),
+                    film=film,
+                    release=film.releases[0],
+                    disc=None,
+                    title_matches=(),
+                    confidence=CONF_MEDIUM,
+                    evidence=(),
+                )
+            )
+        )
+        # A pick from the previous search's list stands; the fresh search brings fresh candidates.
+        self.window.page_combo.setCurrentIndex(2)
+        self.assertIsNotNone(self.window._pick)
+        self.window._set_busy(False)
+        self.window.movie_edit.setText("The Other Movie")
+        self.window.search_button.click()
+        self.assertIsNone(self.window._pick)
+        self.assertEqual(self.searches, ["The Other Movie"])
+
+    def test_a_search_that_finds_no_work_keeps_its_query_in_the_field(self):
+        none_match = DiscMatch(
+            query="The Other Movie",
+            candidates=(),
+            film=None,
+            release=None,
+            disc=None,
+            title_matches=(),
+            confidence=CONF_NONE,
+            evidence=(),
+        )
+        self.window._show_titles(_SCANNED)
+        self.window.movie_edit.setText("The Other Movie")
+        self.window.search_button.click()
+        self.window._show_analysis(replace(_analysis(none_match), work=None))
+        self.assertEqual(self.window.movie_edit.text(), "The Other Movie")
+        self.assertEqual(self.window._search_query, "The Other Movie")
+
+    def test_a_matched_search_seeds_the_field_with_the_work_title(self):
+        self.window._show_titles(_SCANNED)
+        self.window.movie_edit.setText("The Other Movie")
+        self.window.search_button.click()
+        self.window._show_analysis(_analysis())
+        self.assertEqual(self.window.movie_edit.text(), "The Example Movie")
+        self.assertIsNone(self.window._search_query)
 
 
 class ReleaseChainTests(_WindowHarness):

@@ -146,6 +146,51 @@ class EngineWorker(QObject):
         finally:
             self.operation_finished.emit()
 
+    @Slot(str)
+    def search(self, query: str) -> None:
+        """Manual matching: re-run the pipeline with `query` as the film title to search for.
+
+        Unlike a re-match this searches again — a fresh DVDCompare search on the given title —
+        while the scan's own titles ride along: no disc rescan. The scan's TheDiscDB hit rides
+        along when it found one; when it did not, the lookup re-runs and the typed title reaches
+        TheDiscDB's title search — the fingerprint and size queries are cached from the scan, so
+        the new wire traffic is the title search. An empty query falls back to the title derived
+        from the disc's label, re-running the default matching with a fresh search. The scan id
+        carries over so a reused precision candidate's pairings survive; a scan whose analysis
+        never landed still searches, under a fresh id.
+        """
+        if self._last_scan is None:
+            self.operation_failed.emit("scan a source before searching it")
+            # A refused search still ends its operation: the UI waits busy on this one.
+            self.operation_finished.emit()
+            return
+        source, titles = self._last_scan
+        previous = self._last_analysis
+        try:
+            analysis = analyze_disc(
+                source,
+                titles,
+                style=self.naming_style,
+                on_message=self.message_received.emit,
+                on_progress=self.analysis_progress.emit,
+                query=query.strip() or None,
+                # None, not (): with no hit to reuse the lookup runs again, and its title path
+                # searches TheDiscDB for what was typed.
+                precision=(self._last_precision,) if self._last_precision is not None else None,
+                scan_id=previous.facts.scan_id if previous is not None else None,
+            )
+            self._last_analysis = analysis
+            if analysis.match is not None:
+                # A search can find a TheDiscDB hit the scan missed; it must ride into later
+                # re-matches, as the scan's own hit does. A match that never landed keeps the hit
+                # the scan carried.
+                self._last_precision = analysis.match.precision
+            self.analysis_completed.emit(analysis)
+        except Exception as error:
+            self.message_received.emit("search failed: {:s}".format(str(error)))
+        finally:
+            self.operation_finished.emit()
+
     @Slot(object)
     def rip(self, request: RipRequest) -> None:
         try:
