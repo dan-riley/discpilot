@@ -1,8 +1,10 @@
 # Implementation roadmap and decisions
 
-Status: Phases 0–3 complete (Phase 3 closed 2026-12-20) — the program is usable now:
-real discs scan, review, name and rip. Phases 4–5 are the release track. This is a set
-of gates, not a schedule.
+Status: Phases 0–3 complete (Phase 3 closed 2026-12-20) — the program is usable
+now: real discs scan, review, name and rip. The work left is one path to a single
+public release: no interim release, and nothing ships until all of it is done.
+Phases 0–3 remain below as history; the remaining work is grouped by theme under
+"The path to the public release." Gates and groupings, not a schedule.
 
 ## Recommended initial product decisions
 
@@ -143,16 +145,9 @@ opportunistic precision layer, TMDb stays optional.
 a misleading accepted name or selection; manual naming remains usable without
 external catalog access.
 
-## Open decisions for the release track
+## Decisions settled along the way
 
-The program is usable now — Phases 0–3 are complete: real discs scan, review,
-name and rip. Phases 4 and 5 are the release track, and one decision still
-shapes both:
-
-- Which exact stock-GUI controls are essential for the first release? Phase 4's
-  parity checklist starts here; the naming workflow is in, the rest is open.
-
-Resolved since this list was written — naming details and rationale in
+Product and naming details settled as the program was built — rationale in
 `docs/auto-naming-plan.md` (closed 2026-12-20):
 
 - **Naming results that matter most:** movies first, TV episodes second.
@@ -169,24 +164,306 @@ Resolved since this list was written — naming details and rationale in
 - **MakeMKV versions:** focused on 1.18.4 until the v2.0/2.1 issues are resolved,
   expecting newer versions to work anyway (decision 2026-12-20).
 
-## Phase 4: expert feature parity
+## The path to the public release
 
-Prioritize by importance and engine support:
+Phases 0–3 are done and the program is usable; everything still to do is one path
+to a single public release. There is no interim release — nothing ships until all
+of it is done, so every item below gates that release.
 
-1. Drive actions and source types.
-2. Rich title/track properties and profile support.
-3. Backup workflow.
-4. Engine settings and settings persistence.
-5. Advanced conveniences such as default selection and output-name templates.
+The themes group the work; they are not a strict sequence, and most items are
+independent of each other. A few dependencies are worth naming:
 
-For each feature, first prove the library API and real-engine behavior, then
-implement its UI. Preserve an explicit unsupported state for features the
-engine does not expose.
+- The scraper's parser fix feeds the Easter-egg notes, commentary naming, and the
+  work-level edition data the cut and play-all preferences want.
+- TV episodes wait on TMDb enrichment for the episode runtimes no disc-level
+  source carries.
+- Catalog-source merging gets designed when the review UI exists to show its
+  defaults and alternatives.
+- Release and packaging comes last: its clean-system and real-disc tests run
+  against the finished program.
 
-**Exit:** the agreed parity checklist is complete, with every exposed control
-tested and documented.
+Stock-GUI parity is whatever these themes name — the progress detail, drive
+actions and source types, rich title/track properties and profiles, backup, and
+engine settings — plus anything later added to them. Within a theme, the smaller
+items are good entry points.
 
-## Phase 5: release hardening
+### Review UI and polish
+
+The review screen is where every disc is inspected; these shape how it feels, reads, and behaves.
+
+#### Modernize the UI
+
+A general pass to bring the interface up to a current look — spacing, typography, colors, and control
+styling. The items below are concrete pieces of it; this is the umbrella.
+
+#### Telling keep from review in the check state
+
+The analysis sets each row's check state to its recommendation, but the checkbox is binary: keep and
+review titles both arrive checked. The fix is to color-code them in the tree — keep and review in
+distinct colors — so they can be told apart at a glance; the Recommendation stays visible in the
+details pane meanwhile.
+
+#### Progress bar: consistent height
+
+The progress bar's height is inconsistent — sometimes a full bar, sometimes a thin line. Render it at
+one consistent height.
+
+#### Progress bar: read speed, ETA, and per-track progress
+
+Surface stock-MakeMKV-style progress detail: read speed, estimated time to finish, and progress for
+both the individual track and the whole rip. Stock-GUI behavior — parity work, so like everything
+else on this path it is release-essential.
+
+#### Dim non-matched titles
+
+Dim titles that matched no catalog entry, so matched and unmatched read apart at a glance in the tree.
+
+#### Navigate the UI while ripping
+
+Keep the interface navigable during a rip — browsing titles and the details pane should not be
+blocked while a job runs.
+
+#### Expand a title's second level on expand
+
+Expanding a title should also expand its second level — the tracks and derived streams (DTS cores,
+forced subtitles) one level deeper — so they show without a second click.
+
+#### Name field: replace vs append on click
+
+Decide the Name field's click behavior: select the whole value so a keystroke replaces it, or place
+the caret to append. Open question — pick one and make it consistent.
+
+#### Bigger "Rip Selected" button
+
+Make the primary "Rip Selected" action more prominent; it is the commit action and should read as one.
+
+#### Details pane: drop alternating row colors
+
+Reconsider alternating row colors in the details pane; a flat background may read cleaner. Open
+question.
+
+#### Details pane: show and edit the classification
+
+Surface each title's classification — feature, trailer, behind-the-scenes, and so on — in the details
+pane, and allow editing it, so the review shows what each title is and a wrong classification can be
+corrected.
+
+#### Details pane: edit the output filename
+
+Let the output filename be edited directly in the details pane, distinct from the title's Name
+(metadata). The Name field is today's review surface; a direct filename edit lets the user set the
+exact file to be written.
+
+#### Remembering the window size
+
+The window should come back the size the user left it, not the build's default: save the size (and
+position) with the other settings on close and restore it at startup. Until then the window opens at
+its default size and content is capped or wraps — combos, the status line and the title tree — so
+nothing expands it on its own between launches.
+
+### Naming, grouping, and selection
+
+The smaller naming and path fixes, plus the grouping and preference work that shapes how titles are
+named and selected.
+
+#### Audio track auto-renaming
+
+Give audio tracks descriptive default names from their codec and format — DTS-HD MA, TrueHD Atmos,
+and the like — rather than bare codec labels, so the tree and the output read clearly.
+
+#### Consistent slashes in paths
+
+Normalize path separators so output paths use one consistent slash style across platforms, with no
+mixed `/` and `\`.
+
+#### Fix concatenated release titles
+
+A release/disc title can come back with its edition run into the studio with no separator — a Street
+Fighter release reads "Blu-ray ALL America - Universal PicturesExtreme Edition" instead of "…Universal
+Pictures Extreme Edition" — when the release carries an edition with a special title. Split the release
+title so the studio and edition parts are cleanly separated. This is a disc-title/edition concern
+rather than the movie's cut edition, though the two can be related.
+
+#### Special characters in DVDCompare names
+
+Handle special characters and punctuation in catalog-supplied (DVDCompare) names cleanly, so they
+neither break filenames nor read awkwardly. Builds on the punctuation cleaning already in the search
+paths.
+
+#### Smart grouping
+
+Grouping today follows the page's own headings: a feature listed under a runtime-less heading is
+named after it ("Heading - feature"), and trailers take the "Trailers - " prefix (2026-12-19,
+`auto-naming-plan.md` step 12). The next step is analyzing the names themselves to create groups the
+page does not carry — clustering the leftovers by what they are called, or promoting a recurring
+authoring-name prefix into a group — so a disc whose page lists nothing under headings still files
+its extras the way the user shelves them. Design it against the decision log's records: the proposals
+against the user's final names are exactly the material that shows which groups a real library wants.
+
+#### Cut and play-all preferences
+
+Selection preferences the review UI does not yet carry. Which to auto-select between a play-all and
+its individual pieces — the leaning default is the play-all when it runs under ~10-15 minutes and the
+parts above that, disc-dependent, which is why it is a setting. Which cut to prefer: theatrical,
+extended, director's, or all — DiscPilot should not silently drop a cut the user wants. The
+work-level edition, which `WorkInfo.edition` does not carry yet: release selection ranks editions by
+their listings' runtimes rather than by name, and the sources to investigate are TheDiscDB's item
+data, TMDb, and dvdcompare-scraper — the last likely needing the scraper's parser fix, since
+release-header and `Notes:` lines do not enter the model today. Surfacing the play-all ↔ piece linkage
+through the segment map belongs here too. The behavior is already honest — play-alls and competing
+cuts stay in review, never dropped — so this is preference polish, not correctness (decision
+2026-12-20).
+
+#### Default selection and output-name templates
+
+The parity work's convenience items: what the review selects by default when it
+opens, and output-name templates — the Jellyfin, Kodi, and Plex presets plus a
+custom template from the settled naming decisions — so a rip lands named the way
+the user's media library expects. Default selection builds on the cut and
+play-all preferences above.
+
+### Engine, settings, and maintenance
+
+The engine-capability parity work — drive actions, source types, rich properties
+and profiles, backup, engine settings — plus how DiscPilot's settings relate to
+MakeMKV's, and the housekeeping around them. For each engine feature, first prove
+the library API and real-engine behavior, then implement its UI, preserving an
+explicit unsupported state for features the engine does not expose; the theme is
+done when every item below is built with its controls tested.
+
+#### Drive actions and source types
+
+Drive actions — eject and close — and scanning from sources beyond the physical
+disc: file and ISO. The product-decisions table still weighs whether file/ISO
+sources are MVP or later; this item is where that question lands.
+
+#### Rich title/track properties and profile support
+
+Surface the engine's richer title and track properties in the review, and support
+MakeMKV profiles, so the review can show what the stock GUI shows and profile
+track choices can be honored.
+
+#### Backup workflow
+
+The stock GUI's backup mode — make a decrypted copy of the disc rather than
+select titles — as a second mode alongside ripping.
+
+#### Engine settings and settings persistence
+
+Which engine settings DiscPilot exposes, and how its own settings persist between
+sessions. The foundation the override and custom-settings items below build on,
+and what the review theme's window-size item waits for.
+
+#### Overriding MakeMKV settings
+
+DiscPilot settings options that override MakeMKV's own settings for the session — passed where the
+engine supports a per-session setting, never written to the user's `settings.conf`. The first knob is
+the scan's minimum title length: the adapter opens the session without `min_length`
+(`engine/adapter.py`), inheriting the user's `dvd_MinimumTitleLength` — the 30s default hides real
+titles (2026-12-14 Windows pass; 20s revealed them), and guiserver's `Session.open` already carries a
+per-session floor that is never saved. The other direction is on record too: raising the floor skips a
+title that makes engine 1.18.4 loop. Pairs with the engine-settings item above. (Decision 2026-12-20.)
+
+#### Fully custom settings instead of inheriting from MakeMKV
+
+The broader direction behind the per-session overrides above: give DiscPilot its own settings model
+rather than inheriting MakeMKV's. Decide how much DiscPilot should own versus mirror, and keep the
+user's `settings.conf` untouched. Pairs with the override item and the engine-settings item above.
+
+#### Routine cache clearing
+
+A way to clear the catalog cache the matching relies on — the DVDCompare and TheDiscDB lookups — on
+demand or on a schedule, so a stale cache does not keep returning old matches.
+
+### Matching, catalog, and sources
+
+The larger matching and catalog features: disc and set identity, how sources are combined, and the
+scraper/parser decisions underneath.
+
+#### Isolating a set to one disc
+
+A 2026-12-20 rip log from a two-disc set's film disc shows the leak: several titles matched from disc
+2's material — the sibling cross-fill pairs titles against sibling discs' features ("8 title(s)
+matched from sibling discs of the page — features the chosen disc does not list"), and grouped
+features split in from other releases of the film. The rescue is deliberate, since a disc's own
+listing can omit features it really carries, but it lets one disc's content stand in for another's,
+and every such match is a chance to name a title with the wrong disc's extra.
+
+The decision: once a disc is placed in a set, confine matching to that disc's own catalog entries in
+both sources — DVDCompare's release/disc listing and TheDiscDB's pairing — so a disc's rows only ever
+answer for that disc. Whether the sibling rescue survives in demoted form (cross-disc matches marked
+as such and ranked below the disc's own) or is dropped for isolation is the question to settle
+against the decision log: its records show which cross-disc matches a rip actually kept.
+
+#### Linking a disc across sessions
+
+Deferred from `auto-naming-plan.md` step 8 (decision 2026-12-20), the plan's last unbuilt step. A
+combo pack is usually two physical discs, so the Blu-ray is often ripped in a later session, and
+nothing ties it to the 4K work except DiscPilot recognizing the link — spotting an existing rip of the
+same film in the output folder, or keeping a local record of discs already processed — and matching
+the new disc to the same film page and release. Automatic where the evidence is clear, with the user
+always able to switch format or release by hand. The deferral rests on the search paths built
+2026-12-19/20 — the TheDiscDB title search, the tail drop, manual search, punctuation cleaning — which
+already let a combo's second disc find the same film page from its own label; what remains is the tie
+that saves the user a manual search on discs whose labels differ.
+
+#### Fingerprinting ISO images
+
+The content-hash fingerprint walks an on-disk folder layout, so it cannot fingerprint an un-ripped
+`.iso` directly — there is no filesystem to traverse. MakeMKV reads ISOs natively, so scanning and
+matching are unaffected; only TheDiscDB's exact-identity path loses ISO discs. The lookups' fallbacks
+cover them meanwhile: the title-size probe, and the title-search path built 2026-12-20. Fingerprinting
+an ISO would mean mounting or parsing the image — deferred from the naming plan at close (2026-12-20).
+
+#### Choosing and merging catalog sources
+
+Once more than one catalog can answer (DVDCompare, TheDiscDB, TMDb), how they are combined becomes a
+user-facing decision:
+
+- An option to enable/disable each source, all on by default.
+- An option to pin which source carries a match — e.g. prefer a particular DVDCompare disc
+  type/release, or TheDiscDB when it has a fingerprint match.
+- A merged mode that queries all enabled sources and, per title, defaults to the answer the sources
+  agree on most (a majority), while still surfacing the alternatives so the user can override. The
+  review UI is where the default and the alternatives are shown.
+
+How this should look in the UI is still open; design it when the review UI is built.
+
+#### TMDb enrichment
+
+Canonical title, year, overview and the tmdb/imdb/tvdb ids for naming tags. Needs a user-supplied key
+— the settings dialog's Metadata tab already carries the field — and the app must be fully usable
+without one. DVDCompare and TheDiscDB cover the everyday needs; TMDb is enrichment, which is why it
+stayed unbuilt through the naming plan.
+
+#### TV episodes
+
+The naming work is movies-first; TV episodes are second (the plan's scope decision). When it starts:
+episode classification and naming, the custom template, and the `episode_code_style` already carried
+on the style record but unused — plus episode runtimes from TMDb for discs no disc-level source knows.
+
+#### Surfacing Easter-egg notes
+
+Easter eggs are content DiscPilot keeps, but DVDCompare pages usually bury them in an `Easter eggs:`
+/ `Notes:` section the scraper does not parse (gaps surveyed in `auto-naming-plan.md`), and whether
+TheDiscDB labels them is unknown. Surfacing them likely means patching or forking `dvdcompare-scraper`
+— a parser decision rather than a classification rule; until then the clutter regex must not guess at
+easter-egg names, and easter-egg titles reach DiscPilot only through whatever a match does name.
+
+#### The scraper's parser gaps
+
+Two confirmed gaps in `dvdcompare-scraper`'s parser, both with honest interim behavior on record
+(decision 2026-12-14 in `auto-naming-plan.md`). Only the "Extras:" section enters the model, so a
+commentary sitting solely in the standalone `Commentaries:` section is lost — commentary naming waits
+on this. And a multi-runtime entry ("(2:43 + 18:15)") parses to no runtime, leaving its part titles
+unmatched — the fix should expose a parts list, not a sum or a first-part pick. The fix is additive:
+parse every labeled section and expose the `+`-joined runtimes as parts. The Easter-egg notes item
+above is the same decision — patch, fork, or upstream PR, eventually.
+
+### Release and packaging
+
+The last theme — it gates on everything above, because its tests run against the
+finished program. From the old Phase 5 (release hardening):
 
 - Package and install on clean Windows 10/11 systems with MakeMKV installed
   separately.
@@ -199,141 +476,3 @@ tested and documented.
   synthetic-tested only — and against a disc TheDiscDB does not know by content, to
   exercise the title-search path.
 - Publish a compatibility statement based on the real-engine test matrix.
-
-## Future scope: choosing and merging catalog sources
-
-Once more than one catalog can answer (DVDCompare, TheDiscDB, TMDb), how they are combined
-becomes a user-facing decision:
-
-- An option to enable/disable each source, all on by default.
-- An option to pin which source carries a match — e.g. prefer a particular DVDCompare
-  disc type/release, or TheDiscDB when it has a fingerprint match.
-- A merged mode that queries all enabled sources and, per title, defaults to the answer
-  the sources agree on most (a majority), while still surfacing the alternatives so the
-  user can override. The review UI is where the default and the alternatives are shown.
-
-How this should look in the UI is still open; design it when the review UI is built.
-
-## Future scope: surfacing Easter-egg notes
-
-Easter eggs are content DiscPilot keeps, but DVDCompare pages usually bury them in an
-`Easter eggs:` / `Notes:` section the scraper does not parse (gaps surveyed in
-`auto-naming-plan.md`), and whether TheDiscDB labels them is unknown. Surfacing them likely
-means patching or forking `dvdcompare-scraper` — a parser decision rather than a
-classification rule; until then the clutter regex must not guess at easter-egg names, and
-easter-egg titles reach DiscPilot only through whatever a match does name.
-
-## Future scope: remembering the window size
-
-The window should come back the size the user left it, not the build's default: save the
-size (and position) with the other settings on close and restore it at startup. Until then
-the window opens at its default size and content is capped or wraps — combos, the status
-line and the title tree — so nothing expands it on its own between launches.
-
-## Future scope: smart grouping
-
-Grouping today follows the page's own headings: a feature listed under a runtime-less
-heading is named after it ("Heading - feature"), and trailers take the "Trailers - "
-prefix (2026-12-19, `auto-naming-plan.md` step 12). The next step is analyzing the names
-themselves to create groups the page does not carry — clustering the leftovers by what
-they are called, or promoting a recurring authoring-name prefix into a group — so a disc
-whose page lists nothing under headings still files its extras the way the user shelves
-them. Design it against the decision log's records: the proposals against the user's
-final names are exactly the material that shows which groups a real library wants.
-
-## Future scope: isolating a set to one disc
-
-A 2026-12-20 rip log from a two-disc set's film disc shows the leak: several titles
-matched from disc 2's material — the sibling cross-fill pairs titles against sibling
-discs' features ("8 title(s) matched from sibling discs of the page — features the
-chosen disc does not list"), and grouped features split in from other releases of the
-film. The rescue is deliberate, since a disc's own listing can omit features it really
-carries, but it lets one disc's content stand in for another's, and every such match is
-a chance to name a title with the wrong disc's extra.
-
-The decision: once a disc is placed in a set, confine matching to that disc's own
-catalog entries in both sources — DVDCompare's release/disc listing and TheDiscDB's
-pairing — so a disc's rows only ever answer for that disc. Whether the sibling rescue
-survives in demoted form (cross-disc matches marked as such and ranked below the disc's
-own) or is dropped for isolation is the question to settle against the decision log:
-its records show which cross-disc matches a rip actually kept.
-
-## Future scope: linking a disc across sessions
-
-Deferred from `auto-naming-plan.md` step 8 (decision 2026-12-20), the plan's last
-unbuilt step. A combo pack is usually two physical discs, so the Blu-ray is often ripped
-in a later session, and nothing ties it to the 4K work except DiscPilot recognizing the
-link — spotting an existing rip of the same film in the output folder, or keeping a local
-record of discs already processed — and matching the new disc to the same film page and
-release. Automatic where the evidence is clear, with the user always able to switch
-format or release by hand. The deferral rests on the search paths built 2026-12-19/20 —
-the TheDiscDB title search, the tail drop, manual search, punctuation cleaning — which
-already let a combo's second disc find the same film page from its own label; what remains
-is the tie that saves the user a manual search on discs whose labels differ.
-
-## Future scope: fingerprinting ISO images
-
-The content-hash fingerprint walks an on-disk folder layout, so it cannot fingerprint an
-un-ripped `.iso` directly — there is no filesystem to traverse. MakeMKV reads ISOs
-natively, so scanning and matching are unaffected; only TheDiscDB's exact-identity path
-loses ISO discs. The lookups' fallbacks cover them meanwhile: the title-size probe, and
-the title-search path built 2026-12-20. Fingerprinting an ISO would mean mounting or
-parsing the image — deferred from the naming plan at close (2026-12-20).
-
-## Future scope: overriding MakeMKV settings
-
-DiscPilot settings options that override MakeMKV's own settings for the session — passed
-where the engine supports a per-session setting, never written to the user's
-`settings.conf`. The first knob is the scan's minimum title length: the adapter opens the
-session without `min_length` (`engine/adapter.py`), inheriting the user's
-`dvd_MinimumTitleLength` — the 30s default hides real titles (2026-12-14 Windows pass;
-20s revealed them), and guiserver's `Session.open` already carries a per-session floor
-that is never saved. The other direction is on record too: raising the floor skips a title
-that makes engine 1.18.4 loop. Pairs with Phase 4's engine-settings item. (Decision
-2026-12-20.)
-
-## Future scope: cut and play-all preferences
-
-Selection preferences the review UI does not yet carry. Which to auto-select between a
-play-all and its individual pieces — the leaning default is the play-all when it runs under
-~10-15 minutes and the parts above that, disc-dependent, which is why it is a setting.
-Which cut to prefer: theatrical, extended, director's, or all — DiscPilot should not
-silently drop a cut the user wants. The work-level edition, which `WorkInfo.edition` does
-not carry yet: release selection ranks editions by their listings' runtimes rather than by
-name, and the sources to investigate are TheDiscDB's item data, TMDb, and
-dvdcompare-scraper — the last likely needing the parser fix above, since release-header and
-`Notes:` lines do not enter the model today. Surfacing the play-all ↔ piece linkage through
-the segment map belongs here too. The behavior is already honest — play-alls and competing
-cuts stay in review, never dropped — so this is preference polish, not correctness
-(decision 2026-12-20).
-
-## Future scope: TV episodes
-
-The naming work is movies-first; TV episodes are second (the plan's scope decision). When
-it starts: episode classification and naming, the custom template, and the
-`episode_code_style` already carried on the style record but unused — plus episode runtimes
-from TMDb for discs no disc-level source knows.
-
-## Future scope: TMDb enrichment
-
-Canonical title, year, overview and the tmdb/imdb/tvdb ids for naming tags. Needs a
-user-supplied key — the settings dialog's Metadata tab already carries the field — and the
-app must be fully usable without one. DVDCompare and TheDiscDB cover the everyday needs;
-TMDb is enrichment, which is why it stayed unbuilt through the naming plan.
-
-## Future scope: the scraper's parser gaps
-
-Two confirmed gaps in `dvdcompare-scraper`'s parser, both with honest interim behavior on
-record (decision 2026-12-14 in `auto-naming-plan.md`). Only the "Extras:" section enters
-the model, so a commentary sitting solely in the standalone `Commentaries:` section is
-lost — commentary naming waits on this. And a multi-runtime entry ("(2:43 + 18:15)")
-parses to no runtime, leaving its part titles unmatched — the fix should expose a parts
-list, not a sum or a first-part pick. The fix is additive: parse every labeled section and
-expose the `+`-joined runtimes as parts. The Easter-egg notes item above is the same
-decision — patch, fork, or upstream PR, eventually.
-
-## Future scope: telling keep from review in the check state
-
-The analysis sets each row's check state to its recommendation, but the checkbox is binary:
-keep and review titles both arrive checked. Telling them apart in the tree is future UI
-polish; the Recommendation stays visible in the details pane meanwhile.
