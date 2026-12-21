@@ -1,6 +1,8 @@
 # Implementation roadmap and decisions
 
-Status: proposed sequence. This is a set of gates, not a schedule.
+Status: Phases 0–3 complete (Phase 3 closed 2026-12-20) — the program is usable now:
+real discs scan, review, name and rip. Phases 4–5 are the release track. This is a set
+of gates, not a schedule.
 
 ## Recommended initial product decisions
 
@@ -8,7 +10,7 @@ Status: proposed sequence. This is a set of gates, not a schedule.
 |---|---|---|
 | Platform | Windows 10/11 first | Whether another platform is a near-term requirement |
 | UI | Python + PySide6; current prototype uses Qt Widgets | Compare a designed Widgets/QML prototype and a clean Windows package before committing to the UI approach |
-| Engine | External MakeMKV install; separate `makemkvcon-guiserver` package | Exact MakeMKV versions to support |
+| Engine | External MakeMKV install; separate `makemkvcon-guiserver` package | Decided 2026-12-20 — focused on 1.18.4 until the v2.0/2.1 issues resolve; newer versions expected to work |
 | Scan/rip behavior | One scan, user review, selected titles saved together | Whether file/ISO sources are MVP or later |
 | Naming | First-party analysis, matching, selection, and naming rules | Decided 2026-12-13 — DVDCompare + TheDiscDB sources, Jellyfin/Kodi/Plex + custom conventions; see `docs/auto-naming-plan.md` |
 | Multi-drive | One active disc/session in the first release | Whether queued multi-drive support is a launch requirement |
@@ -18,27 +20,34 @@ Status: proposed sequence. This is a set of gates, not a schedule.
 These are defaults to keep design moving, not commitments made on the user's
 behalf.
 
-## Immediate follow-ups from the first Windows test
+## Immediate follow-ups from the first Windows test — all done
 
-These are observed issues to fix before calling multi-title ripping and Windows
-launch ready:
+These were observed issues to fix before calling multi-title ripping and Windows
+launch ready; all three confirmed (2026-12-20):
 
 1. **Unique, editable output names.** Multiple scanned titles can have the same
    default output filename, so the engine rejects a multi-title rip. Add
    per-title filename review/editing or unique proposals, and validate
    collisions before starting the job. Verify that at least two selected
-   titles produce distinct files in one rip.
+   titles produce distinct files in one rip. **Done 2026-12-18** — proposals
+   dedupe by title number within a folder, the Name field is the review
+   surface, and the rip files under the wired names
+   (`docs/auto-naming-plan.md` step 12).
 2. **Windowed Windows launch.** The portable build now uses PyInstaller's
    windowed mode and launches directly through `DiscPilot.exe`. Verify on
    Windows that no console remains open and that startup failures are
-   diagnosable.
+   diagnosable. **Done** — confirmed working 2026-12-20.
 3. **Measure the portable release.** Do not package the development or Conda
    environment as the application. Build the Windows ZIP from the declared
    environment, measure its size, and test extraction and launch on a clean
    Windows system. Portable builds keep their data — settings and the catalog
    cache — in `data/` next to the executable, so the folder is the whole app.
+   **Done** — confirmed working 2026-12-20.
 
 ## Phase 0: confirm scope and technical feasibility
+
+**Complete** — the capability table and real-engine verification live in
+`docs/engine-integration.md`; item 4's catalog decision resolved 2026-12-13.
 
 1. Agree on the initial platform, supported MakeMKV version range, and essential
    stock-GUI features.
@@ -57,6 +66,9 @@ launch ready:
 assumption about the unpublished protocol.
 
 ## Phase 1: harden the reusable engine API
+
+**Complete** — the engine operations are the bundled `makemkvcon-guiserver`
+submodule's public API; `docs/engine-integration.md` records what is verified.
 
 Do not grow the GUI around private protocol details. Add only the
 `makemkvcon-guiserver` public operations needed by the agreed MVP, with focused
@@ -77,6 +89,9 @@ real-engine validation until it has been run.
 into session internals or silently accepting default answers.
 
 ## Phase 2: usable end-to-end vertical slice
+
+**Complete** — real discs scan, review and rip end to end; Phase 3's naming work
+builds on this slice.
 
 Implement the minimum complete flow:
 
@@ -106,6 +121,9 @@ titles ripped together without restarting the scan.
 
 ## Phase 3: integrated disc analysis and naming
 
+**Complete 2026-12-20** — `docs/auto-naming-plan.md` is closed; its Closure section
+records the evidence, the settled questions, and where the deferred scope went.
+
 Implementation detail lives in `docs/auto-naming-plan.md`; its catalog decision is
 resolved (2026-12-13): DVDCompare via `dvdcompare-scraper` is required, TheDiscDB is an
 opportunistic precision layer, TMDb stays optional.
@@ -124,6 +142,32 @@ opportunistic precision layer, TMDb stays optional.
 **Exit:** an uncertain match or unavailable data source cannot silently produce
 a misleading accepted name or selection; manual naming remains usable without
 external catalog access.
+
+## Open decisions for the release track
+
+The program is usable now — Phases 0–3 are complete: real discs scan, review,
+name and rip. Phases 4 and 5 are the release track, and one decision still
+shapes both:
+
+- Which exact stock-GUI controls are essential for the first release? Phase 4's
+  parity checklist starts here; the naming workflow is in, the rest is open.
+
+Resolved since this list was written — naming details and rationale in
+`docs/auto-naming-plan.md` (closed 2026-12-20):
+
+- **Naming results that matter most:** movies first, TV episodes second.
+- **Output conventions:** presets for Jellyfin, Kodi, Plex plus a custom template;
+  Jellyfin/Kodi are the primary targets.
+- **External catalog:** required — DVDCompare via `dvdcompare-scraper` (decision
+  2026-12-13), with TheDiscDB as an opportunistic precision layer and TMDb optional
+  later.
+- **Review-before-rip:** propose, never auto-apply; no automatic ripping until the
+  matching source, confidence policy, and failure/recovery behavior have been
+  validated.
+- **Install shape:** the zip-based portable build only — no full exe installer
+  (decision 2026-12-20); the portable build is measured and clean-system tested.
+- **MakeMKV versions:** focused on 1.18.4 until the v2.0/2.1 issues are resolved,
+  expecting newer versions to work anyway (decision 2026-12-20).
 
 ## Phase 4: expert feature parity
 
@@ -151,26 +195,10 @@ tested and documented.
 - Include required third-party notices and license information.
 - Test logs and crash reports for accidental inclusion of credentials or
   unrelated personal data.
+- Run the naming pipeline against a real older DVD — the VIDEO_TS fingerprint path is
+  synthetic-tested only — and against a disc TheDiscDB does not know by content, to
+  exercise the title-search path.
 - Publish a compatibility statement based on the real-engine test matrix.
-
-## Decisions to revisit before implementation
-
-- Which exact stock-GUI controls are essential for the first release?
-- Which MakeMKV versions and media/source types will be supported initially?
-- Is an installer/portable build expected for the first public release?
-
-Resolved since this list was written (details and rationale in
-`docs/auto-naming-plan.md`):
-
-- **Naming results that matter most:** movies first, TV episodes second.
-- **Output conventions:** presets for Jellyfin, Kodi, Plex plus a custom template;
-  Jellyfin/Kodi are the primary targets.
-- **External catalog:** required — DVDCompare via `dvdcompare-scraper` (decision
-  2026-12-13), with TheDiscDB as an opportunistic precision layer and TMDb optional
-  later.
-- **Review-before-rip:** propose, never auto-apply; no automatic ripping until the
-  matching source, confidence policy, and failure/recovery behavior have been
-  validated.
 
 ## Future scope: choosing and merging catalog sources
 
@@ -229,3 +257,83 @@ pairing — so a disc's rows only ever answer for that disc. Whether the sibling
 survives in demoted form (cross-disc matches marked as such and ranked below the disc's
 own) or is dropped for isolation is the question to settle against the decision log:
 its records show which cross-disc matches a rip actually kept.
+
+## Future scope: linking a disc across sessions
+
+Deferred from `auto-naming-plan.md` step 8 (decision 2026-12-20), the plan's last
+unbuilt step. A combo pack is usually two physical discs, so the Blu-ray is often ripped
+in a later session, and nothing ties it to the 4K work except DiscPilot recognizing the
+link — spotting an existing rip of the same film in the output folder, or keeping a local
+record of discs already processed — and matching the new disc to the same film page and
+release. Automatic where the evidence is clear, with the user always able to switch
+format or release by hand. The deferral rests on the search paths built 2026-12-19/20 —
+the TheDiscDB title search, the tail drop, manual search, punctuation cleaning — which
+already let a combo's second disc find the same film page from its own label; what remains
+is the tie that saves the user a manual search on discs whose labels differ.
+
+## Future scope: fingerprinting ISO images
+
+The content-hash fingerprint walks an on-disk folder layout, so it cannot fingerprint an
+un-ripped `.iso` directly — there is no filesystem to traverse. MakeMKV reads ISOs
+natively, so scanning and matching are unaffected; only TheDiscDB's exact-identity path
+loses ISO discs. The lookups' fallbacks cover them meanwhile: the title-size probe, and
+the title-search path built 2026-12-20. Fingerprinting an ISO would mean mounting or
+parsing the image — deferred from the naming plan at close (2026-12-20).
+
+## Future scope: overriding MakeMKV settings
+
+DiscPilot settings options that override MakeMKV's own settings for the session — passed
+where the engine supports a per-session setting, never written to the user's
+`settings.conf`. The first knob is the scan's minimum title length: the adapter opens the
+session without `min_length` (`engine/adapter.py`), inheriting the user's
+`dvd_MinimumTitleLength` — the 30s default hides real titles (2026-12-14 Windows pass;
+20s revealed them), and guiserver's `Session.open` already carries a per-session floor
+that is never saved. The other direction is on record too: raising the floor skips a title
+that makes engine 1.18.4 loop. Pairs with Phase 4's engine-settings item. (Decision
+2026-12-20.)
+
+## Future scope: cut and play-all preferences
+
+Selection preferences the review UI does not yet carry. Which to auto-select between a
+play-all and its individual pieces — the leaning default is the play-all when it runs under
+~10-15 minutes and the parts above that, disc-dependent, which is why it is a setting.
+Which cut to prefer: theatrical, extended, director's, or all — DiscPilot should not
+silently drop a cut the user wants. The work-level edition, which `WorkInfo.edition` does
+not carry yet: release selection ranks editions by their listings' runtimes rather than by
+name, and the sources to investigate are TheDiscDB's item data, TMDb, and
+dvdcompare-scraper — the last likely needing the parser fix above, since release-header and
+`Notes:` lines do not enter the model today. Surfacing the play-all ↔ piece linkage through
+the segment map belongs here too. The behavior is already honest — play-alls and competing
+cuts stay in review, never dropped — so this is preference polish, not correctness
+(decision 2026-12-20).
+
+## Future scope: TV episodes
+
+The naming work is movies-first; TV episodes are second (the plan's scope decision). When
+it starts: episode classification and naming, the custom template, and the
+`episode_code_style` already carried on the style record but unused — plus episode runtimes
+from TMDb for discs no disc-level source knows.
+
+## Future scope: TMDb enrichment
+
+Canonical title, year, overview and the tmdb/imdb/tvdb ids for naming tags. Needs a
+user-supplied key — the settings dialog's Metadata tab already carries the field — and the
+app must be fully usable without one. DVDCompare and TheDiscDB cover the everyday needs;
+TMDb is enrichment, which is why it stayed unbuilt through the naming plan.
+
+## Future scope: the scraper's parser gaps
+
+Two confirmed gaps in `dvdcompare-scraper`'s parser, both with honest interim behavior on
+record (decision 2026-12-14 in `auto-naming-plan.md`). Only the "Extras:" section enters
+the model, so a commentary sitting solely in the standalone `Commentaries:` section is
+lost — commentary naming waits on this. And a multi-runtime entry ("(2:43 + 18:15)")
+parses to no runtime, leaving its part titles unmatched — the fix should expose a parts
+list, not a sum or a first-part pick. The fix is additive: parse every labeled section and
+expose the `+`-joined runtimes as parts. The Easter-egg notes item above is the same
+decision — patch, fork, or upstream PR, eventually.
+
+## Future scope: telling keep from review in the check state
+
+The analysis sets each row's check state to its recommendation, but the checkbox is binary:
+keep and review titles both arrive checked. Telling them apart in the tree is future UI
+polish; the Recommendation stays visible in the details pane meanwhile.

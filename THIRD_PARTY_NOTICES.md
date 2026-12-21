@@ -97,16 +97,18 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Adapted Files
+### Files Informed by Riplex
 
-The following files in DiscPilot contain code adapted from Riplex:
-- `src/discpilot/analysis/matcher.py`
-- `src/discpilot/metadata/tmdb.py`
-- `src/discpilot/metadata/dvdcompare.py`
+Riplex is a design reference and no Riplex source is vendored or copied into DiscPilot. The design
+influences informed these first-party files:
 
-The `src/discpilot/domain/` package (not yet created) will hold data models
-informed by Riplex's model structure. When files are added there, list them in
-this section.
+- `src/discpilot/classify.py` — the duplicate rule follows the thresholds
+  Riplex documents (same resolution, identical byte size, runtimes within a
+  small slack); the code is a first-party implementation
+- `src/discpilot/matcher.py` — the runtime-based matching strategy and the
+  multi-pass funnel
+- `src/discpilot/catalog/` — the source-interface and cache shape; the
+  DVDCompare adapter is covered by section 6
 
 ---
 
@@ -159,7 +161,9 @@ MakeMKV is NOT included in DiscPilot. Users must:
 **Website:** https://www.themoviedb.org/
 **API Documentation:** https://developers.themoviedb.org/3
 
-DiscPilot uses the TMDb API to retrieve movie and TV show metadata.
+DiscPilot will use the TMDb API as optional enrichment — canonical title, year,
+overview and ids for naming tags. No TMDb call is made today: the settings dialog's
+Metadata tab already carries the optional key field, and the app is fully usable without one.
 
 This product uses the TMDb API but is not endorsed or certified by TMDb.
 
@@ -217,4 +221,4 @@ PyPI under LGPL-3.0.
 
 ---
 
-**Last Updated:** 2026-12-13
+**Last Updated:** 2026-12-20

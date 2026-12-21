@@ -39,7 +39,7 @@ Initial non-goals:
 The current candidate is Python with **PySide6**. The first screen is a
 functional prototype using standard Qt Widgets and minimal styling.
 
-The project supports Python 3.9 or later; the Linux Conda development
+The project supports Python 3.11 or later; the Linux Conda development
 environment currently uses Python 3.12. Windows builds use a standard Python
 virtual environment. Package for Windows only at first; MakeMKV remains
 separately installed.

@@ -1,7 +1,9 @@
 # Auto-naming implementation plan
 
-Status: implementation plan for `docs/roadmap.md` Phase 3, detailing the pipeline in
-`docs/naming-integration.md`. ShelfRip and Riplex are design references only, never
+Status: **closed 2026-12-20** — this plan for `docs/roadmap.md` Phase 3, detailing the
+pipeline in `docs/naming-integration.md`, is complete for its movie-first scope and stands
+as a record of the decisions, not a live plan; future scope lives in `docs/roadmap.md` and
+this document is not updated further. ShelfRip and Riplex are design references only, never
 runtime dependencies. As of 2026-12-16 the comparable-facts layer (Approach 1), the
 main-feature classifier, the DVDCompare catalog layer, the disc fingerprint +
 TheDiscDB catalog layer, the naming rules with the three layout presets, the matching
@@ -47,7 +49,33 @@ count and selects the image-only feature no other title holds, and a page featur
 a different piece than the selected evidence types nothing; the fourth round the same day
 closes the wide test's swapped pair — two titles whose chapter counts tie on two image-only
 features exchange their placements when the neighboring titles' groups flow the other way. Of
-step 8 only cross-session linking remains.
+step 8 only cross-session linking was not built, deferred to the roadmap at close
+(2026-12-20); the Closure section below records where everything went.
+
+## Closure (2026-12-20)
+
+The plan is complete for its movie-first scope: every step is built, the suite is green
+(633 tests, mypy clean), and the verification items are closed — the per-chunk Windows
+checkpoints all passed through 2026-12-20 (including the wide test's four fix rounds and
+the 2026-12-20 batch), the offline check passed 2026-12-20 (no network, cold cache: the
+scan completes, original names stand, lookup failures report clearly, and the rip works),
+and the decision log is the coverage measurement — records accumulate per rip and drive
+refinement.
+
+Deferred to `docs/roadmap.md` at close (decision 2026-12-20): cross-session linking
+(step 8's last unbuilt piece), the scan-floor question (step 1 — as part of the broader
+MakeMKV-settings override), the cut/play-all preference knobs and the edition fill
+(step 4), TV work, TMDb enrichment, the scraper's parser gaps, ISO fingerprinting, and
+telling keep from review in the check state.
+
+Settled since the plan's open questions: classification precedence — the 2026-12-20
+MainMovie work settled it, a precision pairing classifying the title and identification
+standing against the structural rules and the placement flag alike.
+
+Refinement candidates on record, driven by the decision log rather than scheduled: attr 49
+as classification evidence (waiting for more examples), the remaining catalog expectations
+(which features a disc should carry; competing-cut selection), and the provisional clutter
+string set (it held up through the wide test).
 
 ## Context
 
@@ -1556,3 +1584,6 @@ Windows checkpoints per step:
 | No main feature on a placed bonus disc | yes (built 2026-12-20) | re-scan the Gravity bonus disc — the 41-minute documentary arrives as an extra named from its exact match ("Looking to the Stars: The Evolution of Space Films" under Extras) instead of a "Gravity" main-feature proposal; the film disc is unchanged |
 | MainMovie pairing is the classification | yes (built 2026-12-20) | re-scan the film disc the rip log came from — the MainMovie-paired playlist arrives as the kept main feature (high confidence, the pairing cited) even though the chosen release's disc carries no film marker and a longer unpaired title sits beside it, the interactive cut stays a named review extra under Extras, and the library folder no longer sits over a disc whose segments ate its own main feature |
 | Bracketed cuts reformat to the style's label | yes (built 2026-12-20) | re-scan a disc whose catalog names carry brackets — a named extra arrives as "Movie - Theatrical Cut" (the style's separator, per the Naming settings) instead of "Movie (Theatrical Cut)", the main feature's proposal carries the cut its matched label names in the same version-label slot (Name field and file's tag read "Movie - Theatrical Cut" while the library folder stays the work's name), a work's own edition replaces the matched cut rather than doubling it, the Name field's dropdown shows the same form and a pick saves it, and a bare-year bracket stands as the catalog wrote it |
+
+All checkpoints through 2026-12-20 passed the Windows pass; the table stands as the
+record of what each one exercised.
