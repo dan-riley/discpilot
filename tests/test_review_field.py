@@ -110,6 +110,19 @@ class CandidateLabelTests(unittest.TestCase):
             ("Trailer (0:56)", "Trailer (2:00)"),
         )
 
+    def test_a_bracketed_cut_shows_as_the_styles_label(self):
+        # The dropdown offers the names naming would propose: a catalog label's trailing bracket
+        # in the style's version-label form, so a pick does not undo the proposal's reformat.
+        assessment = _analysis().assessments[0]
+        cut = replace(_CANDIDATE_A, label="The Example Movie (Theatrical Cut)")
+        extended = replace(_CANDIDATE_B, label="The Example Movie (Extended Cut)")
+        self.assertEqual(
+            _candidate_labels(
+                replace(assessment, match_candidates=(cut, extended)), DEFAULT_STYLE
+            ),
+            ("The Example Movie - Theatrical Cut (0:56)", "The Example Movie - Extended Cut (1:30)"),
+        )
+
     def test_a_candidate_without_a_runtime_shows_its_label_alone(self):
         assessment = _analysis().assessments[0]
         plain = replace(_CANDIDATE_A, runtime_seconds=None)

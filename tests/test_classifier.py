@@ -271,7 +271,8 @@ class DuplicateTests(unittest.TestCase):
 class PlayAllTests(unittest.TestCase):
     """A title whose runtime is the sum of other titles' is a play-all: an extra for review,
     never a structural skip. Its parts are unnamed extras for review too; which of play-all and
-    pieces to keep stays the user's to check."""
+    pieces to keep stays the user's to check. A precision pairing naming the title the main movie
+    lifts the claim — the catalog's identification outranks the structural inference."""
 
     @staticmethod
     def _disc(play_all_duration=1000, part_durations=(400, 350, 240), part_clips=("1", "2", "3"),
@@ -359,6 +360,49 @@ class PlayAllTests(unittest.TestCase):
         self.assertIn("Play All", " ".join(by_key["scan-1:0"].evidence))
         for assessment in by_key.values():
             self.assertNotEqual(assessment.classification, MAIN_FEATURE)
+
+    def test_a_main_movie_paired_play_all_is_crowned_instead(self):
+        # The misfire the decision log recorded: a disc that authors the movie as its segments
+        # has a playlist whose runtime is their sum, the structural rule claims it, and the disc
+        # loses its main feature. TheDiscDB's pairing names the playlist the main movie, and the
+        # identification is the classification: the playlist is the main feature itself.
+        titles = [
+            make_title(0, "Movie Play All", duration=7200, size=9_000_000_000,
+                       source="00001.mpls", segment_map="1,2,3"),
+            make_title(1, "Segment 1", duration=2500, size=3_000_000_000,
+                       source="00487.m2ts", segment_map="1"),
+            make_title(2, "Segment 2", duration=2500, size=3_000_000_001,
+                       source="00488.m2ts", segment_map="2"),
+            make_title(3, "Segment 3", duration=2200, size=2_000_000_002,
+                       source="00489.m2ts", segment_map="3"),
+        ]
+        match = _disc_match(_precision_match("scan-1:0", "Movie (Main Cut)", "MainMovie"))
+        by_key = _assessments(titles, match)
+
+        playlist = by_key["scan-1:0"]
+        self.assertEqual(playlist.classification, MAIN_FEATURE)
+        self.assertEqual(playlist.selection_recommendation, KEEP)
+        self.assertEqual(playlist.confidence, "high")
+        self.assertIn("identifies it as the disc's main movie", " ".join(playlist.evidence))
+        self.assertNotIn("Play All", " ".join(playlist.evidence))
+        # The segments stay the unnamed extras for review the structural rule always left them.
+        for key in ("scan-1:1", "scan-1:2", "scan-1:3"):
+            self.assertEqual(by_key[key].classification, EXTRA)
+            self.assertEqual(by_key[key].selection_recommendation, REVIEW)
+
+    def test_a_play_all_the_catalog_calls_an_extra_stays_a_play_all(self):
+        # The exemption is for the main movie alone: TheDiscDB's own Extra row does not lift the
+        # structural claim, and the playlist stays a play-all extra for review.
+        by_key = _assessments(
+            self._disc(),
+            _disc_match(_precision_match("scan-1:1", "Deleted Scenes Play All", "Extra")),
+        )
+
+        play_all = by_key["scan-1:1"]
+        self.assertEqual(play_all.classification, EXTRA)
+        self.assertIn("Play All", " ".join(play_all.evidence))
+        # The disc's own movie is untouched by the pairing on another title.
+        self.assertEqual(by_key["scan-1:0"].classification, MAIN_FEATURE)
 
     def test_a_duplicate_twin_is_not_a_play_all_part(self):
         # The structural passes compose: duplicates are marked first and never enter a play-all's
@@ -821,6 +865,71 @@ class PlacedBonusDiscTests(unittest.TestCase):
         )
 
         self.assertEqual(by_key["scan-1:0"].classification, MAIN_FEATURE)
+
+    def test_a_main_movie_pairing_crowns_on_a_disc_placed_otherwise(self):
+        # The classification is the pairing's, not the placement flag's: a disc scraped without a
+        # film marker does not keep its identified main movie from being named as such.
+        by_key = _assessments(
+            [make_title(0, "Movie", duration=7443, source="00800.mpls"),
+             make_title(1, "Featurette", duration=600, source="00812.mpls")],
+            _disc_match(_precision_match("scan-1:0", "Movie (Main Cut)", "MainMovie"), disc=self._disc()),
+        )
+
+        main = by_key["scan-1:0"]
+        self.assertEqual(main.classification, MAIN_FEATURE)
+        self.assertEqual(main.selection_recommendation, KEEP)
+        # The heuristic stands down for the whole disc: the pairing names the movie, not the featurette.
+        self.assertEqual(by_key["scan-1:1"].classification, EXTRA)
+
+
+class MainMovieIdentificationTests(unittest.TestCase):
+    """TheDiscDB's MainMovie pairing is the classification itself: the duration heuristic, which
+    exists to guess what the catalog left unnamed, stands down for a disc the catalog has
+    identified."""
+
+    def test_a_main_movie_pairing_outranks_a_longer_unpaired_title(self):
+        # The heuristic would crown the 90-minute documentary — longest title on the disc, and no
+        # pairing to argue with it — and leave the pairing's 50-minute main movie an extra. An
+        # identification is not a guess the heuristic can overrule.
+        by_key = _assessments(
+            [make_title(0, "Short Movie", duration=3000, source="00800.mpls"),
+             make_title(1, "Documentary", duration=5400, source="00812.mpls")],
+            _disc_match(_precision_match("scan-1:0", "Short Movie (Main Cut)", "MainMovie"),
+                        disc=Disc(number=1, format="Blu-ray", is_film=True, title="", features=())),
+        )
+
+        main = by_key["scan-1:0"]
+        self.assertEqual(main.classification, MAIN_FEATURE)
+        self.assertEqual(main.selection_recommendation, KEEP)
+        self.assertEqual(main.confidence, "high")
+        self.assertIn("identifies it as the disc's main movie", " ".join(main.evidence))
+        self.assertEqual(by_key["scan-1:1"].classification, EXTRA)
+
+    def test_a_main_movie_pairing_crowns_a_title_of_unknown_runtime(self):
+        # The identification needs no runtime: the heuristic's materials are absent, the pairing's
+        # are not.
+        by_key = _assessments(
+            [make_title(0, "Movie", duration=None, source="00800.mpls")],
+            _disc_match(_precision_match("scan-1:0", "Movie", "MainMovie")),
+        )
+
+        main = by_key["scan-1:0"]
+        self.assertEqual(main.classification, MAIN_FEATURE)
+        self.assertEqual(main.selection_recommendation, KEEP)
+
+    def test_two_main_movie_pairings_are_competing_cuts_for_review(self):
+        # TheDiscDB naming two titles the main movie is a competing-cuts disc: the classifier will
+        # not choose between them.
+        by_key = _assessments(
+            [make_title(0, "Theatrical", duration=7200, source="00800.mpls"),
+             make_title(1, "Extended", duration=7800, source="00801.mpls")],
+            _disc_match(_precision_match("scan-1:0", "Theatrical Cut", "MainMovie"),
+                        _precision_match("scan-1:1", "Extended Cut", "MainMovie")),
+        )
+
+        for key in ("scan-1:0", "scan-1:1"):
+            self.assertEqual(by_key[key].classification, MAIN_FEATURE)
+            self.assertEqual(by_key[key].selection_recommendation, REVIEW)
 
 
 if __name__ == "__main__":

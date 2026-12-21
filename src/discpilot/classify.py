@@ -87,6 +87,10 @@ _EXTRAS_CATEGORY_KEYWORDS: Tuple[Tuple[Tuple[str, ...], str], ...] = (
 # "Extra" and the main-movie types name no extras category.
 _ITEM_TYPE_CATEGORIES = {"trailer": TRAILERS, "deletedscene": DELETED_SCENES}
 
+# TheDiscDB item_types that name the main movie: a precision pairing to one identifies the title
+# as the movie itself, and the structural rules yield to an identification.
+_MAIN_MOVIE_ITEM_TYPES = frozenset({"mainmovie"})
+
 
 # -- assessment results ----------------------------------------------------------------
 
@@ -272,6 +276,15 @@ def _item_type_category(item_type: str) -> Optional[str]:
     return _ITEM_TYPE_CATEGORIES.get(item_type.strip().casefold())
 
 
+def _main_movie_paired(match: Optional[TitleMatch]) -> bool:
+    """Whether the precision layer's TheDiscDB row names this title the main movie."""
+    return (
+        match is not None
+        and match.precision is not None
+        and match.precision.discdb_title.item_type.strip().casefold() in _MAIN_MOVIE_ITEM_TYPES
+    )
+
+
 def _find_clutter(titles: Sequence[TitleFacts], claimed: FrozenSet[int],
                   matches: Dict[str, TitleMatch], disc_label: str) -> Dict[int, Tuple[str, ...]]:
     """{title index: evidence} for the clutter among the titles the structural rules left and the
@@ -304,6 +317,7 @@ class _Context:
     candidates: FrozenSet[int]
     episode_like: bool
     identified: FrozenSet[int]
+    catalog_main: FrozenSet[int]
     matches: Dict[str, TitleMatch]
 
 
@@ -346,14 +360,22 @@ def _assess(index: int, title: TitleFacts, ctx: _Context) -> TitleAssessment:
     if index == ctx.main_index:
         classification, recommendation = MAIN_FEATURE, KEEP
         confidence = "high" if match is not None and match.precision is not None else "medium"
-        duration = ctx.features[index]
-        if duration < FEATURE_FLOOR_SECONDS:
-            evidence.append("longest title on the disc ({:d} min)".format(_minutes(duration)))
+        if index in ctx.catalog_main:
+            evidence.append("the catalog identifies it as the disc's main movie")
         else:
-            evidence.append("the only feature-length title on the disc")
+            duration = ctx.features[index]
+            if duration < FEATURE_FLOOR_SECONDS:
+                evidence.append("longest title on the disc ({:d} min)".format(_minutes(duration)))
+            else:
+                evidence.append("the only feature-length title on the disc")
     elif index in ctx.candidates:
         classification, recommendation, confidence = MAIN_FEATURE, REVIEW, None
-        if len(ctx.identified) == len(ctx.candidates):
+        if ctx.catalog_main:
+            evidence.append(
+                "one of {:d} titles the catalog pairs as the main movie; which to keep is a preference".format(
+                    len(ctx.candidates))
+            )
+        elif len(ctx.identified) == len(ctx.candidates):
             evidence.append(
                 "one of {:d} identified feature-length cuts; which to keep is a preference".format(len(ctx.candidates))
             )
@@ -461,31 +483,46 @@ def _assess_structural(index: int, title: TitleFacts, duplicates: Dict[int, Tupl
 def classify_disc(disc: DiscFacts, match: Optional[DiscMatch] = None) -> Tuple[TitleAssessment, ...]:
     """Classify every title of one scan, in title order.
 
-    The structural rules run first: an identical copy is a duplicate to skip, a title whose runtime
-    is the sum of other titles is a play-all left as an extra for review, and clutter (very short
-    titles, authored clutter names) is skipped among the titles duplicate and play-all left —
-    parts included, the structural rule having already considered those content segments. A
-    catalog match then names what it can: a named match keeps its extra and gives it the category
-    the page or the pairing names, an unnamed pairing names nothing and leaves the extra for
-    review, competing cuts cite what they matched, and clutter exempts titles the catalog named. Of
-    what remains, the single feature-length candidate is the main feature and is kept; several
-    candidates are feature-length versions the classifier will not choose between, so they all
-    go to review; everything else is an extra. The duration heuristic runs only when the catalog
-    did not place the disc on a non-film disc: a disc placed there carries no main feature, and
-    its longest extra stays an extra.
+    A title the catalog's precision pairing names the main movie is the main feature itself: the
+    structural rules and the duration heuristic — which exist to guess what the catalog left
+    unnamed — both yield to the identification, and several MainMovie pairings are competing cuts
+    the classifier will not choose between. The structural rules run first: an identical copy is a
+    duplicate to skip, a title whose runtime is the sum of other titles is a play-all left as an
+    extra for review, and clutter (very short titles, authored clutter names) is skipped among the
+    titles duplicate and play-all left — parts included, the structural rule having already
+    considered those content segments. A catalog match then names what it can: a named match keeps
+    its extra and gives it the category the page or the pairing names, an unnamed pairing names
+    nothing and leaves the extra for review, competing cuts cite what they matched, and clutter
+    exempts titles the catalog named. Of what remains, the single feature-length candidate is the
+    main feature and is kept; several candidates are feature-length versions the classifier will
+    not choose between, so they all go to review; everything else is an extra. The duration
+    heuristic runs only when the catalog did not place the disc on a non-film disc: a disc placed
+    there has no main feature, and its longest extra stays an extra.
     """
     titles = disc.titles
     matches = {tm.scan_local_key: tm for tm in match.title_matches} if match is not None else {}
     duplicates = _find_duplicates(titles, disc.disc_label)
+    # The catalog's identification is the classification itself: a title TheDiscDB pairs as the
+    # main movie is the main feature, and both the structural rules and the duration heuristic —
+    # which exist to guess what the catalog left unnamed — yield to it. A duplicate stays a
+    # duplicate: the identification names the movie, not a second copy of it.
+    catalog_main = frozenset(
+        index for index in range(len(titles))
+        if index not in duplicates and _main_movie_paired(matches.get(titles[index].scan_local_key))
+    )
     play_alls = _find_play_alls(titles, duplicates, disc.disc_label)
+    # The play-all rule yields to the identification: the playlist is the movie itself, not a
+    # convenience play-all of its own segments.
+    play_alls = {index: parts for index, parts in play_alls.items() if index not in catalog_main}
     # The play-all's parts join the claimed set: the structural rule has already considered them
-    # content segments, so the duration heuristic does not second-guess them into clutter.
+    # content segments, so the duration heuristic does not second-guess them into clutter. The
+    # identified main movie joins too: an identification is no clutter.
     parts = frozenset(index for part_indices in play_alls.values() for index in part_indices)
-    claimed = frozenset(duplicates) | frozenset(play_alls) | parts
+    claimed = frozenset(duplicates) | frozenset(play_alls) | parts | catalog_main
     clutter = _find_clutter(titles, claimed, matches, disc.disc_label)
     structural = frozenset(duplicates) | frozenset(play_alls) | frozenset(clutter)
     features: Dict[int, int] = {}
-    # A disc the catalog places on a non-film disc carries no main feature; the duration heuristic
+    # A disc the catalog places on a non-film disc carries no duration heuristic; the heuristic
     # stands only for discs the catalog did not place.
     if match is None or match.disc is None or match.disc.is_film:
         for index, title in enumerate(titles):
@@ -493,10 +530,19 @@ def classify_disc(disc: DiscFacts, match: Optional[DiscMatch] = None) -> Tuple[T
                 continue
             if title.video is not None and title.duration_seconds is not None:
                 features[index] = title.duration_seconds
-    main_index, candidates, episode_like = _version_split(features)
+    if catalog_main:
+        # The identification is the classification: the heuristic stands down, having nothing left
+        # to guess. Several MainMovie pairings are competing cuts the classifier will not choose
+        # between.
+        main_index = next(iter(catalog_main)) if len(catalog_main) == 1 else None
+        candidates = catalog_main
+        episode_like = False
+    else:
+        main_index, candidates, episode_like = _version_split(features)
     identified = frozenset(index for index in candidates if _named_selected(matches.get(titles[index].scan_local_key)))
     ctx = _Context(features=features, main_index=main_index, candidates=candidates,
-                   episode_like=episode_like, identified=identified, matches=matches)
+                   episode_like=episode_like, identified=identified, catalog_main=catalog_main,
+                   matches=matches)
     assessments: List[TitleAssessment] = []
     for index, title in enumerate(titles):
         tm = matches.get(title.scan_local_key)

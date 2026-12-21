@@ -83,10 +83,10 @@ class NamingStyle:
     The knobs customize which attributes names carry; their defaults preserve each preset's stock
     output, and the settings dialog overrides them per install. `extras_folder_name` set means
     every extra files in that one folder instead of category folders — Kodi's preset carries
-    "Extras". `edition_in_file` gates a tag nothing populates yet: the edition arrives with the
-    competing-cuts work. `tag_separator` picks how file-name labels separate from the name before
-    them (TAG_SEPARATORS). `group_features` names a feature listed under a catalog heading after
-    it ("Heading - feature"); `group_trailers`, beneath it, prefixes every trailer with
+    "Extras". `edition_in_file` gates the version-label tag: the work's edition, or the cut the
+    main feature's own matched label names. `tag_separator` picks how file-name labels separate
+    from the name before them (TAG_SEPARATORS). `group_features` names a feature listed under a
+    catalog heading after it ("Heading - feature"); `group_trailers`, beneath it, prefixes every trailer with
     "Trailers - " instead of its heading, the trailing "Trailer" the prefix already says dropping.
     """
 
@@ -205,6 +205,39 @@ def split_version_label(separator: str, text: str) -> Tuple[str, str]:
     if not label:
         return text, ""
     return title, label
+
+
+# A catalog label's trailing bracketed group: "Movie (Theatrical Cut)" is a title and a version
+# label in the servers' own brackets, where the style separates them with its opener instead.
+_TRAILING_LABEL = re.compile(r"^(?P<base>.+?)\s*\((?P<label>[^()]*)\)\s*$")
+
+
+def _trailing_version(label: str) -> Optional[Tuple[str, str]]:
+    """A catalog label's trailing bracket as (the title before it, the cut it names), or None when
+    the label carries no trailing bracket holding a word — a bracket with no word in it, a year
+    alone, is part of the title, not a label."""
+    match = _TRAILING_LABEL.match(label)
+    if match is None:
+        return None
+    variant = match.group("label").strip()
+    if not variant or not any(char.isalpha() for char in variant):
+        return None
+    return match.group("base").strip(), variant
+
+
+def reformat_version_suffix(separator: str, label: str) -> str:
+    """A catalog label's trailing "(Variant)" in the style's version-label form.
+
+    The servers bracket the cut a title carries; DiscPilot separates a version label from the
+    title with the style's opener, so a proposed name reads the way the style files it. A label
+    without a trailing bracket stands as it is; a bracket holding no word — a year alone — is
+    part of the title, not a label.
+    """
+    split = _trailing_version(label)
+    if split is None:
+        return label
+    base, variant = split
+    return "{}{:s}".format(base, separate_label(separator, variant))
 
 
 def format_edition(style: NamingStyle, edition: Optional[str]) -> str:
@@ -468,11 +501,13 @@ def propose_names(
 ) -> DiscNaming:
     """One name proposal per title, in title order.
 
-    The main feature takes the work's title, year, edition and id, plus the disc's resolution and
-    audio tags when the style carries them; an extra takes the catalog's name for it when its match
-    named one and the disc's authored title otherwise, filing under the style's extras rules — a
-    known category's folder or suffix. Nothing here selects or applies — these are proposals for
-    the review UI (docs/naming-integration.md).
+    The main feature takes the work's title, year, id, and the disc's resolution and audio tags
+    when the style carries them, plus the version-label slot: the work's edition when it has one,
+    else the cut the title's own matched label names ("Movie (Theatrical Cut)" fills the slot as
+    "Theatrical Cut"). An extra takes the catalog's name for it when its match named one and the
+    disc's authored title otherwise, filing under the style's extras rules — a known category's
+    folder or suffix. Nothing here selects or applies — these are proposals for the review UI
+    (docs/naming-integration.md).
     """
     if len(assessments) != len(disc.titles):
         raise ValueError("one assessment per title is required")
@@ -531,17 +566,33 @@ def propose_names(
     for title, assessment in zip(titles, assessments):
         evidence = list(base_evidence_tuple)
         if assessment.classification == MAIN_FEATURE:
-            stem = sanitize_stem(_render(style.file_template, file_values)) if title_value else ""
-            # The edition also rides in the internal name, so the Name field and the title's
-            # metadata say which cut this is — not just the output filename.
+            # The version-label slot: the work's edition when it carries one, else the cut the
+            # title's own matched label names ("Movie (Theatrical Cut)"). The match's cut rides the
+            # slot an edition would, so a typed label replaces it rather than doubling it, and the
+            # name says which cut this is in the Name field and the file's tag alike.
+            version = work.edition if work is not None and work.edition else ""
+            cut_evidence: Optional[str] = None
+            if not version and style.edition_in_file:
+                named = _named_match(assessment)
+                if named is not None:
+                    split = _trailing_version(named.label)
+                    if split is not None and split[1].casefold() not in base_title.casefold():
+                        version = split[1]
+                        cut_evidence = "the {:s} match names the cut: {:s}".format(named.source, version)
+            main_file_values = file_values
+            if version and style.edition_in_file:
+                main_file_values = dict(file_values, edition=format_edition(style, version))
+            stem = sanitize_stem(_render(style.file_template, main_file_values)) if title_value else ""
             display = base_title
-            if work is not None and work.edition and style.edition_in_file:
-                display = "{} - {:s}".format(base_title, work.edition)
+            if version and style.edition_in_file:
+                display = "{}{:s}".format(display, separate_label(style.tag_separator, version))
+            if cut_evidence is not None:
+                evidence.append(cut_evidence)
             subfolder: Optional[str] = None
         else:
             named = _named_match(assessment)
             if named is not None:
-                display = named.label
+                display = reformat_version_suffix(style.tag_separator, named.label)
                 evidence.append("named from the {:s} match: {:s}".format(named.source, named.label))
             else:
                 # An extra the catalog left unnamed takes the disc's authored title — the work's,

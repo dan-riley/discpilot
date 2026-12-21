@@ -44,6 +44,7 @@ from discpilot.naming import (
     get_style,
     preview,
     propose_names,
+    reformat_version_suffix,
     rename_proposal,
     resolution_tag,
     sanitize_stem,
@@ -193,6 +194,76 @@ class FolderAndStemTests(unittest.TestCase):
         self.assertEqual(off.proposals[0].display_name, "Movie")
 
 
+class MainFeatureCutTests(unittest.TestCase):
+    """The main feature's name carries the cut its own matched label names, in the version-label
+    slot an edition would fill."""
+
+    @staticmethod
+    def _cut_assessments(disc, label="Movie (Theatrical Cut)"):
+        return _named(
+            _assessments(disc.titles), 0,
+            MatchCandidate(source=SOURCE_THEDISCDB, label=label),
+        )
+
+    def test_the_matched_cut_rides_the_version_label_slot(self):
+        # The classification names the work, but the disc carries a cut: the match's label names
+        # it, and the name says which cut this is — in the Name field and the file's tag alike.
+        disc = make_disc([make_title(0, "Movie")])
+        work = WorkInfo(title="Movie", year=1999)
+
+        naming = propose_names(disc, self._cut_assessments(disc), JELLYFIN, work)
+
+        self.assertEqual(naming.proposals[0].display_name, "Movie - Theatrical Cut")
+        self.assertEqual(naming.proposals[0].filename_stem, "Movie (1999) - Theatrical Cut")
+        # The folder stays the work's: the servers' docs name nothing else in a library folder.
+        self.assertEqual(naming.folder, "Movie (1999)")
+        self.assertIn("the thediscdb match names the cut: Theatrical Cut", naming.proposals[0].evidence)
+
+    def test_a_typed_edition_replaces_the_matched_cut(self):
+        # The slot holds one version label: the work's own edition stands in place of the match's
+        # cut rather than doubling it.
+        disc = make_disc([make_title(0, "Movie")])
+        work = WorkInfo(title="Movie", year=1999, edition="Special Edition")
+
+        naming = propose_names(disc, self._cut_assessments(disc), JELLYFIN, work)
+
+        self.assertEqual(naming.proposals[0].display_name, "Movie - Special Edition")
+        self.assertEqual(naming.proposals[0].filename_stem, "Movie (1999) - Special Edition")
+
+    def test_the_cut_stands_down_with_its_knob_off(self):
+        disc = make_disc([make_title(0, "Movie")])
+        work = WorkInfo(title="Movie", year=1999)
+
+        naming = propose_names(
+            disc, self._cut_assessments(disc), replace(JELLYFIN, edition_in_file=False), work
+        )
+
+        self.assertEqual(naming.proposals[0].display_name, "Movie")
+        self.assertEqual(naming.proposals[0].filename_stem, "Movie (1999)")
+
+    def test_a_cut_already_in_the_base_title_is_not_doubled(self):
+        # The fallback names the disc from the main feature's own authored name; when that name
+        # already carries the cut, the match adds nothing.
+        disc = make_disc([make_title(0, "Movie (Theatrical Cut)")])
+
+        naming = propose_names(disc, self._cut_assessments(disc), JELLYFIN)
+
+        self.assertEqual(naming.proposals[0].display_name, "Movie (Theatrical Cut)")
+
+    def test_the_proposed_cut_name_survives_a_rename_round_trip(self):
+        # Picking the proposal's own name back edits the work to the same title and label: the
+        # file re-renders to the same stem, the label replacing the cut it came from.
+        disc = make_disc([make_title(0, "Movie")])
+        work = WorkInfo(title="Movie", year=1999)
+
+        renamed = rename_proposal(
+            disc, self._cut_assessments(disc), JELLYFIN, work, "scan-1:0", "Movie - Theatrical Cut"
+        )
+
+        self.assertEqual(renamed.filename_stem, "Movie (1999) - Theatrical Cut")
+        self.assertEqual(renamed.display_name, "Movie - Theatrical Cut")
+
+
 class RenameProposalTests(unittest.TestCase):
     def test_an_edited_main_title_re_renders_the_template_with_its_tags(self):
         disc = make_disc([make_title(0, "Movie")], label="MOVIE")
@@ -266,6 +337,37 @@ class SplitVersionLabelTests(unittest.TestCase):
         self.assertEqual(split_version_label(SEPARATOR_HYPHEN, "Movie - "), ("Movie - ", ""))
 
 
+class ReformatVersionSuffixTests(unittest.TestCase):
+    def test_a_trailing_bracket_becomes_the_styles_label(self):
+        # The catalog brackets the cut a title carries; the style separates a version label
+        # from the title with its own opener instead.
+        self.assertEqual(
+            reformat_version_suffix(SEPARATOR_HYPHEN, "Movie (Theatrical Cut)"), "Movie - Theatrical Cut"
+        )
+        self.assertEqual(reformat_version_suffix(SEPARATOR_DOT, "Movie (Theatrical Cut)"), "Movie.Theatrical Cut")
+        self.assertEqual(
+            reformat_version_suffix(SEPARATOR_BRACKETS, "Movie (Theatrical Cut)"), "Movie [Theatrical Cut]"
+        )
+        self.assertEqual(
+            reformat_version_suffix(SEPARATOR_BRACES, "Movie (Theatrical Cut)"), "Movie {Theatrical Cut}"
+        )
+
+    def test_only_the_trailing_bracket_is_the_label(self):
+        # The last bracket group is the cut; a bracket before it stands as part of the title.
+        self.assertEqual(
+            reformat_version_suffix(SEPARATOR_HYPHEN, "Movie (Director's Cut) (Remastered)"),
+            "Movie (Director's Cut) - Remastered",
+        )
+
+    def test_brackets_that_are_not_version_labels_stand(self):
+        # No bracket at all; a bracket holding no word is part of the title, not a label; a
+        # bracket-only label has no title to carry one.
+        self.assertEqual(reformat_version_suffix(SEPARATOR_HYPHEN, "Movie"), "Movie")
+        self.assertEqual(reformat_version_suffix(SEPARATOR_HYPHEN, "Movie (2005)"), "Movie (2005)")
+        self.assertEqual(reformat_version_suffix(SEPARATOR_HYPHEN, "Movie ()"), "Movie ()")
+        self.assertEqual(reformat_version_suffix(SEPARATOR_HYPHEN, "(Theatrical Cut)"), "(Theatrical Cut)")
+
+
 class FallbackNameTests(unittest.TestCase):
     def test_without_identification_the_disc_label_names_the_film(self):
         disc = make_disc([make_title(0, "Main"), make_title(1, "Making Of", duration=1800)])
@@ -333,6 +435,24 @@ class ExtrasTests(unittest.TestCase):
         self.assertEqual(naming.proposals[1].display_name, "Credits")
         self.assertEqual(naming.proposals[1].filename_stem, "Credits")
         self.assertIn("named from the dvdcompare match: Credits", naming.proposals[1].evidence)
+
+    def test_a_parenthesized_cut_in_a_matched_name_becomes_the_styles_label(self):
+        # The catalog brackets the cut a title carries; the proposal reads the way the style
+        # files it — the label under the style's separator, not in the catalog's brackets.
+        disc = make_disc([make_title(0, "Movie"), make_title(1, "SF_12_Credits", duration=600)])
+        assessments = _named(
+            _assessments(disc.titles), 1,
+            MatchCandidate(source=SOURCE_THEDISCDB, label="Movie (Theatrical Cut)"),
+        )
+
+        naming = propose_names(disc, assessments, PLEX)
+
+        self.assertEqual(naming.proposals[1].display_name, "Movie - Theatrical Cut")
+        self.assertEqual(naming.proposals[1].filename_stem, "Movie - Theatrical Cut")
+        # The evidence still quotes what the catalog said.
+        self.assertIn(
+            "named from the thediscdb match: Movie (Theatrical Cut)", naming.proposals[1].evidence
+        )
 
     def test_an_unnamed_match_leaves_the_working_name_alone(self):
         # A TheDiscDB row that names no title identifies a row, not content: its placeholder is no

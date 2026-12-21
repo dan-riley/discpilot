@@ -212,3 +212,20 @@ they are called, or promoting a recurring authoring-name prefix into a group —
 whose page lists nothing under headings still files its extras the way the user shelves
 them. Design it against the decision log's records: the proposals against the user's
 final names are exactly the material that shows which groups a real library wants.
+
+## Future scope: isolating a set to one disc
+
+A 2026-12-20 rip log from a two-disc set's film disc shows the leak: several titles
+matched from disc 2's material — the sibling cross-fill pairs titles against sibling
+discs' features ("8 title(s) matched from sibling discs of the page — features the
+chosen disc does not list"), and grouped features split in from other releases of the
+film. The rescue is deliberate, since a disc's own listing can omit features it really
+carries, but it lets one disc's content stand in for another's, and every such match is
+a chance to name a title with the wrong disc's extra.
+
+The decision: once a disc is placed in a set, confine matching to that disc's own
+catalog entries in both sources — DVDCompare's release/disc listing and TheDiscDB's
+pairing — so a disc's rows only ever answer for that disc. Whether the sibling rescue
+survives in demoted form (cross-disc matches marked as such and ranked below the disc's
+own) or is dropped for isolation is the question to settle against the decision log:
+its records show which cross-disc matches a rip actually kept.

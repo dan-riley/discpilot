@@ -89,7 +89,15 @@ match is found.
 
 Overwriting means the matched content's own name: an extra named by its catalog
 match takes that name over the working name, because an authored name is often a
-filename fragment where the catalog's is the content's. A match that names
+filename fragment where the catalog's is the content's. A catalog name's trailing
+bracket names the cut it carries ("Movie (Theatrical Cut)"); the proposal takes
+it in the style's version-label form ("Movie - Theatrical Cut" under the hyphen
+style) rather than in the catalog's brackets. The main feature takes the work's
+title, but the cut in its matched label fills the same version-label slot: the
+proposal reads "Movie - Theatrical Cut" in the Name field and the file's tag,
+while the library folder stays the work's name. That is the slot an edited name's
+typed label fills, so a typed label replaces the matched cut rather than doubling
+it. A match that names
 nothing — a TheDiscDB row carrying no description — does not overwrite anything;
 its placeholder identifies a row, not content, and the working name stands.
 

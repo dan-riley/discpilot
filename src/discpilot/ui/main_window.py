@@ -64,6 +64,7 @@ from discpilot.naming import (
     apply_grouping,
     dedupe_output_names,
     propose_names,
+    reformat_version_suffix,
     rename_proposal,
     separate_label,
     split_version_label,
@@ -512,11 +513,14 @@ def _format_runtime(seconds: int) -> str:
 
 
 def _candidate_display(candidate: MatchCandidate, style: NamingStyle, classification: str) -> str:
-    """A candidate as the Name editor's dropdown shows it: its label grouped the way naming names
-    it — the "Trailers - " prefix for a trailer, the parent heading for a listed feature — with
-    the matched feature's runtime when the catalog recorded one; candidates under one name are
-    told apart by it."""
-    label, _ = apply_grouping(candidate.label, candidate.parent_title, classification, style)
+    """A candidate as the Name editor's dropdown shows it: its label named the way naming names
+    it — a catalog label's trailing bracket in the style's version-label form, the "Trailers - "
+    prefix for a trailer, the parent heading for a listed feature — with the matched feature's
+    runtime when the catalog recorded one; candidates under one name are told apart by it."""
+    label, _ = apply_grouping(
+        reformat_version_suffix(style.tag_separator, candidate.label),
+        candidate.parent_title, classification, style,
+    )
     if candidate.runtime_seconds is None:
         return label
     return "{} ({:s})".format(label, _format_runtime(candidate.runtime_seconds))

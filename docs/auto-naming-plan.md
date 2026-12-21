@@ -480,6 +480,27 @@ names its title. Discs the catalog could not place — no match, or no disc, a T
 cuts) remain open. `tests/test_classifier.py`'s `PlacedBonusDiscTests` and `tests/test_naming.py`'s
 `test_a_placed_bonus_disc_names_its_longest_title_from_its_match` cover it.
 
+**The catalog's main movie is the classification itself (2026-12-20).** A rip log from a two-disc
+set's film disc showed the bonus-disc misfire above in reverse: the disc authors the movie as its
+segments — each segment a title of its own — so each full playlist's runtime is the sum of
+segment titles, the play-all rule claims both playlists, and the disc loses its main feature
+entirely, while the precision layer pairs every title exactly and names one playlist the main
+movie (`item_type` MainMovie) and the other an Extra. The pairing is the classification, not an
+exemption from one structural rule: a title a precision pairing names the main movie is classified
+as the main feature — kept, high confidence, the pairing cited — and the duration heuristic, which
+exists to guess what the catalog left unnamed, stands down for that disc; several MainMovie
+pairings go to review as competing cuts. This matters because the disc's scraped placement cannot
+be trusted to agree: the DVDCompare release the rip log's funnel chose carried a disc with no film
+marker — a merged two-disc listing, the movie entry without a runtime — so the disc's `is_film`
+was false, and any crowning routed through the heuristic's feature-building left the disc without
+a main feature. The heuristic's materials are guesses; the exact-size pairing's are identifications,
+and the identification stands against the play-all rule, the clutter rule, and the placement flag
+alike. The Extra playlist stays a play-all extra for review. The interactive cut TheDiscDB calls
+Extra stays an extra — crowning it a competing main-feature candidate remains open with the
+competing-cuts expectation above. `tests/test_classifier.py`'s `MainMovieIdentificationTests`
+covers the classification, `PlayAllTests` the play-all side, and `PlacedBonusDiscTests` the gate's
+side.
+
 **Selection is a preference, not a verdict.** The keep/skip/review recommendations are a starting
 point for the review UI, not final decisions, and a few of them are really user preferences:
 
@@ -1533,3 +1554,5 @@ Windows checkpoints per step:
 | TheDiscDB title search | yes (built 2026-12-20) | scan a disc TheDiscDB does not know by fingerprint or size — a re-rip, say — the lookup now falls through to a title search on the disc's label: when the titles pair enough the evidence carries "TheDiscDB title hit: …" and the names follow the pairing; then with a scan whose TheDiscDB lookup missed, search a typed title — the typed text reaches TheDiscDB's title search, and a hit found that way still rides when a page is pinned afterwards |
 | Punctuation in search queries | yes (built 2026-12-20) | scan the Gravity combo — the labels carry colons ("Gravity: Special Edition", "Gravity: Special Edition Bonus") and now match on their own without a manual search: the search's queries are cleaned to words first, so the tail drop reaches the film's bare title; also type a punctuated title into the Movie field — the cleaning applies to typed text alike |
 | No main feature on a placed bonus disc | yes (built 2026-12-20) | re-scan the Gravity bonus disc — the 41-minute documentary arrives as an extra named from its exact match ("Looking to the Stars: The Evolution of Space Films" under Extras) instead of a "Gravity" main-feature proposal; the film disc is unchanged |
+| MainMovie pairing is the classification | yes (built 2026-12-20) | re-scan the film disc the rip log came from — the MainMovie-paired playlist arrives as the kept main feature (high confidence, the pairing cited) even though the chosen release's disc carries no film marker and a longer unpaired title sits beside it, the interactive cut stays a named review extra under Extras, and the library folder no longer sits over a disc whose segments ate its own main feature |
+| Bracketed cuts reformat to the style's label | yes (built 2026-12-20) | re-scan a disc whose catalog names carry brackets — a named extra arrives as "Movie - Theatrical Cut" (the style's separator, per the Naming settings) instead of "Movie (Theatrical Cut)", the main feature's proposal carries the cut its matched label names in the same version-label slot (Name field and file's tag read "Movie - Theatrical Cut" while the library folder stays the work's name), a work's own edition replaces the matched cut rather than doubling it, the Name field's dropdown shows the same form and a pick saves it, and a bare-year bracket stands as the catalog wrote it |
