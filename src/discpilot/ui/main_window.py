@@ -21,7 +21,6 @@ from PySide6.QtCore import (
 )
 from PySide6.QtGui import (
     QCloseEvent,
-    QColor,
     QCursor,
     QFont,
     QPainter,
@@ -31,7 +30,6 @@ from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
     QFileDialog,
-    QGroupBox,
     QHBoxLayout,
     QHeaderView,
     QLabel,
@@ -85,7 +83,8 @@ from discpilot.engine.adapter import (
     filename_from_title_name,
 )
 from discpilot.ui.source_selector import SourceSelector
-from discpilot.ui.icons import CHECKBOX_SIZE, kind_icon, paint_checkbox
+from discpilot.ui.icons import CHECKBOX_SIZE, kind_icon, paint_checkbox, rip_icon, rip_icon_size
+from discpilot.ui.theme import log_font, row_colors
 
 
 class _NameEditor(QLineEdit):
@@ -134,13 +133,6 @@ class _NameEditor(QLineEdit):
         self._item.setText(1, self.text())
 
 
-# Uniform row colors: selection, alternating rows, and hover. Painted by the delegate for every cell so
-# title rows, track rows, and the gray mandatory row all share the exact same palette per state.
-_TEXT_COLOR = QColor("#202124")
-_SELECTED_COLOR = QColor("#3daee9")
-_ALTERNATE_COLOR = QColor("#f2f3f4")
-_HOVER_COLOR = QColor("#e8eef5")
-_BASE_COLOR = QColor("#ffffff")
 # Set the baseline for the first column
 _DEFAULT_COLUMN0_WIDTH = 250
 
@@ -214,6 +206,9 @@ class _TitleTreeDelegate(QStyledItemDelegate):
     def __init__(self, tree: "QTreeWidget") -> None:
         super().__init__(tree)
         self._tree = tree
+        # The palette is fixed at startup, so the derived row colors resolve once here.
+        self._palette = tree.palette()
+        self._rows = row_colors(self._palette)
 
     def setModelData(self, editor, model, index):
         # The _NameEditor writes the track's Name directly on commit; the framework's default path
@@ -359,24 +354,25 @@ class _TitleTreeDelegate(QStyledItemDelegate):
             return False
         return bool(self._tree.selectionModel().isRowSelected(index.row(), parent))
 
-    def _row_background_color(self, item):
-        """The row's background color for the current state: selection, hover, alternating, or base."""
+    def _row_ink(self, item):
+        """The row's background and text colors for the current state: selection, hover, alternating,
+        or base. A selected row paints its text in the highlight's own text color."""
+        rows = self._rows
         row_rect = self._tree.visualItemRect(item)
         if self._row_is_selected(item):
-            return _SELECTED_COLOR
+            return rows.selected, rows.selected_text
         if self._tree.underMouse():
             local = self._tree.viewport().mapFromGlobal(QCursor.pos())
             if row_rect.contains(local):
-                return _HOVER_COLOR
+                return rows.hover, rows.text
         # Alternate by flat display position, not the model row: the model row ignores hidden children,
         # so stripe parity would restart after an expanded track group instead of continuing across it.
-        return _ALTERNATE_COLOR if _display_row(self._tree, item) % 2 == 1 else _BASE_COLOR
+        return (rows.alternate if _display_row(self._tree, item) % 2 == 1 else rows.base), rows.text
 
-    def _paint_row_background(self, painter, option, item):
+    def _paint_row_background(self, painter, option, item, color):
         """Paint the row background over the cell the view is painting. The view clips each cell's
         paint to that cell's own rect, so each cell fills its own slice with the same color; filling
         the whole row rect from every cell would leak past the row's painted region."""
-        color = self._row_background_color(item)
         rect = option.rect
         if rect.isNull() or not rect.isValid():
             rect = self._tree.visualItemRect(item)
@@ -387,13 +383,14 @@ class _TitleTreeDelegate(QStyledItemDelegate):
         if item is None:
             super().paint(painter, option, index)
             return
+        background, text = self._row_ink(item)
         mandatory = bool(item.data(0, _MANDATORY_VIDEO_ROLE))
         if item.parent() is not None and index.column() != 0:
             # Track rows' columns 1-4: no per-column data; the row's Name (column-1 text) paints as ONE
             # continuous string starting at column 1's left edge. Every cell must draw the FULL string at
             # that same band anchor and let the view's per-cell clip show its slice; anchoring per-cell
             # would restart the string in every column and duplicate it.
-            self._paint_row_background(painter, option, item)
+            self._paint_row_background(painter, option, item, background)
             name = item.text(1)
             if not name:
                 return
@@ -401,7 +398,7 @@ class _TitleTreeDelegate(QStyledItemDelegate):
             anchor = band_left(self._tree, row_rect)
             painter.save()
             painter.setRenderHint(QPainter.RenderHint.TextAntialiasing)
-            painter.setPen(_TEXT_COLOR)
+            painter.setPen(text)
             painter.setFont(option.font)
             painter.setClipRect(option.rect)
             painter.drawText(
@@ -413,11 +410,11 @@ class _TitleTreeDelegate(QStyledItemDelegate):
             return
         if item.parent() is not None:
             # Track rows' column 0: shared row background, then checkbox, kind icon, and composed label.
-            self._paint_row_background(painter, option, item)
+            self._paint_row_background(painter, option, item, background)
             rect = self._tree.visualRect(index)
             painter.save()
             painter.setRenderHint(QPainter.RenderHint.TextAntialiasing)
-            painter.setPen(_TEXT_COLOR)
+            painter.setPen(text)
             painter.setFont(option.font)
             checkbox_rect, text_left = self._paint_leading(painter, rect, item)
             label = item.text(0)
@@ -433,15 +430,16 @@ class _TitleTreeDelegate(QStyledItemDelegate):
                     checkbox_rect,
                     item.checkState(0),
                     bool(item.flags() & Qt.ItemFlag.ItemIsEnabled),
+                    self._palette,
                 )
             return
         if index.column() != 0:
             # Title rows: columns 1-4 hold the source/chapters/duration/size texts; paint them in the
             # uniform text color on the shared row background.
-            self._paint_row_background(painter, option, item)
+            self._paint_row_background(painter, option, item, background)
             painter.save()
             painter.setRenderHint(QPainter.RenderHint.TextAntialiasing)
-            painter.setPen(_TEXT_COLOR)
+            painter.setPen(text)
             painter.setFont(option.font)
             rect = self._tree.visualRect(index)
             painter.drawText(
@@ -454,12 +452,12 @@ class _TitleTreeDelegate(QStyledItemDelegate):
         # Title rows' column 0: shared row background, then the cell's checkbox, icon, and Name. Never take
         # the rect from the style option: initStyleOption can hand back a null/zero rect (and a style that
         # blanks the text); visualRect is the view's own per-cell geometry and is always valid here.
-        self._paint_row_background(painter, option, item)
+        self._paint_row_background(painter, option, item, background)
         rect = self._tree.visualRect(index)
         painter.save()
         painter.setRenderHint(QPainter.RenderHint.TextAntialiasing)
         checkbox_rect, text_left = self._paint_leading(painter, rect, item)
-        painter.setPen(_TEXT_COLOR)
+        painter.setPen(text)
         painter.setFont(option.font)
         painter.drawText(
             QRectF(text_left, rect.top(), rect.right() - text_left, rect.height()),
@@ -473,6 +471,7 @@ class _TitleTreeDelegate(QStyledItemDelegate):
                 checkbox_rect,
                 item.checkState(0),
                 bool(item.flags() & Qt.ItemFlag.ItemIsEnabled),
+                self._palette,
             )
 
     @staticmethod
@@ -789,17 +788,12 @@ class MainWindow(QMainWindow):
         # No header: the right-aligned bold field names make the Field/Value layout obvious on their own.
         self.details_view.setHeaderHidden(True)
         self.details_view.setRootIsDecorated(False)
-        self.details_view.setAlternatingRowColors(True)
         self.details_view.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.details_view.setUniformRowHeights(True)
-        details_group = QGroupBox("Details")
-        group_layout = QVBoxLayout(details_group)
-        group_layout.setContentsMargins(8, 8, 8, 8)
-        group_layout.addWidget(self.details_view)
 
         tree_splitter = QSplitter(Qt.Orientation.Horizontal)
         tree_splitter.addWidget(self.title_tree)
-        tree_splitter.addWidget(details_group)
+        tree_splitter.addWidget(self.details_view)
         tree_splitter.setStretchFactor(0, 3)
         tree_splitter.setStretchFactor(1, 1)
         tree_splitter.setCollapsible(0, False)
@@ -824,6 +818,14 @@ class MainWindow(QMainWindow):
         self.cancel_button.clicked.connect(self._cancel_operation)
         self.rip_button = QPushButton("Rip selected")
         self.rip_button.clicked.connect(self._rip)
+        # The commit action should read as one: a touch larger and bolder than the utility buttons.
+        rip_font = QFont(self.rip_button.font())
+        rip_font.setBold(True)
+        rip_font.setPointSizeF(rip_font.pointSizeF() + 1)
+        self.rip_button.setFont(rip_font)
+        self.rip_button.setMinimumHeight(32)
+        self.rip_button.setIcon(rip_icon())
+        self.rip_button.setIconSize(rip_icon_size())
         action_row.addWidget(self.cancel_button)
         action_row.addWidget(self.rip_button)
         layout.addLayout(action_row)
@@ -838,16 +840,17 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.progress_bar)
 
         self.log_view = QPlainTextEdit()
+        self.log_view.setFont(log_font(self.font()))
         self.log_view.setReadOnly(True)
         self.log_view.setPlaceholderText("MakeMKV messages will appear here.")
         self.log_view.setMaximumBlockCount(2000)
         self.log_view.setMaximumHeight(180)
         layout.addWidget(self.log_view)
         self.setCentralWidget(root)
-        self.setStyleSheet(
-            "QLabel#appHeading { font-size: 24px; font-weight: 600; }"
-            "QTreeWidget { selection-background-color: #315b83; }"
-        )
+        # Only the heading's size/weight. The tree's selection color is the palette's Highlight role
+        # (theme.py); a selection-background-color rule here would override it and paint the branch/caret
+        # area a different shade than the delegate's row background.
+        self.setStyleSheet("QLabel#appHeading { font-size: 24px; font-weight: 600; }")
 
     def _start_worker(self) -> None:
         self._thread = QThread(self)

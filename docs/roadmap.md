@@ -164,6 +164,20 @@ Product and naming details settled as the program was built — rationale in
 - **MakeMKV versions:** focused on 1.18.4 until the v2.0/2.1 issues are resolved,
   expecting newer versions to work anyway (decision 2026-12-20).
 
+Look decisions from the UI modernization pass (2026-12-21):
+
+- **Base style: Fusion** — Qt's own implementation rather than delegation to OS drawing assets; the
+  same look on Windows 10 and 11.
+- **Fixed light, palette-derived colors** — no dark theme or dark-mode setting; the app applies its
+  own light palette at startup, and UI colors come from the palette rather than hardcoded values.
+- **Typography** — Segoe UI at the system's point size for the app, Consolas for the log so
+  MakeMKV's aligned output lines up; both chosen in the theme module beside the palette.
+- **Stylesheets held back** — a partial stylesheet rule makes the style engine draw the whole element
+  and lose the native states; a `QProxyStyle` is the route if rounding or padding is ever wanted.
+- **Track-kind icons painted, not imported** — 16×16 marks rendered at the screen's device pixel
+  ratio; the application's own title-bar, task-bar and desktop icons are a separate need (Windows
+  wants a multi-resolution `.ico`).
+
 ## The path to the public release
 
 Phases 0–3 are done and the program is usable; everything still to do is one path
@@ -194,7 +208,15 @@ The review screen is where every disc is inspected; these shape how it feels, re
 #### Modernize the UI
 
 A general pass to bring the interface up to a current look — spacing, typography, colors, and control
-styling. The items below are concrete pieces of it; this is the umbrella.
+styling. The items below are concrete pieces of it; this is the umbrella. The settled look decisions
+are listed under "Decisions settled along the way."
+
+**Scope:** widget-level appearance — colors, typography, spacing, control styling. No layout or
+information-architecture changes; a look pass, not a redesign.
+
+**Order:** colors and typography first. They decide how every later item reads — the keep/review colors,
+dimming non-matched titles and the details pane all sit on one palette. The theme's behavior items are
+independent of the base look.
 
 #### Telling keep from review in the check state
 
@@ -207,6 +229,8 @@ details pane meanwhile.
 
 The progress bar's height is inconsistent — sometimes a full bar, sometimes a thin line. Render it at
 one consistent height.
+
+**Done 2026-12-21**
 
 #### Progress bar: read speed, ETA, and per-track progress
 
@@ -237,10 +261,21 @@ the caret to append. Open question — pick one and make it consistent.
 
 Make the primary "Rip Selected" action more prominent; it is the commit action and should read as one.
 
+**Done 2026-12-21**
+
 #### Details pane: drop alternating row colors
 
 Reconsider alternating row colors in the details pane; a flat background may read cleaner. Open
 question.
+
+**Done 2026-12-21**
+
+#### Details pane: no box within a box
+
+The details pane was a box within a box — a group box wrapped around the framed tree. Drop the outer
+box and let the tree fill the pane.
+
+**Done 2026-12-21**
 
 #### Details pane: show and edit the classification
 

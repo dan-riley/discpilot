@@ -71,6 +71,7 @@ $pyInstallerArgs = @(
     "--paths", (Join-Path $projectRoot "src"),
     "--paths", $guiserverRoot,
     "--collect-submodules", "makemkvcon_guiserver",
+    "--add-data", ((Join-Path $projectRoot "src\discpilot\assets\rip_icon.png") + ";discpilot/assets"),
     "--distpath", $distRoot,
     "--workpath", $workRoot,
     "--specpath", $specRoot,
