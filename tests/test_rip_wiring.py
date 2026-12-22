@@ -17,6 +17,7 @@ from unittest import mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 from builders import make_disc, make_title
@@ -108,14 +109,14 @@ class RipWiringTests(unittest.TestCase):
         window = self._open(_analysis())
         _, title_names, _, output_names, title_folders = window._rip_edits([0, 1])
         # The proposal's display name is the title's Name metadata; the stem is the filename. The
-        # unnamed trailer stands under the work's title, prefixed as a trailer, so it carries a
-        # metadata entry too.
-        self.assertEqual(title_names, {0: "The Example Movie", 1: "Trailers - The Example Movie"})
+        # unnamed trailer keeps the name the disc authored for it, prefixed as a trailer, so it
+        # carries a metadata entry too.
+        self.assertEqual(title_names, {0: "The Example Movie", 1: "Trailers - Raw trailer title"})
         self.assertEqual(output_names[0], "The Example Movie (1999) [tmdbid-123].mkv")
         self.assertEqual(title_folders[0], _FOLDER)
         # The trailer lands in its category subfolder under the library folder; the folder name
         # is the classification's own string, the convention extras_folder has always used.
-        self.assertEqual(output_names[1], "Trailers - The Example Movie.mkv")
+        self.assertEqual(output_names[1], "Trailers - Raw trailer title.mkv")
         self.assertEqual(title_folders[1], os.path.join(_FOLDER, TRAILERS))
 
     def test_an_edited_main_feature_re_renders_the_template_and_keeps_its_destination(self):
@@ -153,13 +154,14 @@ class RipWiringTests(unittest.TestCase):
         window = self._open(_analysis())
         window.movie_edit.setText("A Better Movie")
         window._movie_name_edited()
-        # The folder, the untouched main feature and the unnamed trailer all follow the new title.
+        # The folder and the untouched main feature follow the new title; the unnamed trailer keeps
+        # the name the disc authored for it, so the rename does not carry through to it.
         self.assertEqual(window._library_folder(), "A Better Movie (1999) [tmdbid-123]")
         self.assertEqual(window.title_tree.topLevelItem(0).text(0), "A Better Movie")
-        self.assertEqual(window.title_tree.topLevelItem(1).text(0), "Trailers - A Better Movie")
+        self.assertEqual(window.title_tree.topLevelItem(1).text(0), "Trailers - Raw trailer title")
         _, _, _, output_names, title_folders = window._rip_edits([0, 1])
         self.assertEqual(output_names[0], "A Better Movie (1999) [tmdbid-123].mkv")
-        self.assertEqual(output_names[1], "Trailers - A Better Movie.mkv")
+        self.assertEqual(output_names[1], "Trailers - Raw trailer title.mkv")
         self.assertEqual(title_folders[0], "A Better Movie (1999) [tmdbid-123]")
         self.assertEqual(title_folders[1], os.path.join("A Better Movie (1999) [tmdbid-123]", TRAILERS))
 
@@ -246,6 +248,9 @@ class RipWiringTests(unittest.TestCase):
 
     def test_the_rip_request_carries_the_wired_names_and_destinations(self):
         window = self._open(_analysis())
+        # The unnamed trailer arrives unchecked (review stands behind nothing); the rip takes what
+        # the user checked.
+        window.title_tree.topLevelItem(1).setCheckState(0, Qt.CheckState.Checked)
         window._rip()
         self.assertEqual(len(self.rips), 1)
         request = self.rips[0]

@@ -233,9 +233,9 @@ def _map_feature(feature: _library_models.Feature, parent: Optional[_library_mod
         year=feature.year,
         technical_notes=_clean(feature.technical_notes),
         is_play_all=feature.is_play_all,
-        # A child of a heading with no runtime of its own carries the heading's name, so the
-        # naming layer can group it under the heading; a play-all or timed parent's children do not.
-        parent_title=_clean(parent.title) if parent is not None and parent.runtime_seconds is None else None,
+        # A child carries the heading it is listed under, timed or not: the heading is the only
+        # thing telling a bare piece ("Deleted scene #1") which group it belongs to.
+        parent_title=_clean(parent.title) if parent is not None else None,
         children=tuple(_map_feature(child, feature) for child in feature.children),
         pointer_fid=feature.pointer_fid,
         pointer_url=feature.pointer_url,
@@ -314,7 +314,7 @@ def _disc_from_dict(data: Dict[str, Any]) -> Disc:
 def _feature_from_dict(data: Dict[str, Any], parent: Optional[Dict[str, Any]] = None) -> Feature:
     # image_count and parent_title are re-derived from the cached text and tree rather than read
     # back, so a cache entry written before the fields existed still carries them.
-    parent_title = _clean(parent.get("title")) if parent is not None and parent.get("runtime_seconds") is None else None
+    parent_title = _clean(parent.get("title")) if parent is not None else None
     return Feature(
         title=_clean(data["title"]) or "",
         runtime_seconds=data.get("runtime_seconds"),

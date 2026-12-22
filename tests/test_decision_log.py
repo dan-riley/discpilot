@@ -331,6 +331,8 @@ class DecisionLogRipTests(unittest.TestCase):
 
     def test_a_rip_appends_the_proposals_and_the_final_selects(self):
         window = self._open(_analysis())
+        # The unnamed trailer arrives unchecked; the record follows what the user checked.
+        window.title_tree.topLevelItem(1).setCheckState(0, Qt.CheckState.Checked)
         window._rip()
         record = self._record()
         self.assertEqual(record["scan_id"], "scan-1")

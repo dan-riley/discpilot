@@ -321,15 +321,15 @@ class _Context:
     matches: Dict[str, TitleMatch]
 
 
-def _version_split(features: Dict[int, int]) -> Tuple[Optional[int], FrozenSet[int], bool]:
+def _version_split(features: Dict[int, int], allow_shortest: bool = True) -> Tuple[Optional[int], FrozenSet[int], bool]:
     """Pick the main feature among the feature-length titles.
 
     Returns (main index or None, candidate indices, episode-like flag). Candidates are
     feature-length: within VERSION_WINDOW of the longest title and at least FEATURE_FLOOR. A single
     candidate is the main feature; several candidates are left unresolved — choosing between cuts
     is a guess until identification says which should be on the disc. Below the floor, one standing
-    title is still the main feature, but a run of same-length titles reads as episodes and gets no
-    main feature until episode detection exists.
+    title is still the main feature unless `allow_shortest` is off, but a run of same-length titles
+    reads as episodes and gets no main feature until episode detection exists.
     """
     if not features:
         return None, frozenset(), False
@@ -344,7 +344,7 @@ def _version_split(features: Dict[int, int]) -> Tuple[Optional[int], FrozenSet[i
         ]
         if len(cluster) >= EPISODE_CLUSTER_MIN_TITLES:
             episode_like = True
-        else:
+        elif allow_shortest:
             # One feature-length-ish title on a disc of short extras: it is the main feature.
             candidates = [max(features, key=lambda index: features[index])]
     main = candidates[0] if len(candidates) == 1 else None
@@ -496,8 +496,9 @@ def classify_disc(disc: DiscFacts, match: Optional[DiscMatch] = None) -> Tuple[T
     exempts titles the catalog named. Of what remains, the single feature-length candidate is the
     main feature and is kept; several candidates are feature-length versions the classifier will
     not choose between, so they all go to review; everything else is an extra. The duration
-    heuristic runs only when the catalog did not place the disc on a non-film disc: a disc placed
-    there has no main feature, and its longest extra stays an extra.
+    heuristic runs on every disc the catalog matched; a non-film placement stands down only its
+    below-floor fallback, so a bonus disc's longest short stays an extra while a feature-length
+    title crowns wherever it stands.
     """
     titles = disc.titles
     matches = {tm.scan_local_key: tm for tm in match.title_matches} if match is not None else {}
@@ -522,14 +523,15 @@ def classify_disc(disc: DiscFacts, match: Optional[DiscMatch] = None) -> Tuple[T
     clutter = _find_clutter(titles, claimed, matches, disc.disc_label)
     structural = frozenset(duplicates) | frozenset(play_alls) | frozenset(clutter)
     features: Dict[int, int] = {}
-    # A disc the catalog places on a non-film disc carries no duration heuristic; the heuristic
-    # stands only for discs the catalog did not place.
-    if match is None or match.disc is None or match.disc.is_film:
-        for index, title in enumerate(titles):
-            if index in structural:
-                continue
-            if title.video is not None and title.duration_seconds is not None:
-                features[index] = title.duration_seconds
+    for index, title in enumerate(titles):
+        if index in structural:
+            continue
+        if title.video is not None and title.duration_seconds is not None:
+            features[index] = title.duration_seconds
+    # The placement gates only the below-floor fallback: a bonus disc's longest short stays an
+    # extra, but a feature-length title crowns on any placement — a catalog page that lists the
+    # film on no disc entry places every disc of that film on a non-film entry.
+    placed_bonus = match is not None and match.disc is not None and not match.disc.is_film
     if catalog_main:
         # The identification is the classification: the heuristic stands down, having nothing left
         # to guess. Several MainMovie pairings are competing cuts the classifier will not choose
@@ -538,7 +540,7 @@ def classify_disc(disc: DiscFacts, match: Optional[DiscMatch] = None) -> Tuple[T
         candidates = catalog_main
         episode_like = False
     else:
-        main_index, candidates, episode_like = _version_split(features)
+        main_index, candidates, episode_like = _version_split(features, allow_shortest=not placed_bonus)
     identified = frozenset(index for index in candidates if _named_selected(matches.get(titles[index].scan_local_key)))
     ctx = _Context(features=features, main_index=main_index, candidates=candidates,
                    episode_like=episode_like, identified=identified, catalog_main=catalog_main,

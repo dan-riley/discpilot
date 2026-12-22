@@ -467,14 +467,27 @@ class ExtrasTests(unittest.TestCase):
         self.assertEqual(naming.proposals[1].filename_stem, "SF_12_Credits")
 
     def test_an_unnamed_extra_takes_the_works_title(self):
-        # An extra the catalog left unnamed stands under the work's title — the same name the main
+        # An extra the disc left unnamed too stands under the work's title — the same name the main
         # feature carries — so renaming the work carries through to it.
-        disc = make_disc([make_title(0, "Movie"), make_title(1, "SF_12_Credits", duration=600)])
+        disc = make_disc([make_title(0, "Movie"), make_title(1, "", duration=600)])
 
         naming = propose_names(disc, _assessments(disc.titles), PLEX, WorkInfo(title="Some Movie", year=1999))
 
         self.assertEqual(naming.proposals[1].display_name, "Some Movie")
         self.assertEqual(naming.proposals[1].filename_stem, "Some Movie")
+
+    def test_an_unnamed_extra_keeps_the_name_the_disc_authored_over_the_work_title(self):
+        # In a test disc, the disc authors a comment name for the extra, the catalog names
+        # nothing for it, and the proposal used to rename it after the work — the authored name stood
+        # in the Name field at scan time and vanished once the analysis landed.
+        disc = make_disc(
+            [make_title(0, "Movie"), make_title(1, "Scene Selection", duration=600)], label="MOVIE LABEL"
+        )
+
+        naming = propose_names(disc, _assessments(disc.titles), PLEX, WorkInfo(title="Some Movie", year=1999))
+
+        self.assertEqual(naming.proposals[1].display_name, "Scene Selection")
+        self.assertEqual(naming.proposals[1].filename_stem, "Scene Selection")
 
     def test_a_named_extra_ignores_the_works_title(self):
         disc = make_disc([make_title(0, "Movie"), make_title(1, "SF_12_Credits", duration=600)])
@@ -486,7 +499,7 @@ class ExtrasTests(unittest.TestCase):
         self.assertEqual(naming.proposals[1].filename_stem, "Credits")
 
     def test_an_unnamed_extra_takes_the_disc_label_without_identification(self):
-        disc = make_disc([make_title(0, "Movie"), make_title(1, "Making Of", duration=1800)], label="SOME_MOVIE")
+        disc = make_disc([make_title(0, "Movie"), make_title(1, "SOME_MOVIE", duration=1800)], label="SOME_MOVIE")
 
         naming = propose_names(disc, _assessments(disc.titles), PLEX)
 
@@ -495,8 +508,8 @@ class ExtrasTests(unittest.TestCase):
     def test_unnamed_extras_sharing_the_works_title_take_title_numbers_on_the_file(self):
         disc = make_disc([
             make_title(0, "Movie"),
-            make_title(1, "Making Of", duration=1800),
-            make_title(2, "Making Of", duration=1700),
+            make_title(1, "", duration=1800),
+            make_title(2, "", duration=1700),
         ])
 
         naming = propose_names(disc, _assessments(disc.titles), PLEX, WorkInfo(title="Some Movie", year=1999))
@@ -646,14 +659,14 @@ class GroupingTests(unittest.TestCase):
         self.assertEqual(naming.proposals[1].display_name, "Trailers - Theatrical")
 
     def test_an_unnamed_trailer_takes_the_prefix_too(self):
-        # The prefix stands on the classification alone: an extra the catalog left unnamed still
-        # stands under the work's title, prefixed.
+        # The prefix stands on the classification alone: an extra the catalog left unnamed keeps
+        # the name the disc authored for it, prefixed.
         disc = make_disc([make_title(0, "Movie"), make_title(1, "SF_12_Trailer", duration=120)])
 
         naming = propose_names(disc, _assessments(disc.titles, [MAIN_FEATURE, TRAILERS]), PLEX,
                                WorkInfo(title="Some Movie", year=1999))
 
-        self.assertEqual(naming.proposals[1].display_name, "Trailers - Some Movie")
+        self.assertEqual(naming.proposals[1].display_name, "Trailers - SF_12")
 
     def test_flattening_leaves_features_under_their_own_names(self):
         style = replace(PLEX, group_features=False)
@@ -790,7 +803,7 @@ class NamingKnobTests(unittest.TestCase):
         # carrying video stands in for the disc's resolution. The tags label the main feature's
         # file only, so nothing here carries one — the point is that the stand-in resolves
         # without a main feature to trip over.
-        disc = make_disc([make_title(0, "A", video="1920x1080"), make_title(1, "B", video="3840x2160")])
+        disc = make_disc([make_title(0, "", video="1920x1080"), make_title(1, "", video="3840x2160")])
         assessments = _assessments(disc.titles, [EXTRA, EXTRA])
         style = replace(PLEX, include_resolution=True)
 

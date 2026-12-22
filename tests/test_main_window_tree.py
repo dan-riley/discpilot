@@ -388,6 +388,50 @@ class MainWindowTreeTests(unittest.TestCase):
             window.close()
 
 
+    def test_selection_count_tally_follows_the_title_checks(self):
+        # The action row's tally counts the checked titles as the checks move: what the rip would take.
+        app = QApplication.instance() or QApplication([])
+        window = MainWindow(auto_scan_drives=False)
+        try:
+            window._show_titles(
+                [
+                    ScannedTitle(
+                        number=3,
+                        name="First title",
+                        duration="1:00",
+                        size="1 GB",
+                        chapters="4",
+                        source="00003.mpls",
+                        output_name="first.mkv",
+                        selected=True,
+                        tracks=[],
+                        tree_info="Title 3: First title",
+                    ),
+                    ScannedTitle(
+                        number=4,
+                        name="Second title",
+                        duration="0:45",
+                        size="800 MB",
+                        chapters="2",
+                        source="00004.mpls",
+                        output_name="second.mkv",
+                        selected=False,
+                        tracks=[],
+                        tree_info="Title 4: Second title",
+                    ),
+                ]
+            )
+            self.assertEqual(window.selection_label.text(), "1 of 2 title(s) selected")
+            window._set_all_selected(False)
+            self.assertEqual(window.selection_label.text(), "0 of 2 title(s) selected")
+            window.title_tree.topLevelItem(0).setCheckState(0, Qt.CheckState.Checked)
+            self.assertEqual(window.selection_label.text(), "1 of 2 title(s) selected")
+        finally:
+            window._thread.quit()
+            self.assertTrue(window._thread.wait(2000))
+            window._allow_close = True
+            window.close()
+
     def test_details_panel_shows_segments_and_comment_above_output_filename(self):
         # The segment map (what an aggregating title is composed of) and the disc's own
         # comment show in the details pane just above the output filename; a title with

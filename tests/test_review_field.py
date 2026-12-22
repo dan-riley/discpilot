@@ -12,7 +12,8 @@ from dataclasses import replace
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QApplication, QComboBox, QLineEdit, QStyleOptionViewItem
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication, QComboBox, QCompleter, QLineEdit, QStyleOptionViewItem
 
 from discpilot.analysis import DEFAULT_STYLE, DiscAnalysis
 from discpilot.classify import DELETED_SCENES, TRAILERS, classify_disc
@@ -300,6 +301,38 @@ class ReviewFieldTests(unittest.TestCase):
         decision = window._review.decision("scan-1:0")
         self.assertEqual(decision.name_status, PROPOSED)
         self.assertEqual(decision.match_status, MATCH_RESOLVED)
+
+    def test_typing_in_the_dropdown_field_keeps_what_you_type(self):
+        # The field stays freely editable even when the typed text prefix-matches a candidate:
+        # the candidates filter a popup below it instead of completing inline, which would
+        # rewrite the field to the candidate.
+        window = self._open(_analysis(ambiguous=True))
+        row = window.title_tree.topLevelItem(0)
+        index = window.title_tree.indexFromItem(row, 0)
+        editor = window._title_delegate.createEditor(window.title_tree.viewport(), QStyleOptionViewItem(), index)
+        self.assertIsInstance(editor, QComboBox)
+        completer = editor.completer()
+        self.assertEqual(completer.completionMode(), QCompleter.CompletionMode.PopupCompletion)
+        self.assertIs(completer.model(), editor.model())
+
+        # Completion only fires while the editor is up and focused, as it is in a real edit.
+        editor.show()
+        line = editor.lineEdit()
+        line.setFocus()
+        self.app.processEvents()
+        line.selectAll()
+        QTest.keyClicks(line, "Teaser")
+        self.app.processEvents()
+        self.assertEqual(line.text(), "Teaser")
+        popup_model = completer.popup().model()
+        self.assertEqual([popup_model.data(popup_model.index(i, 0)) for i in range(popup_model.rowCount())],
+                         ["Teaser Trailer (1:30)"])
+
+        window._title_delegate.setModelData(editor, window.title_tree.model(), index)
+        self.assertEqual(row.text(0), "Teaser")
+        decision = window._review.decision("scan-1:0")
+        self.assertEqual(decision.name_status, EDITED)
+        self.assertEqual(decision.name, "Teaser")
 
     def test_picking_a_grouped_candidate_saves_the_grouped_name(self):
         # With grouping on, the dropdown shows the grouped names and a pick saves one as-is —

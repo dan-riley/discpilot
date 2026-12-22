@@ -28,10 +28,10 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QComboBox,
+    QCompleter,
     QDialog,
     QFileDialog,
     QHBoxLayout,
-    QHeaderView,
     QLabel,
     QLineEdit,
     QMainWindow,
@@ -51,7 +51,7 @@ from discpilot.analysis import DiscAnalysis
 from discpilot.application.worker import EngineWorker, RipRequest
 from discpilot.catalog.base import SearchResult
 from discpilot.catalog.thediscdb import TheDiscDbMatch
-from discpilot.classify import MAIN_FEATURE, SKIP, TitleAssessment
+from discpilot.classify import KEEP, MAIN_FEATURE, TitleAssessment
 from discpilot.decision_log import RipRow, append_record, build_rip_record, log_path_for
 from discpilot.matcher import MatchCandidate, MatchSelection, first_title
 from discpilot.naming import (
@@ -135,6 +135,11 @@ class _NameEditor(QLineEdit):
 
 # Set the baseline for the first column
 _DEFAULT_COLUMN0_WIDTH = 250
+_DEFAULT_COLUMN1_WIDTH = 250
+
+# The checkbox's inset from the cell's left edge. The caret paints in the indent column beside it;
+# any inset left a gap between the two that read as one empty slot, so the checkbox sits flush.
+_CHECKBOX_LEFT = 0
 
 # The release combo's fixed width: wide enough for the longest mainstream release names to read
 # almost in full, so the combo holds one width across discs and matches instead of resizing with
@@ -246,6 +251,13 @@ class _TitleTreeDelegate(QStyledItemDelegate):
             editor.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
             editor.addItems(labels)
             editor.setCurrentText(item.text(0))
+            # The completer Qt attaches to editable combos completes inline and rewrites typed text
+            # to a candidate; these filter a popup instead, so the field keeps what was typed.
+            completer = QCompleter(editor)
+            completer.setModel(editor.model())
+            completer.setCompletionMode(QCompleter.CompletionMode.PopupCompletion)
+            completer.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
+            editor.setCompleter(completer)
         else:
             editor = super().createEditor(parent, option, index)
         if editor is not None:
@@ -337,7 +349,7 @@ class _TitleTreeDelegate(QStyledItemDelegate):
         if item.parent() is None:
             cell = self._tree.visualRect(self._tree.indexFromItem(item, 0))
             if cell.isValid():
-                text_left = cell.left() + 6 + CHECKBOX_SIZE + 6
+                text_left = cell.left() + _CHECKBOX_LEFT + CHECKBOX_SIZE + 6
                 return QRect(text_left, rect.top(), cell.right() - text_left, rect.height())
             return rect
         name_left = band_left(self._tree, rect)
@@ -478,7 +490,7 @@ class _TitleTreeDelegate(QStyledItemDelegate):
     def _paint_leading(painter: QPainter, rect: QRect, item: "QTreeWidgetItem"):
         """Paint a row's checkbox slot and kind icon; returns (checkbox_rect, text_left) for the caller's
         label/Name text. The caller owns painter save/restore."""
-        checkbox_rect = QRectF(rect.left() + 6, rect.center().y() - CHECKBOX_SIZE / 2,
+        checkbox_rect = QRectF(rect.left() + _CHECKBOX_LEFT, rect.center().y() - CHECKBOX_SIZE / 2,
                                CHECKBOX_SIZE, CHECKBOX_SIZE)
         text_left = checkbox_rect.right() + 6
         icon = item.icon(0)
@@ -765,8 +777,9 @@ class MainWindow(QMainWindow):
         # Source and output filename live in the Details panel, not the tree.
         self.title_tree.setColumnCount(5)
         self.title_tree.setHeaderLabels(["Name", "Track / detail", "Chapters", "Duration", "Size"])
-        self.title_tree.header().setStretchLastSection(False)
-        self.title_tree.header().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        # Size stretches last so spare width never lands dead past the columns; column 0 keeps the
+        # width set per scan below — a Stretch mode on it silently overrides setColumnWidth.
+        self.title_tree.header().setStretchLastSection(True)
         # The delegate paints every row background itself with uniform colors; keep the tree's
         # alternating rows off so the style does not layer a second shade underneath.
         self.title_tree.setAlternatingRowColors(False)
@@ -814,6 +827,9 @@ class MainWindow(QMainWindow):
         action_row.addWidget(self.expand_all_button)
         action_row.addWidget(self.collapse_all_button)
         action_row.addStretch(1)
+        # The selection tally lives beside the commit action: what would rip, counted as the checks move.
+        self.selection_label = QLabel("")
+        action_row.addWidget(self.selection_label)
         self.cancel_button = QPushButton("Cancel operation")
         self.cancel_button.clicked.connect(self._cancel_operation)
         self.rip_button = QPushButton("Rip selected")
@@ -1194,14 +1210,13 @@ class MainWindow(QMainWindow):
             # expansion is never remembered across rescans, and nested tracks start collapsed too —
             # the user expands them to see the nesting.
             item.setExpanded(False)
-        # Column 0 is the wide primary-text column; column 1 is the secondary Name column and stays
-        # narrow (long track Names paint across the row's remaining columns). Chapters/Duration/Size
-        # hold short values, so size them tightly to their headers.
+        # Column 0 holds the title Name / track label and column 1 the detail band the track Names
+        # paint across; the two match in width. Chapters/Duration/Size hold short values, sized
+        # tightly to their headers, and Size stretches last.
         self.title_tree.setColumnWidth(0, _DEFAULT_COLUMN0_WIDTH)
-        self.title_tree.setColumnWidth(1, 150)
+        self.title_tree.setColumnWidth(1, _DEFAULT_COLUMN1_WIDTH)
         self.title_tree.setColumnWidth(2, 78)
         self.title_tree.setColumnWidth(3, 92)
-        self.title_tree.setColumnWidth(4, 82)
         if self.title_tree.topLevelItemCount():
             first_item = self.title_tree.topLevelItem(0)
             if first_item is not None:
@@ -1222,7 +1237,8 @@ class MainWindow(QMainWindow):
         is what rips, until the user edits it — every edit records a decision in the review session.
         The Movie field above the tree seeds the detected work title; editing it re-renders the
         folder and the rows the naming governs (`_movie_name_edited`).
-        The row's check state follows the recommendation: keep and review check the title, skip unchecks it. Titles
+        The row's check state follows what the review stands behind: a named match or a keep recommendation
+        checks the title, unnamed review titles and skips wait unchecked. Titles
         are matched by their MakeMKV number, which is what the rows carry; the analysis keys its
         titles by a scan id of its own that the pane never sees. A rescan rebuilds the rows and so
         drops the old analysis with them.
@@ -1277,7 +1293,10 @@ class MainWindow(QMainWindow):
                 item.setData(0, _MATCH_LABELS_ROLE, _candidate_labels(assessments.get(key), naming.style))
                 assessment = assessments.get(key)
                 if assessment is not None:
-                    checked = assessment.selection_recommendation != SKIP
+                    # Only what the review stands behind arrives checked: a named catalog match or
+                    # the classifier's keep; unnamed review titles wait for the user's own check.
+                    named = assessment.selected_match is not None and assessment.selected_match.named
+                    checked = named or assessment.selection_recommendation == KEEP
                     item.setCheckState(0, Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked)
                 proposal = proposals.get(key)
                 if proposal is not None:
@@ -1905,11 +1924,27 @@ class MainWindow(QMainWindow):
 
     @Slot()
     def _update_actions(self, *_args: object) -> None:
+        self._update_selection_count()
         # The search needs a scan to search: the field stands empty and disabled until one lands.
         self.search_button.setEnabled(self._has_scan and not self._busy)
         self.rip_button.setEnabled(
             self._has_scan and not self._busy and bool(self._selected_title_numbers())
         )
+
+    def _update_selection_count(self) -> None:
+        """The action row's tally: how many of the scan's titles carry a check, beside what the rip
+        would take. Empty until a scan lands."""
+        if not self._has_scan:
+            self.selection_label.setText("")
+            return
+        total = self.title_tree.topLevelItemCount()
+        checked = sum(
+            1
+            for index in range(total)
+            if (row := self.title_tree.topLevelItem(index)) is not None
+            and row.checkState(0) == Qt.CheckState.Checked
+        )
+        self.selection_label.setText("{:d} of {:d} title(s) selected".format(checked, total))
 
     def closeEvent(self, event: QCloseEvent) -> None:
         if self._allow_close:

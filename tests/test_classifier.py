@@ -814,8 +814,10 @@ class ClutterTests(unittest.TestCase):
 
 
 class PlacedBonusDiscTests(unittest.TestCase):
-    """A disc the catalog places on a non-film disc carries no main feature: the duration heuristic
-    stands only for discs the catalog could not place."""
+    """A disc the catalog places on a non-film disc still crowns a feature-length title as its
+    main feature; only the below-floor fallback stands down, so a bonus disc's longest short stays
+    an extra. A page that lists the film on no disc entry places every disc of that film on a
+    non-film entry, so the placement must not cost the disc its main feature."""
 
     @staticmethod
     def _disc(number=2, is_film=False):
@@ -838,15 +840,17 @@ class PlacedBonusDiscTests(unittest.TestCase):
         self.assertEqual(doc.selection_recommendation, KEEP)
         self.assertIsNotNone(doc.selected_match)
 
-    def test_a_feature_length_title_is_not_the_main_feature_either(self):
-        # The gate is the disc's placement, not the title's runtime: a 90-minute documentary on a
-        # bonus disc is the longest extra there is, not the movie.
+    def test_a_feature_length_title_crowns_even_on_a_placed_bonus_disc(self):
+        # The feature floor is the gate, not the placement: a 90-minute title reaches it, so it is
+        # the disc's main feature wherever the catalog placed the disc.
         by_key = _assessments(
             [make_title(0, "Documentary", duration=5400, source="00800.mpls")],
             _disc_match(disc=self._disc()),
         )
 
-        self.assertEqual(by_key["scan-1:0"].classification, EXTRA)
+        main = by_key["scan-1:0"]
+        self.assertEqual(main.classification, MAIN_FEATURE)
+        self.assertEqual(main.selection_recommendation, KEEP)
 
     def test_a_placed_film_disc_keeps_the_duration_heuristic(self):
         by_key = _assessments(

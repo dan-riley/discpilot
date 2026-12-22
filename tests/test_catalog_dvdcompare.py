@@ -235,7 +235,7 @@ class GetFilmTests(AdapterTestCase):
 
 class FeatureDetailTests(AdapterTestCase):
     """The two fields the chapter pass and the grouping read: `image_count`, parsed out of the
-    feature_type text, and `parent_title`, the runtime-less heading a feature is listed under."""
+    feature_type text, and `parent_title`, the heading a feature is listed under."""
 
     def _film_with(self, *features):
         return library_models.FilmComparison(
@@ -268,7 +268,9 @@ class FeatureDetailTests(AdapterTestCase):
         self.assertEqual(features[1].image_count, 22)
         self.assertIsNone(features[2].image_count)
 
-    def test_a_child_carries_only_a_runtime_less_heading_s_name(self):
+    def test_a_child_carries_the_heading_it_is_listed_under(self):
+        # Timed and play-all headings group too: a piece selected on its own needs the heading's
+        # name to say what group it belongs to ("Deleted Scenes - Deleted scene #1").
         film = self._film_with(
             library_models.Feature(
                 title="Archives",
@@ -279,13 +281,20 @@ class FeatureDetailTests(AdapterTestCase):
                 runtime_seconds=1800,
                 children=[library_models.Feature(title="Making Of", runtime_seconds=1200)],
             ),
+            library_models.Feature(
+                title="Deleted Scenes",
+                runtime_seconds=257,
+                is_play_all=True,
+                children=[library_models.Feature(title="Deleted scene #1", runtime_seconds=58)],
+            ),
         )
         adapter = self._adapter(_ScriptedLibrary(film=film))
 
         features = adapter.get_film(900001).releases[0].discs[0].features
 
         self.assertEqual(features[0].children[0].parent_title, "Archives")
-        self.assertIsNone(features[1].children[0].parent_title)
+        self.assertEqual(features[1].children[0].parent_title, "Featurettes")
+        self.assertEqual(features[2].children[0].parent_title, "Deleted Scenes")
         # The heading itself carries no parent of its own at the top level.
         self.assertIsNone(features[0].parent_title)
 

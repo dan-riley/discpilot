@@ -464,8 +464,9 @@ def _named_match(assessment: TitleAssessment) -> Optional[MatchCandidate]:
 
 
 # A name's trailing "Trailer"/"Trailers" with the separators leading into it — the "Trailers - "
-# prefix already says the word, so it drops when the prefix applies.
-_TRAILER_WORD = re.compile(r"[\s\-–—:]*trailers?\s*$", re.IGNORECASE)
+# prefix already says the word, so it drops when the prefix applies. Underscores count: the disc's
+# own playlist-style names ("SF_12_Trailer") reach the grouping too.
+_TRAILER_WORD = re.compile(r"[\s\-–—:_]*trailers?\s*$", re.IGNORECASE)
 
 
 def apply_grouping(
@@ -595,11 +596,15 @@ def propose_names(
                 display = reformat_version_suffix(style.tag_separator, named.label)
                 evidence.append("named from the {:s} match: {:s}".format(named.source, named.label))
             else:
-                # An extra the catalog left unnamed takes the disc's authored title — the work's,
-                # or its volume label — the name the main feature stands under, so a rename of the
-                # work carries through; its working name stands only when no authored title exists.
+                # An extra the catalog left unnamed keeps the name the disc authored for it — the
+                # comment-derived working name — when the disc named it at all. Only an extra the
+                # disc left unnamed too takes the work's title or the volume label, the name the
+                # main feature stands under, so a rename of the work carries through.
+                authored_working = (
+                    title.original_name if title.original_name and title.original_name != disc.disc_label else ""
+                )
                 authored = (work.title if work is not None and work.title else "") or disc.disc_label
-                display = authored or title.original_name
+                display = authored_working or authored or title.original_name
             display, grouped_evidence = apply_grouping(
                 display,
                 parent_title=named.parent_title if named is not None else None,

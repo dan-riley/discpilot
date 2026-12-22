@@ -220,10 +220,10 @@ independent of the base look.
 
 #### Telling keep from review in the check state
 
-The analysis sets each row's check state to its recommendation, but the checkbox is binary: keep and
-review titles both arrive checked. The fix is to color-code them in the tree — keep and review in
-distinct colors — so they can be told apart at a glance; the Recommendation stays visible in the
-details pane meanwhile.
+A title arrives checked when a named catalog match or the classifier's keep stands behind it, but
+the checkbox is binary: a named-match review title arrives checked beside a keep. The fix is to
+color-code them in the tree — keep and review in distinct colors — so they can be told apart at a
+glance; the Recommendation stays visible in the details pane meanwhile.
 
 #### Progress bar: consistent height
 
@@ -327,13 +327,14 @@ paths.
 
 #### Smart grouping
 
-Grouping today follows the page's own headings: a feature listed under a runtime-less heading is
-named after it ("Heading - feature"), and trailers take the "Trailers - " prefix (2026-12-19,
-`auto-naming-plan.md` step 12). The next step is analyzing the names themselves to create groups the
-page does not carry — clustering the leftovers by what they are called, or promoting a recurring
-authoring-name prefix into a group — so a disc whose page lists nothing under headings still files
-its extras the way the user shelves them. Design it against the decision log's records: the proposals
-against the user's final names are exactly the material that shows which groups a real library wants.
+Grouping today follows the page's own headings: a feature listed under a heading — timed or
+play-all included — is named after it ("Heading - feature"), and trailers take the "Trailers - "
+prefix (2026-12-19, `auto-naming-plan.md` step 12). The next step is analyzing the names
+themselves to create groups the page does not carry — clustering the leftovers by what they are
+called, or promoting a recurring authoring-name prefix into a group — so a disc whose page lists
+nothing under headings still files its extras the way the user shelves them. Design it against the
+decision log's records: the proposals against the user's final names are exactly the material that
+shows which groups a real library wants.
 
 #### Cut and play-all preferences
 
@@ -487,13 +488,28 @@ easter-egg names, and easter-egg titles reach DiscPilot only through whatever a 
 
 #### The scraper's parser gaps
 
-Two confirmed gaps in `dvdcompare-scraper`'s parser, both with honest interim behavior on record
+Three confirmed gaps in `dvdcompare-scraper`'s parser. Two have honest interim behavior on record
 (decision 2026-12-14 in `auto-naming-plan.md`). Only the "Extras:" section enters the model, so a
 commentary sitting solely in the standalone `Commentaries:` section is lost — commentary naming waits
 on this. And a multi-runtime entry ("(2:43 + 18:15)") parses to no runtime, leaving its part titles
 unmatched — the fix should expose a parts list, not a sum or a first-part pick. The fix is additive:
-parse every labeled section and expose the `+`-joined runtimes as parts. The Easter-egg notes item
-above is the same decision — patch, fork, or upstream PR, eventually.
+parse every labeled section and expose the `+`-joined runtimes as parts.
+
+The third is heading detection. The parser calls a line a group heading only when it ends with ":" or carries
+"Play All" wording and a runtime inside the same parenthesis. Headings in other forms — a plain "Production",
+or "Deleted Scenes (with Play All function) (4:17)" with the wording and runtime split across parentheses —
+parse as ordinary features, and the page's dash-nested items flatten beside them: no parent title reaches naming,
+so the heading grouping never fires for that disc, and the cross-fill even reads the flattened
+"Production" heading as a runtime-less feature, splitting a sibling disc's piece in its place. A
+page whose headings end with colons  groups fine, which made the gap look
+disc-dependent. The interim behavior is honest — flat names, nothing mis-named. The parser-side fix
+is structural, not heuristic: the page marks every piece with a "- " dash prefix and the parser
+already reads those dashes — it only drops them when no heading was recognized to nest under, so
+believing them restores the tree with no content guesswork. The same signal never reaches
+DiscPilot, so DiscPilot-side grouping can only infer headings from titles and runtimes, where menus,
+unnamed features, and image-only pieces share the heading's shape.
+
+The Easter-egg notes item above is the same decision — patch, fork, or upstream PR, eventually.
 
 ### Release and packaging
 
