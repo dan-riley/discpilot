@@ -313,7 +313,7 @@ class _Context:
     """Everything the per-title assessment needs that the disc-wide pass computed."""
 
     features: Dict[int, int]
-    main_index: Optional[int]
+    main_indexes: FrozenSet[int]
     candidates: FrozenSet[int]
     episode_like: bool
     identified: FrozenSet[int]
@@ -357,11 +357,22 @@ def _assess(index: int, title: TitleFacts, ctx: _Context) -> TitleAssessment:
     evidence: List[str] = []
     if selected is not None:
         evidence.append('the catalog matched it to "{:s}"'.format(selected.label))
-    if index == ctx.main_index:
+    if index in ctx.main_indexes:
         classification, recommendation = MAIN_FEATURE, KEEP
         confidence = "high" if match is not None and match.precision is not None else "medium"
         if index in ctx.catalog_main:
-            evidence.append("the catalog identifies it as the disc's main movie")
+            if len(ctx.catalog_main) == 1:
+                evidence.append("the catalog identifies it as the disc's main movie")
+            else:
+                at_runtime = sum(
+                    1 for other in ctx.catalog_main if ctx.features.get(other) == ctx.features.get(index)
+                )
+                if at_runtime > 1:
+                    evidence.append(
+                        "the first of {:d} pairings at one runtime stands; the rest wait in review".format(at_runtime)
+                    )
+                else:
+                    evidence.append("the catalog pairs it as the main movie; no other pairing shares its runtime")
         else:
             duration = ctx.features[index]
             if duration < FEATURE_FLOOR_SECONDS:
@@ -371,10 +382,7 @@ def _assess(index: int, title: TitleFacts, ctx: _Context) -> TitleAssessment:
     elif index in ctx.candidates:
         classification, recommendation, confidence = MAIN_FEATURE, REVIEW, None
         if ctx.catalog_main:
-            evidence.append(
-                "one of {:d} titles the catalog pairs as the main movie; which to keep is a preference".format(
-                    len(ctx.candidates))
-            )
+            evidence.append("another pairing at the same runtime stands as the keep; which to keep is a preference")
         elif len(ctx.identified) == len(ctx.candidates):
             evidence.append(
                 "one of {:d} identified feature-length cuts; which to keep is a preference".format(len(ctx.candidates))
@@ -485,8 +493,10 @@ def classify_disc(disc: DiscFacts, match: Optional[DiscMatch] = None) -> Tuple[T
 
     A title the catalog's precision pairing names the main movie is the main feature itself: the
     structural rules and the duration heuristic — which exist to guess what the catalog left
-    unnamed — both yield to the identification, and several MainMovie pairings are competing cuts
-    the classifier will not choose between. The structural rules run first: an identical copy is a
+    unnamed — both yield to the identification. Several MainMovie pairings are competing cuts at
+    the same runtime: the first in title order stands as the keep and the rest go to review; pairings
+    at different runtimes are different cuts and all stand as keeps. The structural rules run
+    first: an identical copy is a
     duplicate to skip, a title whose runtime is the sum of other titles is a play-all left as an
     extra for review, and clutter (very short titles, authored clutter names) is skipped among the
     titles duplicate and play-all left — parts included, the structural rule having already
@@ -532,17 +542,30 @@ def classify_disc(disc: DiscFacts, match: Optional[DiscMatch] = None) -> Tuple[T
     # extra, but a feature-length title crowns on any placement — a catalog page that lists the
     # film on no disc entry places every disc of that film on a non-film entry.
     placed_bonus = match is not None and match.disc is not None and not match.disc.is_film
+    main_indexes: FrozenSet[int]
     if catalog_main:
         # The identification is the classification: the heuristic stands down, having nothing left
-        # to guess. Several MainMovie pairings are competing cuts the classifier will not choose
-        # between.
-        main_index = next(iter(catalog_main)) if len(catalog_main) == 1 else None
+        # to guess. Pairings sharing a runtime are competing cuts of one film: the first in title
+        # order stands as the keep — the duplicate rule's own tie-break — and the rest go to review.
+        # Pairings at different runtimes are different cuts, and each stands as a keep.
+        if len(catalog_main) == 1:
+            main_indexes = catalog_main
+        else:
+            crowned = set()
+            runtimes = set()
+            for index in sorted(catalog_main):
+                runtime = features.get(index)
+                if runtime not in runtimes:
+                    runtimes.add(runtime)
+                    crowned.add(index)
+            main_indexes = frozenset(crowned)
         candidates = catalog_main
         episode_like = False
     else:
-        main_index, candidates, episode_like = _version_split(features, allow_shortest=not placed_bonus)
+        main, candidates, episode_like = _version_split(features, allow_shortest=not placed_bonus)
+        main_indexes = frozenset([main]) if main is not None else frozenset()
     identified = frozenset(index for index in candidates if _named_selected(matches.get(titles[index].scan_local_key)))
-    ctx = _Context(features=features, main_index=main_index, candidates=candidates,
+    ctx = _Context(features=features, main_indexes=main_indexes, candidates=candidates,
                    episode_like=episode_like, identified=identified, catalog_main=catalog_main,
                    matches=matches)
     assessments: List[TitleAssessment] = []

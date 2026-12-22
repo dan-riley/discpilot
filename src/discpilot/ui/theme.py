@@ -7,6 +7,7 @@ system's display scaling.
 """
 
 from dataclasses import dataclass
+from typing import Optional
 
 from PySide6.QtGui import QColor, QFont, QPalette
 
@@ -23,9 +24,9 @@ _UI_FONT_FAMILY = "Segoe UI"
 _LOG_FONT_FAMILY = "Consolas"
 
 # How far a derived row color travels toward the tone it is mixed with: an alternate row sits most of
-# the way to the window tone, a hover row a little of the way to the highlight.
+# the way to the window tone, a separator just off the base toward the text.
 _ALTERNATE_WEIGHT = 0.85
-_HOVER_WEIGHT = 0.12
+_SEPARATOR_WEIGHT = 0.14
 
 # The checkbox's border and mark are the text color toned toward the base; the disabled pair tones
 # further, and its fill drops to the window tone so an inactive row still reads as inactive.
@@ -68,12 +69,13 @@ def log_font(base: QFont) -> QFont:
 
 @dataclass(frozen=True)
 class RowColors:
-    """The title tree's row colors: its four row backgrounds and the two text colors a row can use."""
+    """The title tree's row colors: its row backgrounds, the separator line between title rows, and
+    the two text colors a row can use."""
 
     base: QColor
     alternate: QColor
-    hover: QColor
     selected: QColor
+    separator: QColor
     text: QColor
     selected_text: QColor
 
@@ -86,8 +88,8 @@ def row_colors(palette: QPalette) -> RowColors:
     return RowColors(
         base=base,
         alternate=_mix(base, window, _ALTERNATE_WEIGHT),
-        hover=_mix(base, highlight, _HOVER_WEIGHT),
         selected=highlight,
+        separator=_mix(base, palette.color(QPalette.ColorRole.WindowText), _SEPARATOR_WEIGHT),
         text=palette.color(QPalette.ColorRole.WindowText),
         selected_text=palette.color(QPalette.ColorRole.HighlightedText),
     )
@@ -100,6 +102,48 @@ class CheckboxInk:
     border: QColor
     fill: QColor
     mark: QColor
+
+
+# The semantic accents: hues that carry a meaning no palette role does — a keep's check and a
+# review's check, told apart at a glance. Fixed literals like the base palette's own tones and the
+# kind icons' hues: the app owns its colors, and these two say something the palette cannot.
+_KEEP_ACCENT = "#1a7f37"
+_REVIEW_ACCENT = "#d66c08"
+
+# How far a row's background travels toward its verdict accent: a checked row carries the hue at
+# full strength, an unchecked one at a lighter wash, so a keep still reads as an identified keep
+# after the user drops its check. The weights run high enough that the wash stays visible on both
+# the base and the alternate stripe — amber in particular sits close to white at low weights.
+_TINT_WEIGHT = 0.32
+_UNCHECKED_TINT_WEIGHT = 0.16
+
+
+@dataclass(frozen=True)
+class SemanticInk:
+    """The colors that qualify a title row beyond its selection state: the accents a checked
+    keep's and review's checkbox paints, and the dimmed text a title the catalog named nothing for wears."""
+
+    keep: QColor
+    review: QColor
+    dim_text: QColor
+
+
+def semantic_ink(palette: QPalette) -> SemanticInk:
+    """The verdict accents as the app's fixed hues; the dim text is the palette's own disabled text,
+    so an unmatched row reads in the app's inactive tone rather than a new one."""
+    return SemanticInk(
+        keep=QColor(_KEEP_ACCENT),
+        review=QColor(_REVIEW_ACCENT),
+        dim_text=palette.color(QPalette.ColorGroup.Disabled, QPalette.ColorRole.Text),
+    )
+
+
+def verdict_tint(background: QColor, accent: Optional[QColor], checked: bool) -> QColor:
+    """The row background under a verdict accent: `accent` blended into `background` at the checked
+    or the unchecked weight. No accent, the background stands as it was."""
+    if accent is None:
+        return background
+    return _mix(background, accent, _TINT_WEIGHT if checked else _UNCHECKED_TINT_WEIGHT)
 
 
 def checkbox_ink(palette: QPalette, enabled: bool) -> CheckboxInk:

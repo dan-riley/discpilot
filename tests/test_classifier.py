@@ -921,9 +921,9 @@ class MainMovieIdentificationTests(unittest.TestCase):
         self.assertEqual(main.classification, MAIN_FEATURE)
         self.assertEqual(main.selection_recommendation, KEEP)
 
-    def test_two_main_movie_pairings_are_competing_cuts_for_review(self):
-        # TheDiscDB naming two titles the main movie is a competing-cuts disc: the classifier will
-        # not choose between them.
+    def test_pairings_at_different_runtimes_both_stand_as_keeps(self):
+        # Different runtimes are different cuts — Theatrical and Extended are not the same film
+        # twice — so both stand as keeps by default.
         by_key = _assessments(
             [make_title(0, "Theatrical", duration=7200, source="00800.mpls"),
              make_title(1, "Extended", duration=7800, source="00801.mpls")],
@@ -932,8 +932,48 @@ class MainMovieIdentificationTests(unittest.TestCase):
         )
 
         for key in ("scan-1:0", "scan-1:1"):
-            self.assertEqual(by_key[key].classification, MAIN_FEATURE)
-            self.assertEqual(by_key[key].selection_recommendation, REVIEW)
+            assessment = by_key[key]
+            self.assertEqual(assessment.classification, MAIN_FEATURE)
+            self.assertEqual(assessment.selection_recommendation, KEEP)
+            self.assertIn("no other pairing shares its runtime", " ".join(assessment.evidence))
+
+    def test_pairings_at_one_runtime_crown_the_first_and_review_the_rest(self):
+        # The same runtime twice is a competing-cuts disc: the first in title order stands as the
+        # keep — the rip never starts with nothing selected — and the other waits in review, a
+        # preference the user flips.
+        by_key = _assessments(
+            [make_title(0, "Theatrical", duration=7200, source="00800.mpls"),
+             make_title(1, "Extended", duration=7200, source="00801.mpls")],
+            _disc_match(_precision_match("scan-1:0", "Theatrical Cut", "MainMovie"),
+                        _precision_match("scan-1:1", "Extended Cut", "MainMovie")),
+        )
+
+        first, second = by_key["scan-1:0"], by_key["scan-1:1"]
+        self.assertEqual(first.classification, MAIN_FEATURE)
+        self.assertEqual(first.selection_recommendation, KEEP)
+        self.assertIn(
+            "the first of 2 pairings at one runtime stands; the rest wait in review", " ".join(first.evidence)
+        )
+        self.assertEqual(second.classification, MAIN_FEATURE)
+        self.assertEqual(second.selection_recommendation, REVIEW)
+        self.assertIn(
+            "another pairing at the same runtime stands as the keep", " ".join(second.evidence)
+        )
+
+    def test_keeps_group_by_runtime_so_three_pairings_crown_two(self):
+        # The grouping runs across the whole disc: two pairings at one runtime crown only the
+        # first, while the pairing at a different runtime stands beside them.
+        by_key = _assessments(
+            [make_title(0, "Theatrical", duration=7200, source="00800.mpls"),
+             make_title(1, "Extended", duration=7200, source="00801.mpls"),
+             make_title(2, "Director's", duration=7800, source="00802.mpls")],
+            _disc_match(_precision_match("scan-1:0", "Theatrical Cut", "MainMovie"),
+                        _precision_match("scan-1:1", "Extended Cut", "MainMovie"),
+                        _precision_match("scan-1:2", "Director's Cut", "MainMovie")),
+        )
+
+        recommendations = {key: by_key[key].selection_recommendation for key in ("scan-1:0", "scan-1:1", "scan-1:2")}
+        self.assertEqual(recommendations, {"scan-1:0": KEEP, "scan-1:1": REVIEW, "scan-1:2": KEEP})
 
 
 if __name__ == "__main__":

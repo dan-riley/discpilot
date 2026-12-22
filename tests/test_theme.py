@@ -8,7 +8,15 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtGui import QColor, QFont, QPalette
 
-from discpilot.ui.theme import app_font, checkbox_ink, light_palette, log_font, row_colors
+from discpilot.ui.theme import (
+    app_font,
+    checkbox_ink,
+    light_palette,
+    log_font,
+    row_colors,
+    semantic_ink,
+    verdict_tint,
+)
 
 
 def _palette(window="#202020", base="#e8e8e8", text="#101010", highlight="#cc0000", selected_text="#ffffff"):
@@ -48,8 +56,8 @@ class RowColorTests(unittest.TestCase):
     def test_alternate_moves_from_base_toward_window(self):
         self._assert_between(self.rows.alternate, "#e8e8e8", "#202020")
 
-    def test_hover_moves_from_base_toward_highlight(self):
-        self._assert_between(self.rows.hover, "#e8e8e8", "#cc0000")
+    def test_separator_sits_just_off_the_base_toward_the_text(self):
+        self._assert_between(self.rows.separator, "#e8e8e8", "#101010")
 
     def test_selected_text_contrasts_with_the_selection(self):
         """A selected row paints its text in the highlight's own text color, so the two must differ."""
@@ -73,6 +81,46 @@ class CheckboxInkTests(unittest.TestCase):
         disabled = checkbox_ink(palette, False)
         self.assertGreater(disabled.border.lightness(), enabled.border.lightness())
         self.assertGreater(disabled.mark.lightness(), enabled.mark.lightness())
+
+
+class SemanticInkTests(unittest.TestCase):
+    def test_the_verdict_accents_are_the_apps_fixed_hues_on_any_palette(self):
+        app_ink = semantic_ink(light_palette())
+        other_ink = semantic_ink(_palette())
+        self.assertEqual(app_ink.keep, other_ink.keep)
+        self.assertEqual(app_ink.review, other_ink.review)
+        self.assertNotEqual(app_ink.keep, app_ink.review)
+
+    def test_dim_text_is_the_palettes_own_disabled_text(self):
+        palette = light_palette()
+        ink = semantic_ink(palette)
+        self.assertEqual(ink.dim_text, palette.color(QPalette.ColorGroup.Disabled, QPalette.ColorRole.Text))
+        # It reads as the app's inactive tone: lighter than the enabled text.
+        enabled = palette.color(QPalette.ColorRole.WindowText)
+        self.assertGreater(ink.dim_text.lightness(), enabled.lightness())
+
+
+class VerdictTintTests(unittest.TestCase):
+    def setUp(self):
+        self.background = QColor("#ffffff")
+        self.accent = QColor("#1a7f37")
+
+    def test_the_checked_row_travels_further_than_the_unchecked_one(self):
+        checked = verdict_tint(self.background, self.accent, True)
+        unchecked = verdict_tint(self.background, self.accent, False)
+        # Both washes sit between the background and the accent, the checked one further toward it.
+        self._assert_between(checked, "#ffffff", "#1a7f37")
+        self._assert_between(unchecked, "#ffffff", "#1a7f37")
+        self.assertLess(checked.lightness(), unchecked.lightness())
+
+    def test_no_accent_leaves_the_background_alone(self):
+        self.assertEqual(verdict_tint(self.background, None, True), self.background)
+        self.assertEqual(verdict_tint(self.background, None, False), self.background)
+
+    def _assert_between(self, color, first, second):
+        low, high = sorted((QColor(first).lightness(), QColor(second).lightness()))
+        self.assertGreater(color.lightness(), low)
+        self.assertLess(color.lightness(), high)
 
 
 class FontTests(unittest.TestCase):

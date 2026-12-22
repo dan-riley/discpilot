@@ -21,7 +21,6 @@ from PySide6.QtCore import (
 )
 from PySide6.QtGui import (
     QCloseEvent,
-    QCursor,
     QFont,
     QPainter,
 )
@@ -51,7 +50,7 @@ from discpilot.analysis import DiscAnalysis
 from discpilot.application.worker import EngineWorker, RipRequest
 from discpilot.catalog.base import SearchResult
 from discpilot.catalog.thediscdb import TheDiscDbMatch
-from discpilot.classify import KEEP, MAIN_FEATURE, TitleAssessment
+from discpilot.classify import KEEP, MAIN_FEATURE, REVIEW, TitleAssessment
 from discpilot.decision_log import RipRow, append_record, build_rip_record, log_path_for
 from discpilot.matcher import MatchCandidate, MatchSelection, first_title
 from discpilot.naming import (
@@ -84,7 +83,7 @@ from discpilot.engine.adapter import (
 )
 from discpilot.ui.source_selector import SourceSelector
 from discpilot.ui.icons import CHECKBOX_SIZE, kind_icon, paint_checkbox, rip_icon, rip_icon_size
-from discpilot.ui.theme import log_font, row_colors
+from discpilot.ui.theme import log_font, row_colors, semantic_ink, verdict_tint
 
 
 class _NameEditor(QLineEdit):
@@ -101,9 +100,11 @@ class _NameEditor(QLineEdit):
 
     def showEvent(self, event):
         """The view positions widget editors to the index's cell rect (column 1 only, ~150px).
-        Re-apply the full Name band width once the event loop settles."""
+        Re-apply the full Name band width once the event loop settles, and select the whole value
+        so a keystroke replaces it rather than appending."""
         super().showEvent(event)
         QTimer.singleShot(0, self._apply_band_geometry)
+        QTimer.singleShot(0, self.selectAll)
 
     def _apply_band_geometry(self) -> None:
         """Span the editor across the row's Name band: column 1's left edge to the row's right
@@ -214,6 +215,7 @@ class _TitleTreeDelegate(QStyledItemDelegate):
         # The palette is fixed at startup, so the derived row colors resolve once here.
         self._palette = tree.palette()
         self._rows = row_colors(self._palette)
+        self._semantic = semantic_ink(self._palette)
 
     def setModelData(self, editor, model, index):
         # The _NameEditor writes the track's Name directly on commit; the framework's default path
@@ -258,6 +260,10 @@ class _TitleTreeDelegate(QStyledItemDelegate):
             completer.setCompletionMode(QCompleter.CompletionMode.PopupCompletion)
             completer.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
             editor.setCompleter(completer)
+            # As on the plain Name editor: the whole value stands selected, so a keystroke replaces
+            # it. The view's own editor initialization runs before the event loop settles, so the
+            # selection lands last and cannot win.
+            QTimer.singleShot(0, editor.lineEdit().selectAll)
         else:
             editor = super().createEditor(parent, option, index)
         if editor is not None:
@@ -367,19 +373,52 @@ class _TitleTreeDelegate(QStyledItemDelegate):
         return bool(self._tree.selectionModel().isRowSelected(index.row(), parent))
 
     def _row_ink(self, item):
-        """The row's background and text colors for the current state: selection, hover, alternating,
-        or base. A selected row paints its text in the highlight's own text color."""
+        """The row's background and text colors for the current state: base, or — on track rows — the
+        alternating stripe, each tinted toward the row's keep/review verdict; selection overrides the
+        tint. Title rows take no stripe: the verdict's checked and unchecked weights read apart on one
+        background, and a light separator tells one title from the next. A selected row paints its
+        text in the highlight's own text color. A title row the catalog named nothing paints its text
+        dimmed, unless selected."""
         rows = self._rows
-        row_rect = self._tree.visualItemRect(item)
         if self._row_is_selected(item):
             return rows.selected, rows.selected_text
-        if self._tree.underMouse():
-            local = self._tree.viewport().mapFromGlobal(QCursor.pos())
-            if row_rect.contains(local):
-                return rows.hover, rows.text
-        # Alternate by flat display position, not the model row: the model row ignores hidden children,
-        # so stripe parity would restart after an expanded track group instead of continuing across it.
-        return (rows.alternate if _display_row(self._tree, item) % 2 == 1 else rows.base), rows.text
+        text = self._dim_text(item)
+        checked = item.checkState(0) == Qt.CheckState.Checked
+        if item.parent() is None:
+            background = rows.base
+        else:
+            # Alternate by flat display position, not the model row: the model row ignores hidden children,
+            # so stripe parity would restart after an expanded track group instead of continuing across it.
+            background = rows.alternate if _display_row(self._tree, item) % 2 == 1 else rows.base
+        return verdict_tint(background, self._verdict_accent(item), checked), text
+
+    def _dim_text(self, item):
+        """The dimmed text color for a title row the catalog named nothing — no match, or a pairing
+        that names no title — and the plain text color for every other row: identified titles and
+        the rows beneath them read at full strength."""
+        if item.parent() is None and item.data(0, _UNIDENTIFIED_ROLE):
+            return self._semantic.dim_text
+        return self._rows.text
+
+    def _verdict_accent(self, item):
+        """The classifier's keep green or review amber for a title row's verdict, or None when the
+        row is a track row or carries no keep/review verdict. Check state does not gate it: the row
+        keeps its verdict color after the user drops the check."""
+        if item.parent() is not None:
+            return None
+        verdict = item.data(0, _VERDICT_ROLE)
+        if verdict == KEEP:
+            return self._semantic.keep
+        if verdict == REVIEW:
+            return self._semantic.review
+        return None
+
+    def _checkbox_accent(self, item):
+        """The accent a checked title row's checkbox paints: the row's verdict color, so the check
+        itself reads at a glance. None when the row is unchecked or carries no keep/review verdict."""
+        if item.checkState(0) != Qt.CheckState.Checked:
+            return None
+        return self._verdict_accent(item)
 
     def _paint_row_background(self, painter, option, item, color):
         """Paint the row background over the cell the view is painting. The view clips each cell's
@@ -389,6 +428,18 @@ class _TitleTreeDelegate(QStyledItemDelegate):
         if rect.isNull() or not rect.isValid():
             rect = self._tree.visualItemRect(item)
         painter.fillRect(rect, color)
+
+    def _paint_row_separator(self, painter, option, item):
+        """A light line along a title row's bottom edge: the view clips each cell's paint to that
+        cell's rect, so each cell draws its own stretch and together they form one line across the
+        row. Track rows keep their stripe and take no line."""
+        if item.parent() is not None:
+            return
+        rect = option.rect
+        row_rect = self._tree.visualItemRect(item)
+        if not rect.isValid() or not row_rect.isValid():
+            return
+        painter.fillRect(QRect(rect.left(), row_rect.bottom(), rect.width(), 1), self._rows.separator)
 
     def paint(self, painter, option, index):
         item = self._tree.itemFromIndex(index)
@@ -449,6 +500,7 @@ class _TitleTreeDelegate(QStyledItemDelegate):
             # Title rows: columns 1-4 hold the source/chapters/duration/size texts; paint them in the
             # uniform text color on the shared row background.
             self._paint_row_background(painter, option, item, background)
+            self._paint_row_separator(painter, option, item)
             painter.save()
             painter.setRenderHint(QPainter.RenderHint.TextAntialiasing)
             painter.setPen(text)
@@ -465,6 +517,7 @@ class _TitleTreeDelegate(QStyledItemDelegate):
         # the rect from the style option: initStyleOption can hand back a null/zero rect (and a style that
         # blanks the text); visualRect is the view's own per-cell geometry and is always valid here.
         self._paint_row_background(painter, option, item, background)
+        self._paint_row_separator(painter, option, item)
         rect = self._tree.visualRect(index)
         painter.save()
         painter.setRenderHint(QPainter.RenderHint.TextAntialiasing)
@@ -484,6 +537,7 @@ class _TitleTreeDelegate(QStyledItemDelegate):
                 item.checkState(0),
                 bool(item.flags() & Qt.ItemFlag.ItemIsEnabled),
                 self._palette,
+                accent=self._checkbox_accent(item),
             )
 
     @staticmethod
@@ -512,6 +566,12 @@ _ANALYSIS_ROLE = Qt.ItemDataRole.UserRole + 5
 _REVIEW_KEY_ROLE = Qt.ItemDataRole.UserRole + 6
 # A title row's ranked match-candidate labels — the Name editor's dropdown when there are several
 _MATCH_LABELS_ROLE = Qt.ItemDataRole.UserRole + 7
+# A title row's selection verdict — keep or review — which tints its row and its checked checkbox
+# so the two ways a title reads apart at a glance
+_VERDICT_ROLE = Qt.ItemDataRole.UserRole + 8
+# A title row the catalog named nothing for — no match, or a pairing that names no title: its text
+# paints dimmed so identified titles read apart
+_UNIDENTIFIED_ROLE = Qt.ItemDataRole.UserRole + 9
 
 
 def _format_runtime(seconds: int) -> str:
@@ -791,6 +851,9 @@ class MainWindow(QMainWindow):
         self.title_tree.itemChanged.connect(self._item_changed)
         self.title_tree.itemClicked.connect(self._edit_name_on_click)
         self.title_tree.currentItemChanged.connect(self._update_details_panel)
+        # Expanding a title also expands the second level beneath it, so the derived streams (DTS
+        # cores, forced subtitles) show without a second click on each track.
+        self.title_tree.itemExpanded.connect(self._cascade_title_expansion)
         # Record every click's viewport position so the click-to-edit hit test can tell a Name click from
         # a checkbox/blank click; the global cursor does not move for synthesized clicks.
         self.title_tree.viewport().installEventFilter(_ClickTracker(self))
@@ -1237,8 +1300,9 @@ class MainWindow(QMainWindow):
         is what rips, until the user edits it — every edit records a decision in the review session.
         The Movie field above the tree seeds the detected work title; editing it re-renders the
         folder and the rows the naming governs (`_movie_name_edited`).
-        The row's check state follows what the review stands behind: a named match or a keep recommendation
-        checks the title, unnamed review titles and skips wait unchecked. Titles
+        The row's check state follows what the review stands behind: only the classifier's keep arrives
+        checked — review titles wait unchecked for the user's own decision, their row tint already making
+        the verdict visible. Titles
         are matched by their MakeMKV number, which is what the rows carry; the analysis keys its
         titles by a scan id of its own that the pane never sees. A rescan rebuilds the rows and so
         drops the old analysis with them.
@@ -1292,11 +1356,17 @@ class MainWindow(QMainWindow):
                 item.setData(0, _REVIEW_KEY_ROLE, key)
                 item.setData(0, _MATCH_LABELS_ROLE, _candidate_labels(assessments.get(key), naming.style))
                 assessment = assessments.get(key)
+                # The row's look follows the assessment: the verdict tints the row (the checked state
+                # strengthens the tint), and a title the catalog named nothing paints its text dimmed.
+                item.setData(
+                    0, _VERDICT_ROLE, assessment.selection_recommendation if assessment is not None else ""
+                )
+                matched = assessment.selected_match if assessment is not None else None
+                item.setData(0, _UNIDENTIFIED_ROLE, matched is None or not matched.named)
                 if assessment is not None:
-                    # Only what the review stands behind arrives checked: a named catalog match or
-                    # the classifier's keep; unnamed review titles wait for the user's own check.
-                    named = assessment.selected_match is not None and assessment.selected_match.named
-                    checked = named or assessment.selection_recommendation == KEEP
+                    # Only the classifier's keep arrives checked: named review matches wait unchecked
+                    # too, the row tint making both verdicts visible without a check.
+                    checked = assessment.selection_recommendation == KEEP
                     item.setCheckState(0, Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked)
                 proposal = proposals.get(key)
                 if proposal is not None:
@@ -1304,6 +1374,9 @@ class MainWindow(QMainWindow):
                 classified += 1
         finally:
             self._applying_analysis = False
+        # The writes above invalidates only the cells they touched; repaint the whole viewport so
+        # every row's tint spans all of its columns.
+        self.title_tree.viewport().update()
         self._classified_count = classified
         self._update_analysis_status()
         self._update_details_panel(self.title_tree.currentItem(), None)
@@ -1876,17 +1949,37 @@ class MainWindow(QMainWindow):
                         0,
                         "This name is written as the title metadata; DiscPilot also derives an output filename from it.",
                     )
+                # A renamed title reads as identified: the dim lifts with the new name. The analysis's
+                # own proposed names never lift it — only an edit outside the analysis does.
+                if not self._applying_analysis and item.data(0, _UNIDENTIFIED_ROLE):
+                    item.setData(0, _UNIDENTIFIED_ROLE, False)
             # The Name field is the review surface: whatever it holds is the decision.
             self._record_name_decision(item)
         if item is self.title_tree.currentItem():
             # Facts shown in the panel can change with a rename.
             self._update_details_panel(item, item)
         self._update_actions()
+        # A check toggle or a data write invalidates only the cell that changed, but the row background
+        # spans every column: repaint the whole row so the tint stays uniform across it.
+        row_rect = self.title_tree.visualItemRect(item)
+        if row_rect.isValid():
+            self.title_tree.viewport().update(row_rect)
 
     def _guard_mandatory_video(self, item: QTreeWidgetItem, column: int) -> None:
         """The mandatory video track has no checkbox; clicking where one would be must not toggle it."""
         if item.data(0, _MANDATORY_VIDEO_ROLE):
             item.setCheckState(0, Qt.CheckState.Checked)
+
+    @Slot(QTreeWidgetItem)
+    def _cascade_title_expansion(self, item: QTreeWidgetItem) -> None:
+        """Expanding a title also expands the tracks beneath it that carry children — the derived
+        streams one level deeper — so they show without a second click. Track rows still expand on
+        their own arrow alone."""
+        if item.parent() is not None:
+            return
+        for descendant in _all_descendants(item):
+            if descendant.childCount():
+                descendant.setExpanded(True)
 
     def _edit_name_on_click(self, item: QTreeWidgetItem, column: int) -> None:
         # Only the Name area starts an edit: a click on the checkbox, branch arrow, or elsewhere on the

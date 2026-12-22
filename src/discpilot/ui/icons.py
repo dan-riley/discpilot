@@ -1,6 +1,7 @@
 """The title tree's small painted pieces: kind icons and checkboxes."""
 
 import sys
+from dataclasses import replace
 from pathlib import Path
 from typing import Optional, Tuple
 
@@ -179,10 +180,19 @@ CHECKBOX_SIZE = 14
 
 
 def paint_checkbox(
-    painter: QPainter, rect: QRectF, state: Qt.CheckState, enabled: bool, palette: QPalette
+    painter: QPainter,
+    rect: QRectF,
+    state: Qt.CheckState,
+    enabled: bool,
+    palette: QPalette,
+    accent: Optional[QColor] = None,
 ) -> None:
-    """Draw a checkbox in the palette's colors, so it follows the app's look rather than literals."""
+    """Draw a checkbox in the palette's colors, so it follows the app's look rather than literals.
+    `accent` paints a checked box's border and mark in a semantic hue — the keep/review color
+    coding; an unchecked box keeps the palette's own ink."""
     ink = checkbox_ink(palette, enabled)
+    if accent is not None and state == Qt.CheckState.Checked:
+        ink = replace(ink, border=accent, mark=accent)
     painter.save()
     painter.setRenderHint(QPainter.RenderHint.Antialiasing)
     painter.setPen(QPen(ink.border, 1.2))

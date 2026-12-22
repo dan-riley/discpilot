@@ -225,6 +225,8 @@ the checkbox is binary: a named-match review title arrives checked beside a keep
 color-code them in the tree — keep and review in distinct colors — so they can be told apart at a
 glance; the Recommendation stays visible in the details pane meanwhile.
 
+**Done 2026-12-22** — the whole row carries the verdict's color: keep green, review amber, stronger when checked and a lighter wash when unchecked. Review titles now arrive unchecked, waiting on the user's own decision.
+
 #### Progress bar: consistent height
 
 The progress bar's height is inconsistent — sometimes a full bar, sometimes a thin line. Render it at
@@ -242,6 +244,8 @@ else on this path it is release-essential.
 
 Dim titles that matched no catalog entry, so matched and unmatched read apart at a glance in the tree.
 
+**Done 2026-12-22** — the dim covers everything the catalog named nothing: no match, and a match that names no title. A name the user types lifts it.
+
 #### Navigate the UI while ripping
 
 Keep the interface navigable during a rip — browsing titles and the details pane should not be
@@ -252,10 +256,14 @@ blocked while a job runs.
 Expanding a title should also expand its second level — the tracks and derived streams (DTS cores,
 forced subtitles) one level deeper — so they show without a second click.
 
+**Done 2026-12-22**
+
 #### Name field: replace vs append on click
 
 Decide the Name field's click behavior: select the whole value so a keystroke replaces it, or place
 the caret to append. Open question — pick one and make it consistent.
+
+**Done 2026-12-22** — a click selects the whole value, so a keystroke replaces it.
 
 #### Bigger "Rip Selected" button
 

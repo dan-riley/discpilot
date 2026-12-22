@@ -7,15 +7,26 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import QObject, QPoint, Qt, Slot
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QLineEdit
+from PySide6.QtWidgets import QApplication, QComboBox, QLineEdit
 
 from discpilot.engine.adapter import ScannedTitle, ScannedTrack
 from discpilot.analysis import DEFAULT_STYLE, DiscAnalysis
 from discpilot.application.worker import RipRequest
-from discpilot.classify import DELETED_SCENES, EXTRA, REVIEW, TitleAssessment, classify_disc
+from discpilot.classify import (
+    CLUTTER,
+    DELETED_SCENES,
+    EXTRA,
+    KEEP,
+    MAIN_FEATURE,
+    REVIEW,
+    SKIP,
+    TitleAssessment,
+    classify_disc,
+)
 from discpilot.matcher import SOURCE_DVDIGNORE, SOURCE_THEDISCDB, MatchCandidate
 from discpilot.naming import propose_names
-from discpilot.ui.main_window import MainWindow, _analysis_pairs
+from discpilot.ui.main_window import MainWindow, _UNIDENTIFIED_ROLE, _VERDICT_ROLE, _analysis_pairs
+from discpilot.ui.theme import verdict_tint
 from builders import make_disc, make_title
 
 
@@ -577,6 +588,427 @@ class MainWindowTreeTests(unittest.TestCase):
             self.assertEqual(short["Recommendation"], "skip")
             self.assertNotIn("Confidence", short)
             self.assertEqual(window.title_tree.topLevelItem(1).checkState(0), Qt.CheckState.Unchecked)
+        finally:
+            window._thread.quit()
+            self.assertTrue(window._thread.wait(2000))
+            window._allow_close = True
+            window.close()
+
+
+class CheckStateColorTests(unittest.TestCase):
+    """The keep/review color coding and the unmatched dimming: what the rows carry after the
+    analysis and what the delegate paints from it."""
+
+    def _analysis_for_colors(self):
+        """One title per verdict the tree must tell apart: a named keep, a named review arrival
+        (a competing cut), a review with no match at all, a skip, and a review whose pairing
+        names no title."""
+        facts = make_disc(
+            [
+                make_title(0, "Fake movie", duration=5400),
+                make_title(1, "Fake extended cut", duration=5300),
+                make_title(2, "Fake extra", duration=300),
+                make_title(3, "Fake junk", duration=30),
+                make_title(4, "Fake pairing", duration=300),
+            ]
+        )
+        assessments = (
+            TitleAssessment(
+                scan_local_key="scan-1:0",
+                classification=MAIN_FEATURE,
+                selection_recommendation=KEEP,
+                selected_match=MatchCandidate(source=SOURCE_DVDIGNORE, label="Fake movie"),
+            ),
+            TitleAssessment(
+                scan_local_key="scan-1:1",
+                classification=MAIN_FEATURE,
+                selection_recommendation=REVIEW,
+                selected_match=MatchCandidate(source=SOURCE_DVDIGNORE, label="Fake movie Extended"),
+            ),
+            TitleAssessment(
+                scan_local_key="scan-1:2",
+                classification=EXTRA,
+                selection_recommendation=REVIEW,
+            ),
+            TitleAssessment(
+                scan_local_key="scan-1:3",
+                classification=CLUTTER,
+                selection_recommendation=SKIP,
+            ),
+            TitleAssessment(
+                scan_local_key="scan-1:4",
+                classification=EXTRA,
+                selection_recommendation=REVIEW,
+                selected_match=MatchCandidate(source=SOURCE_THEDISCDB, label="TheDiscDB title 5", named=False),
+            ),
+        )
+        naming = propose_names(facts, assessments, DEFAULT_STYLE)
+        return DiscAnalysis(facts=facts, match=None, assessments=assessments, naming=naming)
+
+    def _show_five_titles(self, window):
+        names = ["Fake movie", "Fake extended cut", "Fake extra", "Fake junk", "Fake pairing"]
+        tracks = [
+            ScannedTrack(
+                number=0,
+                kind="Video",
+                name="Main movie",
+                selected=True,
+                tree_info="Video: HEVC 1080p",
+                label="HEVC English",
+                type="Video",
+                stream_flags=0,
+                details=(("Type", "Video"),),
+            )
+        ]
+        window._show_titles(
+            [
+                ScannedTitle(
+                    number=number,
+                    name=name,
+                    duration="0:45",
+                    size="800 MB",
+                    chapters="2",
+                    source="0000{:d}.mpls".format(number),
+                    output_name=name + ".mkv",
+                    selected=True,
+                    tracks=tracks if number == 0 else [],
+                    tree_info="Title {:d}: {:s}".format(number, name),
+                )
+                for number, name in enumerate(names)
+            ]
+        )
+
+    def test_the_verdict_tints_the_row_and_an_unidentified_title_dims_it(self):
+        app = QApplication.instance() or QApplication([])
+        window = MainWindow(auto_scan_drives=False)
+        try:
+            window.show()
+            self._show_five_titles(window)
+            window._show_analysis(self._analysis_for_colors())
+            app.processEvents()
+
+            rows = [window.title_tree.topLevelItem(i) for i in range(5)]
+            self.assertEqual(len(rows), 5)
+            keep, review, unmatched_review, skip, unnamed_pairing = rows
+            delegate = window._title_delegate
+            # Only the classifier's keep arrives checked: the named review arrival waits unchecked
+            # too, its row tint carrying the verdict until the user decides.
+            self.assertEqual(keep.checkState(0), Qt.CheckState.Checked)
+            self.assertEqual(review.checkState(0), Qt.CheckState.Unchecked)
+            self.assertEqual(unmatched_review.checkState(0), Qt.CheckState.Unchecked)
+            self.assertEqual(skip.checkState(0), Qt.CheckState.Unchecked)
+            self.assertEqual(unnamed_pairing.checkState(0), Qt.CheckState.Unchecked)
+            # The verdict and the identification status ride on the rows for the delegate to paint from.
+            self.assertEqual(keep.data(0, _VERDICT_ROLE), KEEP)
+            self.assertEqual(review.data(0, _VERDICT_ROLE), REVIEW)
+            self.assertFalse(bool(keep.data(0, _UNIDENTIFIED_ROLE)))
+            self.assertFalse(bool(review.data(0, _UNIDENTIFIED_ROLE)))
+            self.assertTrue(bool(unmatched_review.data(0, _UNIDENTIFIED_ROLE)))
+            self.assertTrue(bool(skip.data(0, _UNIDENTIFIED_ROLE)))
+            # A pairing that names no title counts as unidentified, like no match at all.
+            self.assertTrue(bool(unnamed_pairing.data(0, _UNIDENTIFIED_ROLE)))
+            # The verdict accent rides on the row whatever its check state: keep green, review amber.
+            self.assertEqual(delegate._verdict_accent(keep), delegate._semantic.keep)
+            self.assertEqual(delegate._verdict_accent(review), delegate._semantic.review)
+            self.assertIsNone(delegate._verdict_accent(skip))
+            # Track rows never carry the verdict — it is the title's.
+            self.assertIsNone(delegate._verdict_accent(keep.child(0)))
+            # The checked box paints its accent; an unchecked row paints none even when it carries
+            # a verdict. The user's own check of a review title paints the review accent.
+            self.assertEqual(delegate._checkbox_accent(keep), delegate._semantic.keep)
+            self.assertIsNone(delegate._checkbox_accent(review))
+            review.setCheckState(0, Qt.CheckState.Checked)
+            self.assertEqual(delegate._checkbox_accent(review), delegate._semantic.review)
+            review.setCheckState(0, Qt.CheckState.Unchecked)
+            skip.setCheckState(0, Qt.CheckState.Checked)
+            self.assertIsNone(delegate._checkbox_accent(skip))
+            skip.setCheckState(0, Qt.CheckState.Unchecked)
+            # Selections aside — the scan selected the first title — so the wash assertions read
+            # the unselected backgrounds.
+            window.title_tree.clearSelection()
+            # The row background carries the verdict: the checked keep row tints green, the
+            # unchecked review row a lighter amber — both on the base, title rows taking no stripe.
+            self.assertEqual(
+                delegate._row_ink(keep)[0], verdict_tint(delegate._rows.base, delegate._semantic.keep, True)
+            )
+            self.assertEqual(
+                delegate._row_ink(review)[0],
+                verdict_tint(delegate._rows.base, delegate._semantic.review, False),
+            )
+            # Dropping a keep's check leaves a lighter green behind — still identified as a keep.
+            keep.setCheckState(0, Qt.CheckState.Unchecked)
+            self.assertEqual(
+                delegate._row_ink(keep)[0], verdict_tint(delegate._rows.base, delegate._semantic.keep, False)
+            )
+            keep.setCheckState(0, Qt.CheckState.Checked)
+            # Title rows take no stripe: the skip row, at a display position the old parity would
+            # have striped, paints the plain base.
+            self.assertEqual(delegate._row_ink(skip)[0], delegate._rows.base)
+            # setCurrentItem selects the whole row, as a click does; a cell-level select would not
+            # answer isRowSelected for a top-level row.
+            def select_only(item):
+                window.title_tree.selectionModel().clearSelection()
+                window.title_tree.setCurrentItem(item, 0)
+                app.processEvents()
+
+            # Selection overrides the tint: a selected verdict row paints the highlight, not the wash.
+            select_only(keep)
+            self.assertEqual(delegate._row_ink(keep)[0], delegate._rows.selected)
+            self.assertEqual(delegate._row_ink(keep)[1], delegate._rows.selected_text)
+            # The row text: an identified title paints at full strength — named or not, checked or
+            # not — while a title the catalog named nothing paints dimmed.
+            select_only(keep)
+            self.assertEqual(delegate._row_ink(review)[1], delegate._rows.text)
+            select_only(review)
+            self.assertEqual(delegate._row_ink(unnamed_pairing)[1], delegate._semantic.dim_text)
+            self.assertEqual(delegate._row_ink(skip)[1], delegate._semantic.dim_text)
+            # A selected row keeps the highlight's text color whether identified or not.
+            select_only(unnamed_pairing)
+            self.assertEqual(delegate._row_ink(unnamed_pairing)[1], delegate._rows.selected_text)
+        finally:
+            window._thread.quit()
+            self.assertTrue(window._thread.wait(2000))
+            window._allow_close = True
+            window.close()
+
+    def test_a_hand_typed_name_lifts_the_dim(self):
+        # A title the catalog named nothing stays dimmed until the user gives it a name of their own;
+        # the analysis's own proposed names never lift it.
+        app = QApplication.instance() or QApplication([])
+        window = MainWindow(auto_scan_drives=False)
+        try:
+            window.show()
+            self._show_five_titles(window)
+            window._show_analysis(self._analysis_for_colors())
+            app.processEvents()
+            unmatched_review = window.title_tree.topLevelItem(2)
+            pairing = window.title_tree.topLevelItem(4)
+            delegate = window._title_delegate
+            window.title_tree.clearSelection()
+            self.assertTrue(bool(unmatched_review.data(0, _UNIDENTIFIED_ROLE)))
+            self.assertEqual(delegate._row_ink(unmatched_review)[1], delegate._semantic.dim_text)
+            # The user's edit — the text write itemChanged carries — identifies the title.
+            unmatched_review.setText(0, "Hand named")
+            app.processEvents()
+            self.assertFalse(bool(unmatched_review.data(0, _UNIDENTIFIED_ROLE)))
+            self.assertEqual(delegate._row_ink(unmatched_review)[1], delegate._rows.text)
+            pairing.setText(0, "Hand paired")
+            self.assertFalse(bool(pairing.data(0, _UNIDENTIFIED_ROLE)))
+        finally:
+            window._thread.quit()
+            self.assertTrue(window._thread.wait(2000))
+            window._allow_close = True
+            window.close()
+
+    def test_expanding_a_title_expands_the_tracks_beneath_it(self):
+        # Expanding a title also opens the second level: a track carrying a derived stream (a DTS
+        # core under its DTS-HD track) shows without a second click on the track.
+        app = QApplication.instance() or QApplication([])
+        window = MainWindow(auto_scan_drives=False)
+        try:
+            window.show()
+            window._show_titles(
+                [
+                    ScannedTitle(
+                        number=1,
+                        name="Second title",
+                        duration="0:45",
+                        size="800 MB",
+                        chapters="2",
+                        source="00004.mpls",
+                        output_name="second.mkv",
+                        selected=True,
+                        tracks=[
+                            ScannedTrack(
+                                number=0,
+                                kind="Video",
+                                name="Main movie",
+                                selected=True,
+                                tree_info="Video: HEVC 1080p",
+                                label="HEVC English",
+                                type="Video",
+                                stream_flags=0,
+                                details=(("Type", "Video"),),
+                            ),
+                            ScannedTrack(
+                                number=1,
+                                kind="Audio",
+                                name="English",
+                                selected=True,
+                                tree_info="Audio: English, DTS-HD MA 5.1",
+                                label="DTS-HD MA English",
+                                type="Audio",
+                                stream_flags=1024,
+                                details=(("Type", "Audio"),),
+                            ),
+                            ScannedTrack(
+                                number=2,
+                                kind="Audio",
+                                name="DTS core",
+                                selected=True,
+                                tree_info="DTS DTS core English",
+                                label="DTS English",
+                                type="Audio (Core audio)",
+                                stream_flags=2304,
+                                parent=1,
+                                details=(("Type", "Audio"),),
+                            ),
+                        ],
+                        tree_info="Title 1: Second title",
+                    )
+                ]
+            )
+            app.processEvents()
+            title = window.title_tree.topLevelItem(0)
+            self.assertIsNotNone(title)
+            dts_track = title.child(1)
+            core = dts_track.child(0)
+            self.assertFalse(title.isExpanded())
+            self.assertFalse(dts_track.isExpanded())
+            title.setExpanded(True)
+            app.processEvents()
+            # The title's expand carried the track with it, and the core shows without a click.
+            self.assertTrue(dts_track.isExpanded())
+            self.assertTrue(window.title_tree.visualItemRect(core).isValid())
+            # Collapsing the title hides the second level again; re-expanding brings it back.
+            title.setExpanded(False)
+            app.processEvents()
+            self.assertFalse(window.title_tree.visualItemRect(core).isValid())
+            title.setExpanded(True)
+            app.processEvents()
+            self.assertTrue(window.title_tree.visualItemRect(core).isValid())
+        finally:
+            window._thread.quit()
+            self.assertTrue(window._thread.wait(2000))
+            window._allow_close = True
+            window.close()
+
+
+class NameEditorSelectionTests(unittest.TestCase):
+    """The Name field's click behavior, settled: the whole value stands selected, so a keystroke
+    replaces it — on the plain editor and on the candidate dropdown's field alike."""
+
+    def test_a_click_on_the_track_name_selects_the_whole_value(self):
+        app = QApplication.instance() or QApplication([])
+        window = MainWindow(auto_scan_drives=False)
+        try:
+            window.show()
+            window._show_titles(
+                [
+                    ScannedTitle(
+                        number=1,
+                        name="Second title",
+                        duration="0:45",
+                        size="800 MB",
+                        chapters="2",
+                        source="00004.mpls",
+                        output_name="second.mkv",
+                        selected=True,
+                        tracks=[
+                            ScannedTrack(
+                                number=0,
+                                kind="Video",
+                                name="Main movie",
+                                selected=True,
+                                tree_info="Video: HEVC 1080p",
+                                label="HEVC English",
+                                type="Video",
+                                stream_flags=0,
+                                details=(("Type", "Video"),),
+                            ),
+                            ScannedTrack(
+                                number=1,
+                                kind="Audio",
+                                name="English",
+                                selected=True,
+                                tree_info="Audio: English",
+                                label="DTS-HD MA English",
+                                type="Audio",
+                                stream_flags=1024,
+                                details=(("Type", "Audio"),),
+                            ),
+                        ],
+                        tree_info="Title 1: Second title",
+                    )
+                ]
+            )
+            app.processEvents()
+            title = window.title_tree.topLevelItem(0)
+            title.setExpanded(True)
+            app.processEvents()
+            track_row = title.child(1)
+            name_hit = window._title_delegate._name_hit_rect(track_row)
+            QTest.mouseClick(
+                window.title_tree.viewport(), Qt.MouseButton.LeftButton, pos=name_hit.center()
+            )
+            app.processEvents()
+            editor = app.focusWidget()
+            self.assertIsInstance(editor, QLineEdit)
+            self.assertEqual(editor.text(), "English")
+            # The whole value stands selected: the first keystroke replaces it rather than appending.
+            self.assertEqual(editor.selectedText(), "English")
+            QTest.keyClicks(editor, "Surround")
+            app.processEvents()
+            self.assertEqual(editor.text(), "Surround")
+            QTest.keyClick(editor, Qt.Key.Key_Return)
+            app.processEvents()
+            self.assertEqual(track_row.text(1), "Surround")
+        finally:
+            window._thread.quit()
+            self.assertTrue(window._thread.wait(2000))
+            window._allow_close = True
+            window.close()
+
+    def test_the_candidate_dropdown_field_selects_too(self):
+        facts = make_disc([make_title(0, "Fake movie", duration=5400)])
+        assessment = TitleAssessment(
+            scan_local_key="scan-1:0",
+            classification=MAIN_FEATURE,
+            selection_recommendation=REVIEW,
+            match_candidates=(
+                MatchCandidate(source=SOURCE_DVDIGNORE, label="Fake movie", runtime_seconds=5400),
+                MatchCandidate(source=SOURCE_DVDIGNORE, label="Fake movie", runtime_seconds=5300),
+            ),
+        )
+        naming = propose_names(facts, (assessment,), DEFAULT_STYLE)
+        analysis = DiscAnalysis(facts=facts, match=None, assessments=(assessment,), naming=naming)
+        app = QApplication.instance() or QApplication([])
+        window = MainWindow(auto_scan_drives=False)
+        try:
+            window.show()
+            window._show_titles(
+                [
+                    ScannedTitle(
+                        number=0,
+                        name="Fake movie",
+                        duration="1:30:00",
+                        size="20 GB",
+                        chapters="8",
+                        source="00502.mpls",
+                        output_name="Fake movie.mkv",
+                        selected=True,
+                        tracks=[],
+                        tree_info="Title 0: Fake movie",
+                    )
+                ]
+            )
+            window._show_analysis(analysis)
+            app.processEvents()
+            row = window.title_tree.topLevelItem(0)
+            rect = window.title_tree.visualRect(window.title_tree.indexFromItem(row, 0))
+            QTest.mouseClick(
+                window.title_tree.viewport(), Qt.MouseButton.LeftButton, pos=rect.center()
+            )
+            app.processEvents()
+            editor = app.focusWidget()
+            self.assertIsInstance(editor, QComboBox)
+            field = editor.lineEdit()
+            # The field's whole value stands selected, as on the plain Name editor.
+            self.assertTrue(field.text())
+            self.assertEqual(field.selectedText(), field.text())
+            QTest.keyClicks(field, "Edited")
+            app.processEvents()
+            self.assertEqual(field.text(), "Edited")
         finally:
             window._thread.quit()
             self.assertTrue(window._thread.wait(2000))
