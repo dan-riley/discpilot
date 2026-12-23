@@ -291,11 +291,17 @@ Surface each title's classification — feature, trailer, behind-the-scenes, and
 pane, and allow editing it, so the review shows what each title is and a wrong classification can be
 corrected.
 
+**Done 2026-12-22** — the pane shows the classification with a combo to correct it, and the
+correction re-renders the folder, suffix and prefix.
+
 #### Details pane: edit the output filename
 
 Let the output filename be edited directly in the details pane, distinct from the title's Name
 (metadata). The Name field is today's review surface; a direct filename edit lets the user set the
 exact file to be written.
+
+**Done 2026-12-22** — the pane's Proposed filename row carries a field; an edit stands over the
+proposal and the rip writes the file exactly as typed.
 
 #### Remembering the window size
 

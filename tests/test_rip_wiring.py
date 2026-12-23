@@ -20,7 +20,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication, QMessageBox
 
-from builders import make_disc, make_title
+from builders import details_pairs, make_disc, make_title
 from discpilot.analysis import DiscAnalysis
 from discpilot.classify import KEEP, MAIN_FEATURE, REVIEW, TRAILERS, TitleAssessment
 from discpilot.engine.adapter import ScannedTitle
@@ -228,13 +228,7 @@ class RipWiringTests(unittest.TestCase):
 
     def test_the_details_pane_shows_the_wired_output_path(self):
         window = self._open(_analysis())
-        rows = {
-            row.text(0): row.text(1)
-            for row in (
-                window.details_view.topLevelItem(i)
-                for i in range(window.details_view.topLevelItemCount())
-            )
-        }
+        rows = dict(details_pairs(window))
         self.assertEqual(rows["Output path"], os.path.join(_FOLDER, "The Example Movie (1999) [tmdbid-123].mkv"))
 
     def test_without_an_analysis_everything_rips_flat(self):

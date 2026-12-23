@@ -23,11 +23,18 @@ from discpilot.classify import (
     TitleAssessment,
     classify_disc,
 )
-from discpilot.matcher import SOURCE_DVDIGNORE, SOURCE_THEDISCDB, MatchCandidate
+from discpilot.catalog.base import Release
+from discpilot.matcher import CONF_HIGH, SOURCE_DVDIGNORE, SOURCE_THEDISCDB, DiscMatch, MatchCandidate
 from discpilot.naming import propose_names
-from discpilot.ui.main_window import MainWindow, _UNIDENTIFIED_ROLE, _VERDICT_ROLE, _analysis_pairs
+from discpilot.ui.main_window import (
+    MainWindow,
+    _UNIDENTIFIED_ROLE,
+    _VERDICT_ROLE,
+    _analysis_pairs,
+    _match_entries,
+)
 from discpilot.ui.theme import verdict_tint
-from builders import make_disc, make_title
+from builders import details_pairs, details_tooltips, make_disc, make_title
 
 
 class _RipRequestCapture(QObject):
@@ -262,13 +269,7 @@ class MainWindowTreeTests(unittest.TestCase):
                 ),
             )
             def panel_pairs():
-                return [
-                    (row.text(0), row.text(1))
-                    for row in (
-                        window.details_view.topLevelItem(i)
-                        for i in range(window.details_view.topLevelItemCount())
-                    )
-                ]
+                return details_pairs(window)
 
             # The panel follows the current item and leads with the live
             # Name, so a rename shows up immediately, along with the
@@ -484,13 +485,7 @@ class MainWindowTreeTests(unittest.TestCase):
             app.processEvents()
 
             def panel_pairs():
-                return [
-                    (row.text(0), row.text(1))
-                    for row in (
-                        window.details_view.topLevelItem(i)
-                        for i in range(window.details_view.topLevelItemCount())
-                    )
-                ]
+                return details_pairs(window)
 
             # _show_titles selects the first title; the live Name leads the panel.
             self.assertEqual(
@@ -501,7 +496,7 @@ class MainWindowTreeTests(unittest.TestCase):
                     ("Size", "120 MB"),
                     ("Chapters", "1"),
                     ("Source", "00501.mpls"),
-                    ("Segments", "12,13,14"),
+                    ("Segments", "12, 13, 14"),
                     ("Comment", "SF_07_FakeSpecial"),
                     ("Output path", "Fake special.mkv"),
                 ],
@@ -558,23 +553,17 @@ class MainWindowTreeTests(unittest.TestCase):
             app.processEvents()
 
             def panel_pairs():
-                return [
-                    (row.text(0), row.text(1))
-                    for row in (
-                        window.details_view.topLevelItem(i)
-                        for i in range(window.details_view.topLevelItemCount())
-                    )
-                ]
+                return details_pairs(window)
 
             pairs = panel_pairs()
             fields = [field for field, _ in pairs]
             # The analysis follows the scan's facts: the name becomes the proposal and the check
-            # state follows the recommendation.
-            self.assertLess(fields.index("Output path"), fields.index("Classification"))
+            # state follows the recommendation. The verdict leads the names the rip will carry.
+            self.assertLess(fields.index("Classification"), fields.index("Output path"))
             self.assertEqual(dict(pairs)["Classification"], "main feature")
             self.assertEqual(dict(pairs)["Recommendation"], "keep")
-            self.assertEqual(dict(pairs)["Proposed name"], "Fake movie")
-            self.assertEqual(dict(pairs)["Proposed filename"], "Fake movie.mkv")
+            self.assertNotIn("Proposed name", fields)
+            self.assertEqual(dict(pairs)["Filename"], "Fake movie.mkv")
             first = window.title_tree.topLevelItem(0)
             self.assertEqual(first.text(0), "Fake movie")
             self.assertEqual(first.checkState(0), Qt.CheckState.Checked)
@@ -588,6 +577,65 @@ class MainWindowTreeTests(unittest.TestCase):
             self.assertEqual(short["Recommendation"], "skip")
             self.assertNotIn("Confidence", short)
             self.assertEqual(window.title_tree.topLevelItem(1).checkState(0), Qt.CheckState.Unchecked)
+        finally:
+            window._thread.quit()
+            self.assertTrue(window._thread.wait(2000))
+            window._allow_close = True
+            window.close()
+
+    def test_each_match_line_tips_its_source_and_release_in_the_pane(self):
+        # The match lines stand bare in the pane — name and runtime — and each carries its own
+        # hover tip: the source, and the release a DVDCompare match came from.
+        app = QApplication.instance() or QApplication([])
+        window = MainWindow(auto_scan_drives=False)
+        try:
+            window.show()
+            window._show_titles(
+                [
+                    ScannedTitle(
+                        number=0,
+                        name="Fake movie",
+                        duration="1:30:00",
+                        size="20 GB",
+                        chapters="8",
+                        source="00502.mpls",
+                        output_name="Fake movie.mkv",
+                        selected=True,
+                        tracks=[],
+                        tree_info="Title 0: Fake movie",
+                    ),
+                ]
+            )
+            credits = MatchCandidate(source=SOURCE_DVDIGNORE, label="Credits", runtime_seconds=240)
+            analysis = _analysis_for()
+            assessment = replace(
+                analysis.assessments[0], match_candidates=(credits,), selected_match=credits
+            )
+            analysis = replace(
+                analysis,
+                assessments=(assessment, *analysis.assessments[1:]),
+                match=DiscMatch(
+                    query="Fake movie",
+                    candidates=(),
+                    film=None,
+                    release=Release(name="Blu-ray ALL America - Fake movie (2001)"),
+                    disc=None,
+                    title_matches=(),
+                    confidence=CONF_HIGH,
+                    evidence=(),
+                ),
+            )
+            window._show_analysis(analysis)
+            app.processEvents()
+
+            self.assertEqual(
+                [pair for pair in details_pairs(window) if pair[0] == "Matches"],
+                [("Matches", "• Credits, 4:00")],
+            )
+            self.assertEqual(
+                details_tooltips(window),
+                [("• Credits, 4:00", "dvdcompare — Blu-ray ALL America - Fake movie (2001)")],
+            )
         finally:
             window._thread.quit()
             self.assertTrue(window._thread.wait(2000))
@@ -1017,23 +1065,65 @@ class NameEditorSelectionTests(unittest.TestCase):
 
 
 class AnalysisRowTests(unittest.TestCase):
-    def test_a_match_that_names_no_title_is_not_shown_as_a_name(self):
+    def test_a_match_that_names_no_title_is_not_listed_as_a_match(self):
         # TheDiscDB pairs rows that carry no description; their placeholder identifies a row, not
-        # content, so it must not read as the title's name.
-        unnamed = TitleAssessment(
+        # content, so the pane lists them no more than the Name dropdown does.
+        unnamed = MatchCandidate(source=SOURCE_THEDISCDB, label="TheDiscDB title 16", named=False)
+        assessment = TitleAssessment(
             scan_local_key="scan-1:1",
             classification=EXTRA,
             selection_recommendation=REVIEW,
-            selected_match=MatchCandidate(source=SOURCE_THEDISCDB, label="TheDiscDB title 16", named=False),
+            match_candidates=(unnamed,),
+            selected_match=unnamed,
         )
         named = replace(
-            unnamed,
+            assessment,
             classification=DELETED_SCENES,
+            match_candidates=(MatchCandidate(source=SOURCE_DVDIGNORE, label="Credits"),),
             selected_match=MatchCandidate(source=SOURCE_DVDIGNORE, label="Credits"),
         )
 
-        self.assertEqual(dict(_analysis_pairs(unnamed, None))["Match"], "unnamed (thediscdb)")
-        self.assertEqual(dict(_analysis_pairs(named, None))["Match"], "Credits (dvdcompare)")
+        self.assertNotIn("Matches", dict(_analysis_pairs(assessment, None)))
+        self.assertEqual(dict(_analysis_pairs(named, None))["Matches"], "• Credits")
+
+    def test_the_match_hover_tip_names_the_source_and_the_release(self):
+        # The line carries the match and its runtime alone; the source stands in the hover tip, and
+        # a DVDCompare match's tip carries the release the match came from on top of it.
+        credits = MatchCandidate(source=SOURCE_DVDIGNORE, label="Credits", runtime_seconds=240)
+        discdb = MatchCandidate(source=SOURCE_THEDISCDB, label="TheDiscDB title 3")
+        assessment = TitleAssessment(
+            scan_local_key="scan-1:1",
+            classification=DELETED_SCENES,
+            selection_recommendation=REVIEW,
+            match_candidates=(credits, discdb),
+            selected_match=credits,
+        )
+        self.assertEqual(
+            _match_entries(assessment, "Blu-ray ALL America - Fake movie (2001)"),
+            [
+                ("• Credits, 4:00", "dvdcompare — Blu-ray ALL America - Fake movie (2001)"),
+                ("• TheDiscDB title 3", "thediscdb"),
+            ],
+        )
+
+    def test_every_named_match_is_listed_together(self):
+        # The pane lists every named match the pipeline considered — the options at once — with
+        # the catalog's runtime telling same-source candidates apart. The pick carries no marker of
+        # its own: the dropdown is where the pick stands.
+        selected = MatchCandidate(source=SOURCE_DVDIGNORE, label="Credits", runtime_seconds=240)
+        other = MatchCandidate(source=SOURCE_DVDIGNORE, label="Interviews", runtime_seconds=300)
+        unnamed = MatchCandidate(source=SOURCE_THEDISCDB, label="TheDiscDB title 3", named=False)
+        assessment = TitleAssessment(
+            scan_local_key="scan-1:1",
+            classification=DELETED_SCENES,
+            selection_recommendation=REVIEW,
+            match_candidates=(selected, unnamed, other),
+            selected_match=selected,
+        )
+        self.assertEqual(
+            dict(_analysis_pairs(assessment, None))["Matches"],
+            "• Credits, 4:00\n• Interviews, 5:00",
+        )
 
 
 def _analysis_for():

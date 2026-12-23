@@ -23,12 +23,14 @@ from discpilot.naming import propose_names
 from discpilot.review import EDITED, MATCH_RESOLVED, ORIGINAL, PROPOSED
 from discpilot.ui.main_window import (
     MainWindow,
+    _DETAIL_EDITOR_OBJECT,
     _MATCH_LABELS_ROLE,
+    _REVIEW_KEY_ROLE,
     _candidate_display,
     _candidate_labels,
     _format_runtime,
 )
-from builders import make_disc, make_title
+from builders import details_pairs, make_disc, make_title
 
 _CANDIDATE_A = MatchCandidate(source="runtime", label="Trailer", confidence=0.8, runtime_seconds=56)
 _CANDIDATE_B = MatchCandidate(source="runtime", label="Teaser Trailer", confidence=0.7, runtime_seconds=90)
@@ -204,12 +206,7 @@ class ReviewFieldTests(unittest.TestCase):
 
     @staticmethod
     def _details(window):
-        return {
-            row.text(0): row.text(1)
-            for row in (
-                window.details_view.topLevelItem(i) for i in range(window.details_view.topLevelItemCount())
-            )
-        }
+        return dict(details_pairs(window))
 
     def test_the_proposal_stands_in_the_field(self):
         window = self._open(_analysis())
@@ -393,6 +390,75 @@ class ReviewFieldTests(unittest.TestCase):
         self.app.processEvents()
         self.assertEqual(window._review.decision("scan-1:0").name_status, PROPOSED)
         self.assertEqual(window.title_tree.topLevelItem(0).text(0), "The Example Movie")
+
+    def test_the_editable_rows_carry_their_editors(self):
+        # Classification offers the known categories as a combo and the proposed filename a field
+        # the user can rewrite — both inline in the pane; every other row is plain text.
+        window = self._open(_analysis())
+
+        def editors_in(layout):
+            found = []
+            for index in range(layout.count()):
+                item = layout.itemAt(index)
+                widget = item.widget()
+                if widget is None:
+                    nested = item.layout()
+                    if nested is not None:
+                        found.extend(editors_in(nested))
+                elif widget.objectName() == _DETAIL_EDITOR_OBJECT:
+                    found.append(widget)
+            return found
+
+        editors = editors_in(window.details_view.widget().layout())
+        self.assertEqual(len(editors), 2)
+        self.assertIsInstance(editors[0], QComboBox)
+        self.assertIsInstance(editors[1], QLineEdit)
+        combo = editors[0]
+        self.assertIn(TRAILERS, [combo.itemText(position) for position in range(combo.count())])
+
+    def test_editing_the_classification_rerenders_the_naming(self):
+        # A classification correction stands over the classifier's verdict and the naming re-renders
+        # under it — the folder follows the corrected category — and re-picking the classifier's own
+        # category drops the override.
+        window = self._open(_analysis())
+        item = window.title_tree.topLevelItem(1)
+        window.title_tree.setCurrentItem(item)
+        self.app.processEvents()
+        key = item.data(0, _REVIEW_KEY_ROLE)
+        original = window._assessment_for(key).classification
+        window._classification_chosen(key, TRAILERS)
+        self.assertEqual(window._classification_overrides[key], TRAILERS)
+        _, _, _, output_names, title_folders = window._rip_edits([1])
+        self.assertTrue(title_folders[1].endswith(TRAILERS))
+        self.assertEqual(self._details(window)["Classification"], TRAILERS)
+        window._classification_chosen(key, original)
+        self.assertNotIn(key, window._classification_overrides)
+
+    def test_editing_the_filename_overrides_the_proposal(self):
+        # The pane's filename field stands over whatever the Name derives: the rip writes the file
+        # exactly as typed and the pane's output path follows. An empty or unusable name leaves the
+        # previous filename standing; typing the proposal back drops the override.
+        window = self._open(_analysis())
+        item = window.title_tree.topLevelItem(0)
+        key = item.data(0, _REVIEW_KEY_ROLE)
+        editor = QLineEdit("My Own File.mkv")
+        window._filename_chosen(key, editor)
+        self.assertEqual(window._filename_overrides[key], "My Own File.mkv")
+        _, _, _, output_names, title_folders = window._rip_edits([0])
+        self.assertEqual(output_names[0], "My Own File.mkv")
+        details = self._details(window)
+        self.assertEqual(details["Filename"], "My Own File.mkv")
+        self.assertTrue(details["Output path"].endswith("My Own File.mkv"))
+        editor.setText("")
+        window._filename_chosen(key, editor)
+        self.assertEqual(editor.text(), "My Own File.mkv")
+        editor.setText("...")
+        window._filename_chosen(key, editor)
+        self.assertEqual(editor.text(), "My Own File.mkv")
+        proposal = window._naming_by_key[key]
+        editor.setText(proposal.filename_stem + ".mkv")
+        window._filename_chosen(key, editor)
+        self.assertNotIn(key, window._filename_overrides)
 
 
 if __name__ == "__main__":

@@ -22,6 +22,7 @@ from PySide6.QtCore import (
 from PySide6.QtGui import (
     QCloseEvent,
     QFont,
+    QFontMetrics,
     QPainter,
 )
 from PySide6.QtWidgets import (
@@ -30,6 +31,7 @@ from PySide6.QtWidgets import (
     QCompleter,
     QDialog,
     QFileDialog,
+    QFrame,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -38,6 +40,7 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QProgressBar,
     QPushButton,
+    QScrollArea,
     QSplitter,
     QStyledItemDelegate,
     QTreeWidget,
@@ -50,9 +53,24 @@ from discpilot.analysis import DiscAnalysis
 from discpilot.application.worker import EngineWorker, RipRequest
 from discpilot.catalog.base import SearchResult
 from discpilot.catalog.thediscdb import TheDiscDbMatch
-from discpilot.classify import KEEP, MAIN_FEATURE, REVIEW, TitleAssessment
+from discpilot.classify import (
+    BEHIND_THE_SCENES,
+    CLUTTER,
+    DELETED_SCENES,
+    DUPLICATE,
+    EXTRA,
+    FEATURETTES,
+    INTERVIEWS,
+    KEEP,
+    MAIN_FEATURE,
+    REVIEW,
+    SCENES,
+    SHORTS,
+    TRAILERS,
+    TitleAssessment,
+)
 from discpilot.decision_log import RipRow, append_record, build_rip_record, log_path_for
-from discpilot.matcher import MatchCandidate, MatchSelection, first_title
+from discpilot.matcher import MatchCandidate, MatchSelection, SOURCE_DVDIGNORE, first_title
 from discpilot.naming import (
     DiscNaming,
     NameProposal,
@@ -63,6 +81,7 @@ from discpilot.naming import (
     propose_names,
     reformat_version_suffix,
     rename_proposal,
+    sanitize_stem,
     separate_label,
     split_version_label,
 )
@@ -84,6 +103,14 @@ from discpilot.engine.adapter import (
 from discpilot.ui.source_selector import SourceSelector
 from discpilot.ui.icons import CHECKBOX_SIZE, kind_icon, paint_checkbox, rip_icon, rip_icon_size
 from discpilot.ui.theme import log_font, row_colors, semantic_ink, verdict_tint
+
+
+class _ScrollSafeComboBox(QComboBox):
+    """A combo the wheel must not spin: a scroll over it changes the value and re-renders under
+    the cursor, so the wheel is ignored and the pane's scroll area takes it instead."""
+
+    def wheelEvent(self, event) -> None:
+        event.ignore()
 
 
 class _NameEditor(QLineEdit):
@@ -573,6 +600,52 @@ _VERDICT_ROLE = Qt.ItemDataRole.UserRole + 8
 # paints dimmed so identified titles read apart
 _UNIDENTIFIED_ROLE = Qt.ItemDataRole.UserRole + 9
 
+# The categories the Classification editor offers, in reading order: the feature, the catalog's
+# extras categories, then the classifier's own verdicts.
+_CLASSIFICATION_CHOICES = (
+    MAIN_FEATURE,
+    BEHIND_THE_SCENES,
+    DELETED_SCENES,
+    FEATURETTES,
+    INTERVIEWS,
+    SCENES,
+    SHORTS,
+    TRAILERS,
+    EXTRA,
+    DUPLICATE,
+    CLUTTER,
+)
+
+# Object names the details pane's rows carry, so tests and anything else reading the pane can tell
+# a field label from its value or editor. The name heads the pane as a centred line without a label.
+_DETAIL_FIELD_OBJECT = "detailField"
+_DETAIL_VALUE_OBJECT = "detailValue"
+_DETAIL_EDITOR_OBJECT = "detailEditor"
+_DETAIL_NAME_OBJECT = "detailName"
+
+# Fields standing on one line — the bold label beside a short value — while the longer fields keep
+# the label over its wrapped value. The classification joins them with its combo on the label's line.
+_COMPACT_FIELDS = frozenset(
+    {"Duration", "Size", "Chapters", "Source", "Segments", "Recommendation", "Confidence", "Classification"}
+)
+
+# The pane's field order after the name heading: the scan's facts, the pipeline's verdict, and the
+# names the rip will carry.
+_PANE_FIELD_ORDER = (
+    "Duration",
+    "Size",
+    "Chapters",
+    "Source",
+    "Segments",
+    "Recommendation",
+    "Confidence",
+    "Classification",
+    "Comment",
+    "Matches",
+    "Filename",
+    "Output path",
+)
+
 
 def _format_runtime(seconds: int) -> str:
     """Seconds as a clock reading: m:ss, or h:mm:ss past an hour."""
@@ -610,9 +683,9 @@ def _candidate_label(display: str) -> str:
 def _candidate_labels(assessment: Optional[TitleAssessment], style: NamingStyle) -> Tuple[str, ...]:
     """The match candidates a title's Name editor offers as a dropdown, ranked best-first, or ()
     when there is no choice to offer: fewer than two distinct entries is no choice. Unnamed
-    TheDiscDB pairings are never offered — a row identified by index alone names no content, and
-    the details pane already shows what the pairing is. The entries carry the grouping the style
-    asks for, so a pick saves the name naming would propose."""
+    TheDiscDB pairings are never offered — a row identified by index alone names no content — and
+    the details pane's match list skips them the same way. The entries carry the grouping the
+    style asks for, so a pick saves the name naming would propose."""
     if assessment is None:
         return ()
     labels: List[str] = []
@@ -625,30 +698,47 @@ def _candidate_labels(assessment: Optional[TitleAssessment], style: NamingStyle)
     return tuple(labels) if len(labels) > 1 else ()
 
 
+def _match_entries(assessment: TitleAssessment, release_name: Optional[str] = None) -> List[Tuple[str, str]]:
+    """Every named catalog match for one title as (line, hover tip) pairs in the order the pipeline
+    ranked them — the candidates the Name dropdown offers, listed together so an ambiguous title's
+    options stand at once. The line carries the label and the catalog's runtime when it recorded one;
+    the source stands in the hover tip instead, with the release a DVDCompare match came from
+    appended when the analysis names one. Unnamed pairings are skipped as in the dropdown — a row
+    identified by index alone names no content."""
+    ordered: List[MatchCandidate] = []
+    for candidate in assessment.match_candidates:
+        if candidate.named and candidate not in ordered:
+            ordered.append(candidate)
+    entries: List[Tuple[str, str]] = []
+    for candidate in ordered:
+        line = "• {:s}".format(candidate.label)
+        if candidate.runtime_seconds is not None:
+            line += ", {:s}".format(_format_runtime(candidate.runtime_seconds))
+        tip = candidate.source
+        if candidate.source == SOURCE_DVDIGNORE and release_name:
+            tip += " — {:s}".format(release_name)
+        entries.append((line, tip))
+    return entries
+
+
 def _analysis_pairs(
     assessment: Optional[TitleAssessment], proposal: Optional[NameProposal]
 ) -> Tuple[Tuple[str, str], ...]:
     """What the analysis decided about one title, as details-pane rows: what it is, what DiscPilot
-    recommends, what it matched, and the name it proposes. Read-only — choosing among these is the
-    review panel's job."""
+    recommends, every match it considered, and the file the rip will write. Read-only — choosing
+    among these is the review panel's job."""
     pairs: List[Tuple[str, str]] = []
     if assessment is not None:
         pairs.append(("Classification", assessment.classification))
         pairs.append(("Recommendation", assessment.selection_recommendation))
         if assessment.confidence:
             pairs.append(("Confidence", assessment.confidence))
-        matched = assessment.selected_match
-        if matched is not None:
-            if matched.named:
-                pairs.append(("Match", "{} ({:s})".format(matched.label, matched.source)))
-            else:
-                # A TheDiscDB row that names no title identifies a row, not content, so its
-                # placeholder is no name to show; the classification above says what kind it is.
-                pairs.append(("Match", "unnamed ({:s})".format(matched.source)))
+        entries = _match_entries(assessment)
+        if entries:
+            pairs.append(("Matches", "\n".join(line for line, _tip in entries)))
     if proposal is not None:
-        pairs.append(("Proposed name", proposal.display_name))
         if proposal.filename_stem:
-            pairs.append(("Proposed filename", proposal.filename_stem + ".mkv"))
+            pairs.append(("Filename", proposal.filename_stem + ".mkv"))
     return tuple(pairs)
 
 
@@ -701,6 +791,10 @@ class MainWindow(QMainWindow):
         self._has_scan = False
         # The current scan's review decisions; a fresh session per analysis, None without one
         self._review: Optional[ReviewSession] = None
+        # User corrections over the classifier's verdicts, keyed by scan_local_key: a classification
+        # override and an explicit output filename. Both die with the scan that set them.
+        self._classification_overrides: Dict[str, str] = {}
+        self._filename_overrides: Dict[str, str] = {}
         # The current scan's analysis; the rip plan reads its proposals and library folder from here
         self._analysis: Optional[DiscAnalysis] = None
         # The naming the rows and the rip stand under: the analysis's proposals, or re-rendered ones
@@ -858,14 +952,18 @@ class MainWindow(QMainWindow):
         # a checkbox/blank click; the global cursor does not move for synthesized clicks.
         self.title_tree.viewport().installEventFilter(_ClickTracker(self))
         # The details panel shows everything about the selected title or track that does not fit in the
-        # tree's one-line rows.
-        self.details_view = QTreeWidget()
-        self.details_view.setColumnCount(2)
-        # No header: the right-aligned bold field names make the Field/Value layout obvious on their own.
-        self.details_view.setHeaderHidden(True)
-        self.details_view.setRootIsDecorated(False)
-        self.details_view.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        self.details_view.setUniformRowHeights(True)
+        # tree's one-line rows: a stacked inspector — the name centred, short fields on one line
+        # with their label beside the value, long fields over it — so names and filenames wrap
+        # within the pane instead of scrolling sideways. Classification and the filename carry
+        # their editors inline.
+        self.details_view = QScrollArea()
+        self.details_view.setWidgetResizable(True)
+        self.details_view.setFrameShape(QFrame.Shape.StyledPanel)
+        self._details_content = QWidget()
+        self._details_layout = QVBoxLayout(self._details_content)
+        self._details_layout.setContentsMargins(10, 10, 10, 10)
+        self._details_layout.setSpacing(3)
+        self.details_view.setWidget(self._details_content)
 
         tree_splitter = QSplitter(Qt.Orientation.Horizontal)
         tree_splitter.addWidget(self.title_tree)
@@ -1180,6 +1278,9 @@ class MainWindow(QMainWindow):
     @Slot(object)
     def _show_titles(self, titles: List[ScannedTitle]) -> None:
         self.title_tree.clear()
+        # A fresh scan drops the previous scan's corrections with its rows.
+        self._classification_overrides = {}
+        self._filename_overrides = {}
         for title in titles:
             item = QTreeWidgetItem(
                 [
@@ -1201,7 +1302,9 @@ class MainWindow(QMainWindow):
                     ("Size", title.size),
                     ("Chapters", title.chapters),
                     ("Source", title.source),
-                    ("Segments", title.segment_map),
+                    # A segment map is comma-joined with no spaces; as one token it cannot wrap and
+                    # drags a scrollbar across the pane, so the display joins with ", " instead.
+                    ("Segments", ", ".join(part.strip() for part in title.segment_map.split(",") if part.strip())),
                     ("Comment", title.comment),
                     ("Output path", title.output_name),
                 ),
@@ -1326,6 +1429,8 @@ class MainWindow(QMainWindow):
         proposals = {proposal.scan_local_key: proposal for proposal in naming.proposals}
         # A fresh session per analysis: the previous scan's decisions do not carry over.
         self._review = ReviewSession(analysis)
+        self._classification_overrides = {}
+        self._filename_overrides = {}
         self._analysis = analysis
         self._set_naming(naming)
         # The Movie field seeds the detected work title — the naming's own best authored name. A
@@ -1406,7 +1511,10 @@ class MainWindow(QMainWindow):
         if analysis is None:
             return
         naming = propose_names(
-            analysis.facts, analysis.assessments, self._settings.resolved_style(), work=self._effective_work()
+            analysis.facts,
+            self._effective_assessments(),
+            self._settings.resolved_style(),
+            work=self._effective_work(),
         )
         self._set_naming(naming)
         self._rendered_movie = self.movie_edit.text().strip()
@@ -1580,7 +1688,10 @@ class MainWindow(QMainWindow):
         review = self._review
         if analysis is None or review is None or self._naming is None:
             return
-        assessments = {assessment.scan_local_key: assessment for assessment in analysis.assessments}
+        # Under the user's corrections, so a re-rendered row shows the classification it stands at.
+        assessments = {
+            assessment.scan_local_key: assessment for assessment in self._effective_assessments()
+        }
         keys = {title.make_mkv_number: title.scan_local_key for title in analysis.facts.titles}
         style = self._naming.style
         work = self._effective_work()
@@ -1640,8 +1751,9 @@ class MainWindow(QMainWindow):
         self.status_label.setText("Analysis complete. " + "; ".join(info) + ".")
 
     def _details_for(self, item: QTreeWidgetItem) -> Tuple[Tuple[str, str], ...]:
-        """The item's detail pairs, led by the live Name so edits show up immediately, with the derived
-        output filename kept current."""
+        """The item's detail pairs: the live Name heads them so edits show up immediately, then the
+        fields in `_PANE_FIELD_ORDER`, with the derived output filename and any filename edit kept
+        current."""
         pairs = item.data(0, _DETAILS_ROLE)
         if item.data(0, Qt.ItemDataRole.UserRole + 1) is not None:
             # Track rows: the live Name leads, replacing any stashed Name fact so an edit shows up
@@ -1655,17 +1767,20 @@ class MainWindow(QMainWindow):
         if not pairs:
             return ()
         live_output = self._derived_output_name(item)
-        updated = [("Name", item.text(0))]
-        updated.extend(
-            (field, live_output if field == "Output path" and live_output else value)
-            for field, value in pairs
-        )
-        # The analysis follows the scan's own facts: what the disc is comes first, what the pipeline
-        # made of it after.
+        values = {field: value for field, value in pairs if field != "Name"}
+        if live_output:
+            values["Output path"] = live_output
+        # The analysis stands over the scan's facts; an explicit filename edit stands over the
+        # proposal's stem.
         analysis = item.data(0, _ANALYSIS_ROLE)
         if analysis:
-            updated.extend(analysis)
-        return tuple(updated)
+            key = item.data(0, _REVIEW_KEY_ROLE)
+            override = self._filename_overrides.get(key) if key is not None else None
+            for field, value in analysis:
+                values[field] = override if field == "Filename" and override else value
+        ordered = [("Name", item.text(0))]
+        ordered.extend((field, values[field]) for field in _PANE_FIELD_ORDER if values.get(field))
+        return tuple(ordered)
 
     def _wired_destination(self, item: QTreeWidgetItem) -> Optional[Tuple[str, str]]:
         """The (destination folder relative to the output folder, filename) this title rips to: the
@@ -1681,7 +1796,11 @@ class MainWindow(QMainWindow):
         if proposal is None:
             return None
         text = item.text(0)
-        if not text.strip() or text == proposal.display_name:
+        # An explicit filename edit stands over whatever the name would derive.
+        override = self._filename_overrides.get(key)
+        if override is not None:
+            filename = override
+        elif not text.strip() or text == proposal.display_name:
             filename = proposal.filename_stem + ".mkv"
         elif proposal.category == MAIN_FEATURE and self._analysis is not None and self._naming is not None:
             renamed = rename_proposal(
@@ -1721,23 +1840,201 @@ class MainWindow(QMainWindow):
     def _update_details_panel(
         self, current: Optional[QTreeWidgetItem], _previous: Optional[QTreeWidgetItem]
     ) -> None:
-        """Show the selected title's or track's facts in the Details panel."""
-        self.details_view.clear()
+        """Show the selected title's or track's facts in the Details panel: the name heads them as
+        a centred line, the fields that run short stand on one line with the bold label beside the
+        value, and the longer ones keep the label over its wrapped value. The classification's combo
+        fits on its label's line; the filename keeps its field on a line of its own."""
+        focused = self.focusWidget()
+        pane_focus = focused is not None and self.details_view.isAncestorOf(focused)
+        self._clear_details()
+        if pane_focus:
+            # The rebuild disposes of whatever held focus; hand focus to the tree before the
+            # widgets go, or the disposal leaves it adrift on some other widget.
+            self.title_tree.setFocus(Qt.FocusReason.OtherFocusReason)
         if current is None:
             return
         pairs = self._details_for(current)
         if not pairs:
             return
+        key = current.data(0, _REVIEW_KEY_ROLE)
         bold = QFont()
         bold.setBold(True)
+        # The one-line rows share a label column as wide as their widest label, so their values
+        # line up down the pane instead of each starting beside its own label.
+        metrics = QFontMetrics(bold)
+        compact_width = max(
+            (metrics.horizontalAdvance(field) for field, value in pairs if field in _COMPACT_FIELDS and value),
+            default=0,
+        )
         for field, value in pairs:
             if not value:
                 continue
-            row = QTreeWidgetItem(self.details_view, [field, value])
-            row.setFont(0, bold)
-            row.setTextAlignment(0, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        self.details_view.resizeColumnToContents(0)
-        self.details_view.resizeColumnToContents(1)
+            if field == "Name":
+                # The name heads the pane as a centred bold line without a label of its own.
+                name = self._value_label(value, _DETAIL_NAME_OBJECT)
+                name.setFont(bold)
+                name.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+                self._details_layout.addWidget(name)
+                continue
+            label = QLabel(field)
+            label.setFont(bold)
+            label.setObjectName(_DETAIL_FIELD_OBJECT)
+            if field == "Matches":
+                # One label per match so each line carries its own hover tip — the source, and the
+                # release a DVDCompare match came from — while the field label heads the list.
+                self._details_layout.addWidget(label)
+                for line, tip in self._match_entry_lines(key):
+                    entry = self._value_label(line)
+                    if tip:
+                        entry.setToolTip(tip)
+                    self._details_layout.addWidget(entry)
+                continue
+            editor = self._details_editor(current, key, field, value)
+            if field in _COMPACT_FIELDS:
+                label.setFixedWidth(compact_width)
+                row = QHBoxLayout()
+                row.setContentsMargins(0, 0, 0, 0)
+                row.setSpacing(6)
+                row.addWidget(label)
+                row.addWidget(editor if editor is not None else self._value_label(value), 1)
+                self._details_layout.addLayout(row)
+                continue
+            self._details_layout.addWidget(label)
+            self._details_layout.addWidget(editor if editor is not None else self._value_label(value))
+        self._details_layout.addStretch(1)
+
+    def _value_label(self, value: str, object_name: str = _DETAIL_VALUE_OBJECT) -> QLabel:
+        """A pane value: wrapped so long text folds inside the pane, and selectable to copy."""
+        widget = QLabel(value)
+        widget.setObjectName(object_name)
+        widget.setWordWrap(True)
+        widget.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        return widget
+
+    def _clear_details(self) -> None:
+        """Empty the pane's row layout, disposing of the widgets it held. A widget merely detached
+        from the layout stays a child of the content widget and keeps painting over the new rows,
+        so each one is hidden before its deferred delete — the widgets inside a one-line row's
+        sub-layout among them. Unparenting instead would pull the rows out of the focus chain
+        mid-cascade and leave focus adrift on a pane widget."""
+        while self._details_layout.count():
+            item = self._details_layout.takeAt(0)
+            if item is None:
+                break
+            widget = item.widget()
+            if widget is None:
+                nested = item.layout()
+                if nested is None:
+                    continue
+                for index in range(nested.count()):
+                    inner_item = nested.itemAt(index)
+                    if inner_item is None:
+                        continue
+                    inner = inner_item.widget()
+                    if inner is not None:
+                        inner.hide()
+                        inner.deleteLater()
+                continue
+            widget.hide()
+            widget.deleteLater()
+
+    def _details_editor(
+        self, item: QTreeWidgetItem, key: Optional[str], field: str, value: str
+    ) -> Optional[QWidget]:
+        """The editor a details row carries, or None for a plain value: Classification offers the
+        known categories as a combo — the current value added when it stands outside them — and the
+        filename a field the user can rewrite. Track rows carry no editors; their Name is
+        edited in the tree."""
+        if item.parent() is not None or key is None:
+            return None
+        if field == "Classification":
+            combo = _ScrollSafeComboBox()
+            combo.setObjectName(_DETAIL_EDITOR_OBJECT)
+            choices = list(_CLASSIFICATION_CHOICES)
+            if value not in choices:
+                choices.append(value)
+            combo.addItems(choices)
+            combo.setCurrentText(value)
+            # Connect after the current value stands: the signal must not fire for the setup.
+            combo.currentTextChanged.connect(lambda text, k=key: self._classification_chosen(k, text))
+            return combo
+        if field == "Filename":
+            edit = QLineEdit(value)
+            edit.setObjectName(_DETAIL_EDITOR_OBJECT)
+            edit.editingFinished.connect(lambda e=edit, k=key: self._filename_chosen(k, e))
+            return edit
+        return None
+
+    def _classification_chosen(self, key: str, value: str) -> None:
+        """The user corrected a title's classification: record it over the classifier's and re-render
+        the naming under it, so the folder, suffix and prefix follow the correction. Re-selecting
+        the classifier's own category drops the override."""
+        assessment = self._assessment_for(key)
+        if assessment is None:
+            return
+        if value == assessment.classification:
+            self._classification_overrides.pop(key, None)
+        else:
+            self._classification_overrides[key] = value
+        self._rerender_naming()
+
+    def _filename_chosen(self, key: str, editor: QLineEdit) -> None:
+        """Record the output filename the user rewrote: sanitized and standing over whatever the
+        name derives, so the rip writes the file exactly as typed. An empty or unusable name leaves
+        the previous filename standing; one equal to the proposal drops the override."""
+        current = self._filename_overrides.get(key) or self._proposed_filename(key)
+        text = editor.text().strip()
+        if not text:
+            editor.setText(current)
+            return
+        try:
+            stem = sanitize_stem(text)
+        except ValueError:
+            editor.setText(current)
+            return
+        filename = stem + ".mkv"
+        if filename == self._proposed_filename(key):
+            self._filename_overrides.pop(key, None)
+        else:
+            self._filename_overrides[key] = filename
+        self._update_details_panel(self.title_tree.currentItem(), None)
+
+    def _assessment_for(self, key: Optional[str]) -> Optional[TitleAssessment]:
+        """The classifier's own assessment for the title — the pre-correction baseline a re-pick
+        compares against."""
+        if self._analysis is None or key is None:
+            return None
+        return next((entry for entry in self._analysis.assessments if entry.scan_local_key == key), None)
+
+    def _match_entry_lines(self, key: Optional[str]) -> List[Tuple[str, str]]:
+        """The selected title's match lines with their hover tips: the line names the match and its
+        runtime, the tip names the source and — for a DVDCompare match — the release it came from."""
+        assessment = self._assessment_for(key) if key is not None else None
+        if assessment is None:
+            return []
+        match = self._analysis.match if self._analysis is not None else None
+        release = match.release if match is not None else None
+        return _match_entries(assessment, release.name if release is not None else None)
+
+    def _effective_assessments(self) -> Tuple[TitleAssessment, ...]:
+        """The scan's assessments with the user's classification corrections applied."""
+        if self._analysis is None:
+            return ()
+        if not self._classification_overrides:
+            return self._analysis.assessments
+        return tuple(
+            replace(assessment, classification=self._classification_overrides[assessment.scan_local_key])
+            if assessment.scan_local_key in self._classification_overrides
+            else assessment
+            for assessment in self._analysis.assessments
+        )
+
+    def _proposed_filename(self, key: str) -> str:
+        """The filename the current naming proposes for the title, extension included."""
+        proposal = self._naming_by_key.get(key)
+        if proposal is None or not proposal.filename_stem:
+            return ""
+        return proposal.filename_stem + ".mkv"
 
     def _record_name_decision(self, item: QTreeWidgetItem) -> None:
         """Map what the Name field holds to a review decision: the proposal (or an empty field)
@@ -1955,8 +2252,9 @@ class MainWindow(QMainWindow):
                     item.setData(0, _UNIDENTIFIED_ROLE, False)
             # The Name field is the review surface: whatever it holds is the decision.
             self._record_name_decision(item)
-        if item is self.title_tree.currentItem():
-            # Facts shown in the panel can change with a rename.
+        # Facts shown in the panel can change with a rename. An applying pass refreshes the pane once
+        # at its end; a rebuild per write would churn its editors and pull focus off the tree.
+        if item is self.title_tree.currentItem() and not self._applying_analysis:
             self._update_details_panel(item, item)
         self._update_actions()
         # A check toggle or a data write invalidates only the cell that changed, but the row background
