@@ -6,7 +6,11 @@ review surface: an edited main feature re-renders the style's file template arou
 and id intact) and re-parses around a renamed movie so its typed label stands; any other edit
 derives through the engine's rules. Both keep their destination. Dedupe appends the MakeMKV title
 number within a folder, and the rip asks once before overwriting files that already exist at a
-destination. Without an analysis everything rips flat, as before.
+destination. Without an analysis everything rips flat, as before. While an operation runs, only
+the engine-facing controls stand down — the tree, its row controls, the details pane and the
+version combos stay live through the job: a pick for a version the app has computed applies at
+once as a read, and one never computed yet runs beside the rip on the catalog worker; only
+another catalog job holds a pick.
 """
 
 import os
@@ -24,6 +28,7 @@ from builders import details_pairs, make_disc, make_title
 from discpilot.analysis import DiscAnalysis
 from discpilot.classify import KEEP, MAIN_FEATURE, REVIEW, TRAILERS, TitleAssessment
 from discpilot.engine.adapter import ScannedTitle
+from discpilot.matcher import MatchSelection
 from discpilot.naming import JELLYFIN, WorkInfo, propose_names
 from discpilot.ui.main_window import MainWindow, _overwrite_message
 
@@ -272,6 +277,160 @@ class RipWiringTests(unittest.TestCase):
         self.assertEqual(question.call_count, 1)
         self.assertIn("The Example Movie (1999) [tmdbid-123].mkv", question.call_args[0][2])
         self.assertEqual(self.rips, [])
+
+
+class BusyBrowsingTests(unittest.TestCase):
+    """While an engine operation runs, only the engine-facing controls stand down: the review
+    surface — the title tree, its row controls, the details pane, and the version combos — stays
+    live, so the user can browse the scan through a rip and pick another version: one the app has
+    computed applies at once as a read, and one never computed yet runs beside the rip on the
+    catalog worker. The stock GUI keeps its title tree live during a job the same way."""
+
+    def setUp(self):
+        self.app = QApplication.instance() or QApplication([])
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.settings_path = Path(self._tmp.name) / "settings.json"
+
+    def _open(self, analysis=None):
+        window = MainWindow(auto_scan_drives=False, settings_path=self.settings_path)
+        self.addCleanup(self._close, window)
+        window.show()
+        window._show_titles([_MOVIE, _TRAILER])
+        if analysis is not None:
+            window._show_analysis(analysis)
+        window.rip_requested.disconnect()
+        window.rematch_requested.disconnect()
+        self.rips = []
+        self.rematches = []
+        window.rip_requested.connect(self.rips.append)
+        window.rematch_requested.connect(self.rematches.append)
+        self.app.processEvents()
+        return window
+
+    @staticmethod
+    def _close(window):
+        window._thread.quit()
+        window._thread.wait(2000)
+        # A pick may have started the catalog thread; its loop ends with the engine's.
+        window._catalog_thread.quit()
+        window._catalog_thread.wait(2000)
+        window._allow_close = True
+        window.close()
+
+    def test_the_tree_stays_browsable_while_an_operation_runs(self):
+        window = self._open(_analysis())
+        window._set_busy(True)
+        self.assertTrue(window.title_tree.isEnabled())
+        window.title_tree.setCurrentItem(window.title_tree.topLevelItem(1))
+        self.app.processEvents()
+        # The details pane follows the selection: the trailer's name heads the pane.
+        names = [value for field, value in details_pairs(window) if field == "Name"]
+        self.assertEqual(names, ["Trailers - Raw trailer title"])
+
+    def test_the_row_controls_stay_live_while_an_operation_runs(self):
+        window = self._open(_analysis())
+        window._set_busy(True)
+        self.assertTrue(window.expand_all_button.isEnabled())
+        self.assertTrue(window.collapse_all_button.isEnabled())
+        self.assertTrue(window.select_all_button.isEnabled())
+        self.assertTrue(window.select_none_button.isEnabled())
+        self.assertTrue(window.cancel_button.isEnabled())
+
+    def test_the_version_combos_stay_live_while_an_operation_runs(self):
+        window = self._open(_analysis())
+        window._set_busy(True)
+        # An analysis stands to re-match against, so the combos carry their choices through the
+        # operation: picking another version is review work, never engine work.
+        self.assertTrue(window.page_combo.isEnabled())
+        self.assertTrue(window.release_combo.isEnabled())
+
+    def test_the_engine_facing_controls_stand_down_while_an_operation_runs(self):
+        window = self._open(_analysis())
+        window._set_busy(True)
+        self.assertFalse(window.scan_button.isEnabled())
+        self.assertFalse(window.source_selector.source_edit.isEnabled())
+        self.assertFalse(window.output_edit.isEnabled())
+        self.assertFalse(window.browse_button.isEnabled())
+        self.assertFalse(window.settings_button.isEnabled())
+        self.assertFalse(window.search_button.isEnabled())
+        self.assertFalse(window.rip_button.isEnabled())
+
+    def test_a_pick_during_a_rip_runs_without_waiting(self):
+        window = self._open(_analysis())
+        window._engine_job = True
+        window._set_busy(True)
+        window._start_rematch(MatchSelection(page_id=8))
+        # The catalog worker runs beside the engine: the pick goes out at once, and the message
+        # log carries the status the label would have shown.
+        self.assertEqual(self.rematches, [MatchSelection(page_id=8)])
+        self.assertTrue(window._catalog_job)
+        self.assertIn("Re-matching against film page 8", window.log_view.toPlainText())
+        self.assertIsNone(window._pending_rematch)
+
+    def test_the_window_stays_busy_until_both_workers_are_idle(self):
+        window = self._open(_analysis())
+        window._engine_job = True
+        window._set_busy(True)
+        window._start_rematch(MatchSelection(page_id=8))
+        self.assertTrue(window._catalog_job)
+        # The rip ends while the re-match still runs: the controls stay stood down.
+        window._engine_finished()
+        self.assertTrue(window._busy)
+        self.assertFalse(window.scan_button.isEnabled())
+        # The re-match ends: the window stands down.
+        window._catalog_finished()
+        self.assertFalse(window._busy)
+        self.assertTrue(window.scan_button.isEnabled())
+
+    def test_a_memoized_version_applies_at_once_during_an_operation(self):
+        first = _analysis()
+        window = self._open(first)
+        # A second computed version memoizes the way the worker's precompute leaves it.
+        second = _analysis()
+        window._pick = MatchSelection(page_id=8)
+        window._running = MatchSelection(page_id=8)
+        window._show_analysis(second)
+        # The rip runs busy, and switching to the version the scan opened on is a read of the
+        # memo: it lands at once — no worker round trip, nothing queued.
+        window._engine_job = True
+        window._set_busy(True)
+        window._select_version(MatchSelection())
+        self.assertIs(window._analysis, first)
+        self.assertEqual(self.rematches, [])
+        self.assertIsNone(window._pending_rematch)
+
+    def test_the_last_pick_while_a_catalog_job_runs_stands(self):
+        window = self._open(_analysis())
+        window._catalog_job = True
+        window._set_busy(True)
+        window._start_rematch(MatchSelection(page_id=8))
+        window._start_rematch(MatchSelection(thediscdb=True))
+        # Another catalog job holds the worker: the picks wait, the last one standing.
+        self.assertEqual(self.rematches, [])
+        window._catalog_finished()
+        self.assertEqual(self.rematches, [MatchSelection(thediscdb=True)])
+
+    def test_a_close_drops_a_pick_made_during_a_catalog_job(self):
+        window = self._open(_analysis())
+        window._catalog_job = True
+        window._set_busy(True)
+        window._start_rematch(MatchSelection(page_id=8))
+        window._close_requested = True
+        window._catalog_finished()
+        # The window is going: the queued re-match would land nowhere.
+        self.assertEqual(self.rematches, [])
+        self.assertIsNone(window._pending_rematch)
+
+    def test_everything_returns_when_the_operation_ends(self):
+        window = self._open(_analysis())
+        window._set_busy(True)
+        window._set_busy(False)
+        self.assertTrue(window.title_tree.isEnabled())
+        self.assertTrue(window.scan_button.isEnabled())
+        # A selection stands, so the commit action returns with it.
+        self.assertTrue(window.rip_button.isEnabled())
+        self.assertFalse(window.cancel_button.isEnabled())
 
 
 class OverwriteMessageTests(unittest.TestCase):

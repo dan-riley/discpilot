@@ -251,6 +251,8 @@ Dim titles that matched no catalog entry, so matched and unmatched read apart at
 Keep the interface navigable during a rip — browsing titles and the details pane should not be
 blocked while a job runs.
 
+**Done 2026-12-23** — unlocked applicable controls and added a second thread to allow loading other matches.
+
 #### Expand a title's second level on expand
 
 Expanding a title should also expand its second level — the tracks and derived streams (DTS cores,

@@ -1,20 +1,22 @@
-"""Tests for the worker's analyze() slot: scan runs the pipeline automatically, the analysis
-result reaches analysis_completed, and a pipeline failure is reported on the message log
-without sinking the scan. analyze_disc itself is patched here — its own tests live in
-test_analysis.py — so these cover only the worker's wiring.
-"""
+"""Tests for the two workers' slots: the engine's scan reads the disc's titles and hands them
+over — it never runs the pipeline — while the catalog worker's analyze, rematch and search run
+it, the analysis result reaching analysis_completed and a pipeline failure reported on the
+message log without sinking the scan. The version precompute that follows an analysis is covered
+too: the wire-free versions a combo switch can show arrive as version_ready. analyze_disc itself
+is patched here — its own tests live in test_analysis.py — so these cover only the workers'
+wiring."""
 
 import os
 import unittest
 from unittest import mock
-from typing import List
+from typing import List, Tuple
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtWidgets import QApplication
 
 import discpilot.application.worker as worker_module
-from discpilot.application.worker import EngineWorker
+from discpilot.application.worker import CatalogWorker, EngineWorker
 from discpilot.engine.adapter import EngineAdapter, ScannedTitle
 from discpilot.matcher import MatchSelection
 from discpilot.naming import KODI
@@ -46,31 +48,69 @@ class _FakeAdapter(EngineAdapter):
         ]
 
 
-class WorkerAnalyzeTests(unittest.TestCase):
+class EngineScanTests(unittest.TestCase):
+    """The engine worker's scan: it reads the titles and ends its own half of the operation. The
+    pipeline is the catalog worker's — the window hands the titles over when they land."""
+
     def setUp(self):
         QApplication.instance() or QApplication([])
         self.worker = EngineWorker()
         self.worker._adapter = _FakeAdapter()
         self.scanned: List[object] = []
+        self.messages: List[str] = []
+        self.failures: List[str] = []
+        self.finished: List[None] = []
+        self.worker.scan_completed.connect(self.scanned.append)
+        self.worker.message_received.connect(self.messages.append)
+        self.worker.operation_failed.connect(self.failures.append)
+        self.worker.operation_finished.connect(lambda: self.finished.append(None))
+
+    def test_scan_reads_the_titles_and_ends_its_operation(self):
+        with mock.patch.object(worker_module, "analyze_disc") as analyze:
+            self.worker.scan("file:/movies/the-movie")
+        # The engine never runs the pipeline: the titles reach scan_completed and the operation
+        # ends, for the window to hand on to the catalog worker.
+        analyze.assert_not_called()
+        self.assertEqual(len(self.scanned), 1)
+        self.assertEqual([title.name for title in self.scanned[0]], ["The Movie"])
+        self.assertEqual(self.failures, [])
+        self.assertEqual(len(self.finished), 1)
+
+    def test_a_failed_scan_reports_the_failure_and_still_finishes(self):
+        self.worker._adapter.scan = lambda source: (_ for _ in ()).throw(RuntimeError("boom"))
+        with mock.patch.object(worker_module, "analyze_disc"):
+            self.worker.scan("file:/movies/the-movie")
+        self.assertEqual(self.scanned, [])
+        self.assertEqual(self.failures, ["boom"])
+        self.assertEqual(len(self.finished), 1)
+
+
+class CatalogAnalyzeTests(unittest.TestCase):
+    """The catalog worker's analyze() slot: the window calls it with the titles the engine's scan
+    returned, and the analysis lands on analysis_completed with the operation ending after it."""
+
+    def setUp(self):
+        QApplication.instance() or QApplication([])
+        self.worker = CatalogWorker()
         self.analyses: List[object] = []
         self.messages: List[str] = []
         self.stages: List[str] = []
         self.failures: List[str] = []
         self.finished: List[None] = []
-        self.worker.scan_completed.connect(self.scanned.append)
         self.worker.analysis_completed.connect(self.analyses.append)
         self.worker.message_received.connect(self.messages.append)
         self.worker.analysis_progress.connect(self.stages.append)
         self.worker.operation_failed.connect(self.failures.append)
         self.worker.operation_finished.connect(lambda: self.finished.append(None))
 
-    def test_scan_runs_the_analysis_and_emits_both_results(self):
-        # The worker reads the analysis's precision hit, so the stand-in carries one (none here).
+    def test_analyze_runs_the_pipeline_and_emits_the_analysis(self):
+        # The worker reads the analysis's precision hit and its candidates, so the stand-in
+        # carries both (none here — no view precomputes off an analysis with neither).
         sentinel = mock.Mock()
-        sentinel.match = mock.Mock(precision=None)
+        sentinel.match = mock.Mock(precision=None, candidates=())
         calls = []
 
-        def fake_analyze(source, titles, on_message=None, on_progress=None, style=None):
+        def fake_analyze(source, titles, on_message=None, on_progress=None, style=None, disc_label=""):
             calls.append((source, titles))
             if on_progress is not None:
                 on_progress("Checking TheDiscDB for this disc…")
@@ -79,28 +119,26 @@ class WorkerAnalyzeTests(unittest.TestCase):
             return sentinel
 
         with mock.patch.object(worker_module, "analyze_disc", fake_analyze):
-            self.worker.scan("file:/movies/the-movie")
+            self.worker.analyze("disc:0", [])
 
-        self.assertEqual(len(self.scanned), 1)
         self.assertEqual(len(calls), 1)
-        self.assertEqual(calls[0][0], "file:/movies/the-movie")
+        self.assertEqual(calls[0][0], "disc:0")
         self.assertEqual(self.analyses, [sentinel])
         self.assertEqual(self.stages, ["Checking TheDiscDB for this disc…"])
         self.assertEqual(self.messages, ["analysis: fake summary"])
         self.assertEqual(self.failures, [])
         self.assertEqual(len(self.finished), 1)
 
-    def test_pipeline_failure_reports_on_the_message_log_and_does_not_sink_the_scan(self):
-        def fake_analyze(source, titles, on_message=None, on_progress=None, style=None):
+    def test_a_pipeline_failure_reports_on_the_message_log_and_still_finishes(self):
+        def fake_analyze(source, titles, on_message=None, on_progress=None, style=None, disc_label=""):
             raise RuntimeError("boom")
 
         with mock.patch.object(worker_module, "analyze_disc", fake_analyze):
-            self.worker.scan("disc:0")
+            self.worker.analyze("disc:0", [])
 
-        self.assertEqual(len(self.scanned), 1)
         self.assertEqual(self.analyses, [])
         self.assertEqual(self.messages, ["analysis failed: boom"])
-        # The scan itself succeeded: no operation failure, and the operation still finishes.
+        # A catalog failure is not an operation failure: the scan itself succeeded.
         self.assertEqual(self.failures, [])
         self.assertEqual(len(self.finished), 1)
 
@@ -109,22 +147,27 @@ class WorkerAnalyzeTests(unittest.TestCase):
         # into the pipeline.
         self.worker.naming_style = KODI
         with mock.patch.object(worker_module, "analyze_disc") as analyze:
-            self.worker._last_scan = ("disc:0", [])
-            self.worker.analyze("disc:0")
+            self.worker.analyze("disc:0", [])
         self.assertEqual(analyze.call_args.kwargs["style"], KODI)
 
-    def test_analyze_without_a_scan_is_refused(self):
-        with mock.patch.object(worker_module, "analyze_disc") as analyze:
-            self.worker.analyze("disc:0")
-        analyze.assert_not_called()
-        self.assertEqual(self.failures, ["scan disc:0 before analyzing it"])
+    def test_the_drive_label_rides_into_every_pipeline_run(self):
+        # analyze stores the drive-reported label with the scan; the re-match, the search, and the
+        # precomputed views all rebuild the facts from it, so every analyze_disc call carries the
+        # same label — a disc identified by its label keeps that identity across the session.
+        sentinel = mock.Mock()
+        sentinel.match = mock.Mock(precision=None, candidates=(), query="")
+        labels: List[str] = []
 
-    def test_analyze_of_another_source_is_refused(self):
-        self.worker._last_scan = ("file:/movies/other", [])
-        with mock.patch.object(worker_module, "analyze_disc") as analyze:
-            self.worker.analyze("disc:0")
-        analyze.assert_not_called()
-        self.assertEqual(len(self.failures), 1)
+        def fake_analyze(*args, **kwargs):
+            labels.append(kwargs.get("disc_label"))
+            return sentinel
+
+        with mock.patch.object(worker_module, "analyze_disc", fake_analyze):
+            self.worker.analyze("disc:0", [], "MY DISC")
+            self.worker.rematch(MatchSelection())
+            self.worker.search("")
+
+        self.assertEqual(labels, ["MY DISC", "MY DISC", "MY DISC"])
 
 
 def _prior_analysis(candidates=(), precision=None, scan_id="scan-77"):
@@ -140,8 +183,7 @@ def _prior_analysis(candidates=(), precision=None, scan_id="scan-77"):
 class WorkerRematchTests(unittest.TestCase):
     def setUp(self):
         QApplication.instance() or QApplication([])
-        self.worker = EngineWorker()
-        self.worker._adapter = _FakeAdapter()
+        self.worker = CatalogWorker()
         self.analyses: List[object] = []
         self.messages: List[str] = []
         self.failures: List[str] = []
@@ -154,7 +196,7 @@ class WorkerRematchTests(unittest.TestCase):
     def test_rematch_pins_the_page_and_reuses_the_last_precision_hit(self):
         candidate = mock.Mock()
         winner = mock.Mock()
-        self.worker._last_scan = ("disc:0", [])
+        self.worker._last_scan = ("disc:0", [], "")
         self.worker._last_analysis = _prior_analysis(candidates=[candidate])
         self.worker._last_precision = winner
         sentinel = object()
@@ -177,7 +219,7 @@ class WorkerRematchTests(unittest.TestCase):
 
     def test_rematch_without_a_precision_hit_passes_an_empty_layer(self):
         # An empty tuple, not None: the pipeline must not look a precision layer up again.
-        self.worker._last_scan = ("disc:0", [])
+        self.worker._last_scan = ("disc:0", [], "")
         self.worker._last_analysis = _prior_analysis()
         with mock.patch.object(worker_module, "analyze_disc", return_value=object()) as analyze:
             self.worker.rematch(MatchSelection(page_id=7, release="Blu-ray ALL America"))
@@ -195,9 +237,9 @@ class WorkerRematchTests(unittest.TestCase):
         hit = mock.Mock()
         hit.match = mock.Mock(candidates=(), precision=winner)
         hit.facts = mock.Mock(scan_id="scan-77")
-        self.worker._last_scan = ("disc:0", [])
+        self.worker._last_scan = ("disc:0", [], "")
         with mock.patch.object(worker_module, "analyze_disc", return_value=hit):
-            self.worker.analyze("disc:0")
+            self.worker.analyze("disc:0", [])
         self.assertIs(self.worker._last_precision, winner)
 
         pinned = _prior_analysis()
@@ -218,7 +260,7 @@ class WorkerRematchTests(unittest.TestCase):
         searched = mock.Mock()
         searched.match = mock.Mock(candidates=(), precision=None, query="The Movie")
         searched.facts = mock.Mock(scan_id="scan-77")
-        self.worker._last_scan = ("disc:0", [])
+        self.worker._last_scan = ("disc:0", [], "")
         with mock.patch.object(worker_module, "analyze_disc", return_value=searched):
             self.worker.search("The Movie")
         with mock.patch.object(worker_module, "analyze_disc", return_value=searched) as analyze:
@@ -231,15 +273,15 @@ class WorkerRematchTests(unittest.TestCase):
         hit = mock.Mock()
         hit.match = mock.Mock(precision=None, query="The Movie")
         hit.facts = mock.Mock(scan_id="scan-77")
-        self.worker._last_scan = ("disc:0", [])
+        self.worker._last_scan = ("disc:0", [], "")
         with mock.patch.object(worker_module, "analyze_disc", return_value=hit):
-            self.worker.analyze("disc:0")
+            self.worker.analyze("disc:0", [])
         self.assertEqual(self.worker._last_query, "The Movie")
 
         never = mock.Mock()
         never.match = None
         with mock.patch.object(worker_module, "analyze_disc", return_value=never):
-            self.worker.analyze("disc:0")
+            self.worker.analyze("disc:0", [])
         self.assertIsNone(self.worker._last_query)
 
     def test_a_fresh_analyze_sets_or_clears_the_carried_hit(self):
@@ -247,17 +289,17 @@ class WorkerRematchTests(unittest.TestCase):
         winner = mock.Mock()
         hit = mock.Mock()
         hit.match = mock.Mock(precision=winner)
-        self.worker._last_scan = ("disc:0", [])
+        self.worker._last_scan = ("disc:0", [], "")
         with mock.patch.object(worker_module, "analyze_disc", return_value=hit):
-            self.worker.analyze("disc:0")
+            self.worker.analyze("disc:0", [])
         self.assertIs(self.worker._last_precision, winner)
 
         with mock.patch.object(worker_module, "analyze_disc", return_value=_prior_analysis()):
-            self.worker.analyze("disc:0")
+            self.worker.analyze("disc:0", [])
         self.assertIsNone(self.worker._last_precision)
 
     def test_rematch_failure_reports_on_the_message_log_and_still_finishes(self):
-        self.worker._last_scan = ("disc:0", [])
+        self.worker._last_scan = ("disc:0", [], "")
         self.worker._last_analysis = _prior_analysis()
 
         def fake_analyze(*args, **kwargs):
@@ -286,8 +328,7 @@ class WorkerSearchTests(unittest.TestCase):
 
     def setUp(self):
         QApplication.instance() or QApplication([])
-        self.worker = EngineWorker()
-        self.worker._adapter = _FakeAdapter()
+        self.worker = CatalogWorker()
         self.analyses: List[object] = []
         self.messages: List[str] = []
         self.failures: List[str] = []
@@ -299,14 +340,15 @@ class WorkerSearchTests(unittest.TestCase):
 
     def test_search_carries_the_query_and_reuses_the_scan_and_its_hit(self):
         winner = mock.Mock()
-        self.worker._last_scan = ("disc:0", [])
+        self.worker._last_scan = ("disc:0", [], "")
         self.worker._last_analysis = _prior_analysis()
         self.worker._last_precision = winner
         # The search's own analysis carries the hit back on its match, as the pipeline does.
         sentinel = _prior_analysis(precision=winner)
         with mock.patch.object(worker_module, "analyze_disc", return_value=sentinel) as analyze:
             self.worker.search("The Movie")
-        args, kwargs = analyze.call_args
+        # The first call is the search itself; the precomputed TheDiscDB view runs after it.
+        args, kwargs = analyze.call_args_list[0]
         self.assertEqual(args[:2], ("disc:0", []))
         # A fresh search: no selection and no carried candidates pin the funnel.
         self.assertEqual(kwargs["query"], "The Movie")
@@ -325,7 +367,7 @@ class WorkerSearchTests(unittest.TestCase):
         # An empty field re-runs the default matching: None, so the pipeline derives the query
         # from the disc's label. No precision hit: None re-runs the TheDiscDB lookup — the typed
         # (here derived) title can reach its title search — and a fresh scan id.
-        self.worker._last_scan = ("disc:0", [])
+        self.worker._last_scan = ("disc:0", [], "")
         self.worker._last_analysis = _prior_analysis()
         with mock.patch.object(worker_module, "analyze_disc", return_value=_prior_analysis()) as analyze:
             self.worker.search("   ")
@@ -335,7 +377,7 @@ class WorkerSearchTests(unittest.TestCase):
     def test_search_without_a_prior_analysis_searches_from_the_scan_alone(self):
         # A scan whose analysis never landed still searches: a fresh scan id, and the lookup runs
         # again from scratch (None, not an empty layer).
-        self.worker._last_scan = ("disc:0", [])
+        self.worker._last_scan = ("disc:0", [], "")
         with mock.patch.object(worker_module, "analyze_disc", return_value=_prior_analysis()) as analyze:
             self.worker.search("The Movie")
         self.assertIsNone(analyze.call_args.kwargs["scan_id"])
@@ -346,7 +388,7 @@ class WorkerSearchTests(unittest.TestCase):
         # The title path can find a TheDiscDB hit the scan missed; it must ride `_last_precision`
         # into the re-matches that follow, as the scan's own hit does.
         found = mock.Mock()
-        self.worker._last_scan = ("disc:0", [])
+        self.worker._last_scan = ("disc:0", [], "")
         self.worker._last_analysis = _prior_analysis()
         with mock.patch.object(worker_module, "analyze_disc", return_value=_prior_analysis(precision=found)):
             self.worker.search("The Movie")
@@ -359,7 +401,7 @@ class WorkerSearchTests(unittest.TestCase):
         analysis = mock.Mock()
         analysis.match = None
         analysis.facts = mock.Mock(scan_id="scan-77")
-        self.worker._last_scan = ("disc:0", [])
+        self.worker._last_scan = ("disc:0", [], "")
         self.worker._last_analysis = _prior_analysis()
         self.worker._last_precision = carried
         with mock.patch.object(worker_module, "analyze_disc", return_value=analysis):
@@ -370,7 +412,7 @@ class WorkerSearchTests(unittest.TestCase):
     def test_a_search_that_never_landed_keeps_the_carried_query(self):
         # The hit's rule applies to the query too: with no match there is nothing new to carry,
         # and the re-matches that follow still re-search with the query the disc last answered to.
-        self.worker._last_scan = ("disc:0", [])
+        self.worker._last_scan = ("disc:0", [], "")
         self.worker._last_analysis = _prior_analysis()
         self.worker._last_query = "The Movie"
         analysis = mock.Mock()
@@ -381,7 +423,7 @@ class WorkerSearchTests(unittest.TestCase):
         self.assertEqual(self.worker._last_query, "The Movie")
 
     def test_search_failure_reports_on_the_message_log_and_still_finishes(self):
-        self.worker._last_scan = ("disc:0", [])
+        self.worker._last_scan = ("disc:0", [], "")
         self.worker._last_analysis = _prior_analysis()
 
         def fake_analyze(*args, **kwargs):
@@ -400,6 +442,89 @@ class WorkerSearchTests(unittest.TestCase):
         analyze.assert_not_called()
         self.assertEqual(self.failures, ["scan a source before searching it"])
         self.assertEqual(len(self.finished), 1)
+
+
+class WorkerPrecomputeTests(unittest.TestCase):
+    """The version precompute: after an analysis lands, the worker quietly computes the versions
+    a combo switch can show without the wire — the TheDiscDB pairing when the scan found a hit,
+    and every candidate page whose content the cache already holds — emitting each as
+    version_ready under the pick that produces it, so switching to it is a read of the UI's memo."""
+
+    def setUp(self):
+        QApplication.instance() or QApplication([])
+        self.worker = CatalogWorker()
+        self.analyses: List[object] = []
+        self.views: List[Tuple[object, object]] = []
+        self.messages: List[str] = []
+        self.finished: List[None] = []
+        self.worker.analysis_completed.connect(self.analyses.append)
+        self.worker.version_ready.connect(lambda selection, view: self.views.append((selection, view)))
+        self.worker.message_received.connect(self.messages.append)
+        self.worker.operation_finished.connect(lambda: self.finished.append(None))
+
+    def test_a_scan_hit_precomputes_the_thediscdb_view(self):
+        hit = mock.Mock()
+        hit.item.title = "The Example Movie"
+        analysis = _prior_analysis(precision=hit)
+        view = object()
+        with mock.patch.object(worker_module, "analyze_disc", side_effect=[analysis, view]) as analyze:
+            self.worker._last_scan = ("disc:0", [], "")
+            self.worker.analyze("disc:0", [])
+        self.assertEqual(self.views, [(MatchSelection(thediscdb=True), view)])
+        # The view reuses the scan's hit and id — no TheDiscDB round trip, pairings keyed as they
+        # were by the scan.
+        kwargs = analyze.call_args.kwargs
+        self.assertEqual(kwargs["precision"], (hit,))
+        self.assertEqual(kwargs["scan_id"], "scan-77")
+        self.assertEqual(kwargs["style"], self.worker.naming_style)
+
+    def test_without_a_hit_there_is_no_thediscdb_view(self):
+        analysis = _prior_analysis()
+        with mock.patch.object(worker_module, "analyze_disc", return_value=analysis) as analyze:
+            self.worker._last_scan = ("disc:0", [], "")
+            self.worker.analyze("disc:0", [])
+        self.assertEqual(self.views, [])
+        self.assertEqual(analyze.call_count, 1)
+
+    def test_only_pages_the_cache_holds_are_precomputed(self):
+        # Deduplicated, best-first: a page listed twice is peeked once, and only the page the
+        # cache holds gets a view — an uncached page's view computes on its first pick instead.
+        candidates = (mock.Mock(film_id=7), mock.Mock(film_id=8), mock.Mock(film_id=7))
+        analysis = _prior_analysis(candidates=candidates)
+        cache = mock.Mock()
+        cache.cached_film.side_effect = lambda film_id: object() if film_id == 8 else None
+        view = object()
+        with mock.patch.object(worker_module, "analyze_disc", side_effect=[analysis, view]):
+            with mock.patch.object(worker_module, "_film_cache", return_value=cache):
+                self.worker._last_scan = ("disc:0", [], "")
+                self.worker.analyze("disc:0", [])
+        self.assertEqual(self.views, [(MatchSelection(page_id=8), view)])
+        self.assertEqual([call.args[0] for call in cache.cached_film.call_args_list], [7, 8])
+
+    def test_a_failing_view_is_logged_and_never_sinks_the_analysis(self):
+        analysis = _prior_analysis(candidates=(mock.Mock(film_id=7),))
+        with mock.patch.object(worker_module, "analyze_disc", return_value=analysis):
+            with mock.patch.object(worker_module, "_film_cache", side_effect=RuntimeError("boom")):
+                self.worker._last_scan = ("disc:0", [], "")
+                self.worker.analyze("disc:0", [])
+        self.assertEqual(self.analyses, [analysis])
+        self.assertEqual(self.views, [])
+        # The failure is a log line, not an operation failure: the analysis stands, and the
+        # analyze's own `operation_finished` still ends the operation.
+        self.assertEqual(self.messages, ["precomputing versions failed: boom"])
+
+    def test_a_search_precomputes_its_views_too(self):
+        # A fresh search brings fresh candidates: their wire-free versions precompute the same
+        # way a scan's do, under the hit the search settled on.
+        self.worker._last_scan = ("disc:0", [], "")
+        self.worker._last_analysis = _prior_analysis()
+        hit = mock.Mock()
+        hit.item.title = "The Movie"
+        found = _prior_analysis(precision=hit)
+        view = object()
+        with mock.patch.object(worker_module, "analyze_disc", side_effect=[found, view]):
+            self.worker.search("The Movie")
+        self.assertEqual(self.views, [(MatchSelection(thediscdb=True), view)])
 
 
 if __name__ == "__main__":

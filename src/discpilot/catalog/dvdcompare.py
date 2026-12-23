@@ -124,6 +124,12 @@ class DvdCompareCatalog:
         self._store_film(film_id, film)
         return film
 
+    def cached_film(self, film_id: int) -> Optional[FilmComparison]:
+        """The cached page for this id, or None when the cache does not hold it — a pure local
+        peek that never touches the network. Callers decide from it whether working against the
+        page would be wire-free before committing to it."""
+        return self._cached_film(film_id)
+
     def _run_async(self, library_call: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
         """Run one async library call in its own event loop.
 

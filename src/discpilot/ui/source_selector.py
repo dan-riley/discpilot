@@ -190,6 +190,23 @@ class SourceSelector(QWidget):
     def source(self) -> str:
         return self._source
 
+    def disc_label(self, source: str) -> str:
+        """The volume label the engine reported for the drive `source` names.
+
+        A file source carries no drive, and a source whose drive is not in the last
+        drive scan reports none — "" for both, and the pipeline derives a query
+        from the disc's titles instead.
+        """
+        if not source.startswith("disc:"):
+            return ""
+        rest = source.partition(":")[2]
+        if not rest.isdigit():
+            return ""
+        for drive in self._drives:
+            if drive.number == int(rest):
+                return drive.label
+        return ""
+
     def set_enabled(self, enabled: bool) -> None:
         self.source_edit.setEnabled(enabled)
         self.browse_button.setEnabled(enabled)

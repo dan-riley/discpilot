@@ -10,6 +10,12 @@ credential ever enters a record: the file stays on the user's machine.
 A record is written at the rip gate, where the selection is final — the tree's check state is
 kept/removed, the Name field holds the final name, and the review session holds how each name
 came to stand. Records join to a scan by scan_id; re-ripping the same scan appends another.
+
+The log reads back, too: "Reload rip state" matches a record to the disc on screen — by source
+kind, label, and the titles the two scans share, never by the whole title list (the min-length
+setting changes how many titles a scan reports) nor scan_id, which is a per-scan UUID — and
+restores that rip's selection, names, track names and checks, match resolutions, Movie field, and
+output folder.
 """
 
 import importlib.metadata
@@ -17,9 +23,9 @@ import json
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Dict, Optional, Sequence
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Tuple
 
-from .matcher import MatchSelection
+from .matcher import MatchCandidate, MatchSelection
 from .settings import NAMING_KNOBS
 
 if TYPE_CHECKING:
@@ -33,7 +39,7 @@ if TYPE_CHECKING:
 
 # The record's kind and schema version: a record that changes shape bumps the schema.
 RECORD = "rip"
-SCHEMA = 1
+SCHEMA = 3
 
 # The settings fields that pin a naming customization: the attribute knobs, plus the extras
 # placement, the separator and the grouping toggles, which AppSettings keeps outside NAMING_KNOBS.
@@ -43,11 +49,25 @@ LOG_FILENAME = "decision-log.jsonl"
 
 
 @dataclass(frozen=True)
+class RipTrackRow:
+    """One track row's rip-time state: the engine's track name against the user's, and the check
+    the track stands at. `number` is the engine's track number within its title — stable across
+    scans for one disc's title, unlike the title number itself."""
+
+    number: int
+    kind: str
+    original_name: str
+    final_name: str
+    kept: bool
+
+
+@dataclass(frozen=True)
 class RipRow:
     """One title's rip-time state: what the tree showed and what the rip carries.
 
     `filename` and `folder` are the wired output filename and the destination relative to the
-    output folder, and None for a title the rip does not carry.
+    output folder, and None for a title the rip does not carry. `tracks` are the title's track
+    rows as the tree stood at the gate.
     """
 
     number: int
@@ -56,6 +76,7 @@ class RipRow:
     kept: bool
     filename: Optional[str] = None
     folder: Optional[str] = None
+    tracks: Tuple[RipTrackRow, ...] = ()
 
 
 def app_version() -> str:
@@ -77,6 +98,7 @@ def build_rip_record(
     movie_override: Optional[str] = None,
     output_folder: str = "",
     settings: Optional["AppSettings"] = None,
+    classification_overrides: Optional[Dict[str, str]] = None,
 ) -> Dict[str, Any]:
     """One rip's decision record: the disc's match, the user's pick, and every title's proposal
     against its final state.
@@ -85,6 +107,8 @@ def build_rip_record(
     the re-rendered ones after a Movie-field rename or a settings change. `precision` is the
     disc's TheDiscDB hit, which outlives the analyses that ride under a pinned page. `settings`
     supplies the configuration snapshot: the preset plus only the knobs the user pinned.
+    `classification_overrides` are the user's corrections over the classifier's verdicts, keyed
+    by scan_local_key: the record stands them beside the classifier's own as `final_classification`.
     """
     facts = analysis.facts if analysis is not None else None
     match = analysis.match if analysis is not None else None
@@ -105,7 +129,10 @@ def build_rip_record(
         "pick": _pick_dict(pick),
         "movie_override": movie_override,
         "match": _match_dict(match, precision),
-        "titles": [_title_dict(row, titles_by_number, assessments, proposals, review) for row in rows],
+        "titles": [
+            _title_dict(row, titles_by_number, assessments, proposals, review, classification_overrides)
+            for row in rows
+        ],
     }
 
 
@@ -127,7 +154,81 @@ def append_record(path: Path, record: Dict[str, Any]) -> bool:
         return False
 
 
+def read_records(path: Path) -> List[Dict[str, Any]]:
+    """Every parseable record in the log, oldest first. A line that does not parse is skipped —
+    a log damaged partway still yields everything readable."""
+    records: List[Dict[str, Any]] = []
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return records
+    for line in text.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            record = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(record, dict):
+            records.append(record)
+    return records
+
+
+def find_rip_record(
+    path: Path,
+    *,
+    source_kind: Optional[str],
+    disc_label: Optional[str],
+    titles: Sequence[Tuple[int, str, Optional[int], Optional[int]]],
+) -> Optional[Dict[str, Any]]:
+    """The most recent record describing the same disc as these facts, or None when the log holds
+    none. `titles` carries each title's (make_mkv_number, original_name, duration_seconds,
+    size_bytes); the number no longer takes part in identity — MakeMKV renumbers a scan's titles
+    when the min-length setting changes which of them the scan reports.
+
+    Identity is the source kind and at least one title shared by content — name, duration, and
+    size together. The disc label takes part only when both sides name one — a drive need not
+    report a label, and its absence on either side blocks no match. The title lists never have to
+    match whole: a scan under a different min-length setting reports a different number of titles
+    for the same disc, and the record still matches on the titles the two scans share; the
+    restore notes the rest. Name and duration alone are no identity: a combo disc's two layers
+    report the same playlists under the same names and runtimes, and only the size tells the 4K
+    layer from the Blu-ray — a name-only overlap would match one layer's record to the other. The
+    scan_id never matches: it is a per-scan UUID."""
+    wanted_kind = source_kind or ""
+    wanted_label = disc_label or ""
+    wanted = {(name, duration, size) for _, name, duration, size in titles}
+    for record in reversed(read_records(path)):
+        if record.get("record") != RECORD:
+            continue
+        if (record.get("source_kind") or "") != wanted_kind:
+            continue
+        record_label = record.get("disc_label") or ""
+        if wanted_label and record_label and wanted_label != record_label:
+            continue
+        if any((name, duration, size) in wanted for name, duration, size in _record_title_rows(record)):
+            return record
+    return None
+
+
 # -- internals -----------------------------------------------------------------------------------
+
+
+def _record_title_rows(record: Dict[str, Any]) -> List[Tuple[str, Optional[int], Optional[int]]]:
+    """A record's title rows as (original_name, duration_seconds, size_bytes), coercing fields of
+    the wrong type to absent; a row whose name is not text is dropped."""
+    rows: List[Tuple[str, Optional[int], Optional[int]]] = []
+    for row in record.get("titles") or []:
+        if not isinstance(row, dict):
+            continue
+        name = row.get("original_name")
+        if not isinstance(name, str):
+            continue
+        duration = row.get("duration_seconds")
+        size = row.get("size_bytes")
+        rows.append((name, duration if isinstance(duration, int) else None, size if isinstance(size, int) else None))
+    return rows
 
 
 def _by_key(items: Sequence[Any]) -> Dict[str, Any]:
@@ -185,14 +286,29 @@ def _match_dict(match: Any, precision: Optional["TheDiscDbMatch"]) -> Optional[D
     }
 
 
+def _candidate_dict(candidate: MatchCandidate) -> Dict[str, Any]:
+    """One match candidate as the record carries it: the source, the label, whether the catalog
+    named it, and its runtime."""
+    return {
+        "source": candidate.source,
+        "label": candidate.label,
+        "named": candidate.named,
+        "runtime_seconds": candidate.runtime_seconds,
+    }
+
+
 def _title_dict(
     row: RipRow,
     titles_by_number: Dict[int, "TitleFacts"],
     assessments: Dict[str, "TitleAssessment"],
     proposals: Dict[str, "NameProposal"],
     review: Optional["ReviewSession"],
+    classification_overrides: Optional[Dict[str, str]] = None,
 ) -> Dict[str, Any]:
-    """One title's proposal against its final state: what the pipeline said and what the rip carries."""
+    """One title's proposal against its final state: what the pipeline said and what the rip carries.
+    Every choice the user could correct stands twice — the engine's and the user's: `classification`
+    against `final_classification`, `match` against `resolved_match`, and each track row's
+    `original_name` against its `final_name` and `kept`."""
     title = titles_by_number.get(row.number)
     assessment = assessments.get(row.scan_local_key) if row.scan_local_key is not None else None
     proposal = proposals.get(row.scan_local_key) if row.scan_local_key is not None else None
@@ -203,33 +319,41 @@ def _title_dict(
     )
     selected = assessment.selected_match if assessment is not None else None
     resolved = decision.resolved_match if decision is not None else None
+    classification = assessment.classification if assessment is not None else None
+    final_classification = (
+        classification_overrides.get(row.scan_local_key)
+        if classification_overrides and row.scan_local_key is not None
+        else None
+    ) or classification
     return {
         "number": row.number,
         "original_name": title.original_name if title is not None else None,
         "duration_seconds": title.duration_seconds if title is not None else None,
         "size_bytes": title.size_bytes if title is not None else None,
         "chapters": title.chapter_count if title is not None else None,
-        "classification": assessment.classification if assessment is not None else None,
+        "classification": classification,
+        "final_classification": final_classification,
         "recommendation": assessment.selection_recommendation if assessment is not None else None,
         "confidence": assessment.confidence if assessment is not None else None,
-        "match": (
-            {
-                "source": selected.source,
-                "label": selected.label,
-                "named": selected.named,
-                "runtime_seconds": selected.runtime_seconds,
-            }
-            if selected is not None
-            else None
-        ),
+        "match": _candidate_dict(selected) if selected is not None else None,
         "evidence": list(assessment.evidence) if assessment is not None else [],
         "proposed_name": proposal.display_name if proposal is not None else None,
         "proposed_stem": proposal.filename_stem if proposal is not None else None,
         "kept": row.kept,
         "name_status": decision.name_status if decision is not None else None,
         "match_status": decision.match_status if decision is not None else None,
-        "resolved_match": resolved.label if resolved is not None else None,
+        "resolved_match": _candidate_dict(resolved) if resolved is not None else None,
         "final_name": row.final_name,
         "filename": row.filename,
         "folder": row.folder,
+        "tracks": [
+            {
+                "number": track.number,
+                "kind": track.kind,
+                "original_name": track.original_name,
+                "final_name": track.final_name,
+                "kept": track.kept,
+            }
+            for track in row.tracks
+        ],
     }

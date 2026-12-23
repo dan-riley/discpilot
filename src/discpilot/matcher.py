@@ -292,6 +292,9 @@ def _match_via_catalog(
     A page or TheDiscDB `selection` skips the search and the ranking: the pinned page is fetched
     directly and paired on its own (see `_match_pinned`). A release-only selection biases the
     combined match instead — the funnel runs with that release preferred on every page it pairs.
+    A re-match carries the scan's search results in `candidates`: the funnel ranks those instead
+    of searching again, so switching versions reads what the scan already holds and never puts
+    the search on the wire a second time.
     """
     if selection is not None and (selection.thediscdb or selection.page_id is not None):
         return _match_pinned(disc, catalog, selection, candidates, report)
@@ -315,15 +318,25 @@ def _match_via_catalog(
             evidence=("no search query could be derived from the disc",),
         )
 
-    if report is not None:
-        report('Searching DVDCompare for "{:s}"…'.format(search_query))
-    searched, results = _search_pages(catalog, search_query, report)
-    if not results and work is not None and work.title.strip() and work.title.casefold() != search_query.casefold():
-        # The disc's own query found no page — a label-less disc's longest title can be an internal
-        # authoring name — and TheDiscDB named the work: search the work's title instead.
+    if selection is not None and candidates:
+        # A re-match reuses the results the scan's search already returned: ranking and pairing
+        # run on them, and the search never goes to the wire twice for one disc.
+        searched, results = search_query, tuple(candidates)
+    else:
         if report is not None:
-            report('No DVDCompare page for "{:s}" — searching "{:s}" instead…'.format(search_query, work.title))
-        searched, results = _search_pages(catalog, work.title, report)
+            report('Searching DVDCompare for "{:s}"…'.format(search_query))
+        searched, results = _search_pages(catalog, search_query, report)
+        if (
+            not results
+            and work is not None
+            and work.title.strip()
+            and work.title.casefold() != search_query.casefold()
+        ):
+            # The disc's own query found no page — a label-less disc's longest title can be an internal
+            # authoring name — and TheDiscDB named the work: search the work's title instead.
+            if report is not None:
+                report('No DVDCompare page for "{:s}" — searching "{:s}" instead…'.format(search_query, work.title))
+            searched, results = _search_pages(catalog, work.title, report)
     if not results:
         return _none_match(disc, searched, (), ("the catalog has no film page for {!r}".format(searched),))
 
@@ -793,8 +806,8 @@ def _rank_candidates(
 ) -> Tuple[SearchResult, ...]:
     """Candidate pages best-first: relevance to the query, then format, then year.
 
-    Relevance outranks format because a page whose title merely contains the query ("Arena of the
-    Street Fighter") is not the work even in the right format; format outranks year because a
+    Relevance outranks format because a page whose title merely contains the query ("Test Movie
+    Reloaded") is not the work even in the right format; format outranks year because a
     mismatching format is a different film page on DVDCompare — the same 1994 film on a page that
     lists no format does not outrank the Blu-ray page of a Blu-ray disc. Search order is the last
     tiebreak, so equal candidates keep the catalog's own ranking.

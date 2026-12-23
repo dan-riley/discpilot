@@ -108,11 +108,11 @@ def parse_size_bytes(text: Optional[str]) -> Optional[int]:
 def label_key(label: Optional[str], keep_number: bool = False) -> str:
     """Normalize a disc volume label so discs of one set group together.
 
-    "TRANSFORMERS_G1_S2_D7" becomes "TRANSFORMERS G1 S2": separators collapse to spaces, and any disc/volume/season
+    "TEST_SHOW_G1_S2_D7" becomes "TEST SHOW G1 S2": separators collapse to spaces, and any disc/volume/season
     marker drops out so disc 2 and disc 3 of a set compare equal.
 
     A *trailing bare* number is also dropped unless keep_number is set, because on a film it is usually part of the
-    title rather than a disc number. "THE_SANTA_CLAUSE_2" must not be treated as disc 2 of "THE_SANTA_CLAUSE", so
+    title rather than a disc number. "TEST_MOVIE_2" must not be treated as disc 2 of "TEST_MOVIE", so
     callers matching a film pass keep_number.
     """
     if not label:
@@ -281,21 +281,28 @@ def disc_facts(
 # the catalog answers to an article ("The" off "The Dark Knight").
 _ARTICLES = frozenset({"the", "a", "an"})
 
-# A query carries letters, digits and spaces: catalogs match titles on their words, and
-# punctuation in the query breaks the match — no page answers to "GRAVITY:" and TheDiscDB's
-# contains never matches an item whose title stops at "Gravity". Apostrophes and quotes drop
-# out, joining the word they sit in ("IT'S" searches as "ITS"); every other punctuation run
-# becomes one space, so "Gravity: Special Edition" searches as clean words. Unicode letters
-# survive — a foreign title keeps its accents.
-# The quote characters dropped: the ASCII and typographic apostrophes and quotes, the acute
-# accent, and the backtick — spelled by code point, since the glyphs are near-indistinguishable.
-_QUOTES_RE = re.compile("[\u0027\u0022\u2018\u2019\u02bc\u00b4`]")
-_PUNCT_RUN_RE = re.compile(r"[\W_]+")
+# A query carries letters, digits, spaces, and apostrophe-class characters: catalogs match
+# titles on their words, and punctuation in the query breaks the match — no page answers to
+# "TEST MOVIE:" and TheDiscDB's contains never matches an item whose title stops at "Test Movie".
+# An apostrophe is part of a title's spelling and stays inside its word, folded to the ASCII
+# form — dropping it invents a word no title carries and both catalogs answer nothing for it,
+# and DVDCompare answers nothing for the typographic glyph either; the decorative double quote drops out;
+# every other punctuation run and the underscore
+# becomes one space, so "Test Movie: Special Edition" searches as clean words. Unicode letters survive —
+# a foreign title keeps its accents.
+# The apostrophe-class characters, spelled by code point since the glyphs are near-indistinguishable:
+# the ASCII and typographic apostrophes and quotes, the acute accent, and the backtick.
+_APOSTROPHE_CHARS = "\u0027\u2018\u2019\u02bc\u00b4`"
+_PUNCT_RUN_RE = re.compile(r"[^\w\s" + _APOSTROPHE_CHARS + "]+")
 
 
 def _clean_query(query: str) -> str:
-    """The query as clean words: quotes drop out, punctuation runs collapse to single spaces."""
-    cleaned = _QUOTES_RE.sub("", query)
+    """The query as clean words: apostrophe-class glyphs fold to the ASCII apostrophe inside
+    their word, the decorative quote drops out, and the underscore and other punctuation runs
+    collapse to single spaces."""
+    cleaned = query.replace("_", " ").replace('"', "")
+    for glyph in _APOSTROPHE_CHARS[1:]:  # the ASCII apostrophe is already the fold target
+        cleaned = cleaned.replace(glyph, "'")
     cleaned = _PUNCT_RUN_RE.sub(" ", cleaned)
     return re.sub(r"\s+", " ", cleaned).strip()
 
@@ -325,16 +332,19 @@ def search_attempts(query: str) -> Tuple[str, ...]:
 
 
 def derive_query(disc: DiscFacts) -> str:
-    """The film title to search: the disc's label when it carries one, else the longest title's name.
+    """The film title to search: the longest title's name, else the disc's label.
 
-    The label is normalized so discs of one set search alike; a trailing disc marker drops but a
-    sequel number is kept, because "THE_SANTA_CLAUSE_2" is the film, not disc 2 of another.
+    The playlist name is the disc's authored title — what the engine itself shows as the disc's
+    title — while a movie's volume label is often an abbreviation of it, so the name leads and the
+    label stands by. The label is normalized so discs of one set search alike; a trailing disc
+    marker drops but a sequel number is kept, because "TEST_MOVIE_2" is the film, not disc 2
+    of another.
     """
+    longest = max(disc.titles, key=lambda title: title.duration_seconds or 0, default=None)
+    if longest is not None and longest.original_name:
+        return longest.original_name
     if disc.disc_label:
         key = label_key(disc.disc_label, keep_number=True)
         if key:
             return key
-    longest = max(disc.titles, key=lambda title: title.duration_seconds or 0, default=None)
-    if longest is not None and longest.original_name:
-        return longest.original_name
     return ""

@@ -92,24 +92,24 @@ class ParseSizeTests(unittest.TestCase):
 
 class LabelKeyTests(unittest.TestCase):
     def test_disc_number_is_removed(self):
-        self.assertEqual(label_key("FROZEN_PLANET_II_D2"), "FROZEN PLANET II")
+        self.assertEqual(label_key("TEST_SERIES_II_D2"), "TEST SERIES II")
 
     def test_separators_collapse(self):
         self.assertEqual(label_key("some-disc.name"), "SOME DISC NAME")
 
     def test_season_is_kept_so_seasons_do_not_merge(self):
-        self.assertEqual(label_key("TRANSFORMERS_G1_S2_D7"), "TRANSFORMERS G1 S2")
-        self.assertEqual(label_key("FRIENDS_S1_2"), "FRIENDS S1")
+        self.assertEqual(label_key("TEST_SHOW_G1_S2_D7"), "TEST SHOW G1 S2")
+        self.assertEqual(label_key("TEST_SHOW_S1_2"), "TEST SHOW S1")
 
     def test_trailing_number_kept_for_films(self):
         # a film's trailing number is part of the title, not a disc number
-        self.assertEqual(label_key("THE_SANTA_CLAUSE_2", keep_number=True), "THE SANTA CLAUSE 2")
+        self.assertEqual(label_key("TEST_MOVIE_2", keep_number=True), "TEST MOVIE 2")
 
     def test_trailing_number_dropped_for_sets(self):
-        self.assertEqual(label_key("THE_SANTA_CLAUSE_2"), "THE SANTA CLAUSE")
+        self.assertEqual(label_key("TEST_MOVIE_2"), "TEST MOVIE")
 
     def test_case_is_normalized(self):
-        self.assertEqual(label_key("brave_heart"), "BRAVE HEART")
+        self.assertEqual(label_key("test_movie"), "TEST MOVIE")
 
     def test_empty(self):
         self.assertEqual(label_key(""), "")
@@ -135,8 +135,21 @@ class SearchAttemptsTests(unittest.TestCase):
             ("Test Movie Special Edition", "Test Movie Special", "Test Movie", "Test"),
         )
 
-    def test_apostrophes_and_quotes_join_the_word_they_sit_in(self):
-        self.assertEqual(search_attempts("Test Movie's Cut"), ("Test Movies Cut", "Test Movies", "Test"))
+    def test_an_apostrophe_stays_inside_its_word(self):
+        # Both catalogs match a title's words as spelled: dropping the apostrophe invents "Movies",
+        # which no title carries, and the search answers nothing for it (verified live 2026-12-23).
+        self.assertEqual(search_attempts("Test Movie's Cut"), ("Test Movie's Cut", "Test Movie's", "Test"))
+
+    def test_every_apostrophe_class_glyph_folds_to_the_ascii_apostrophe(self):
+        # DVDCompare answers nothing for the typographic apostrophe where the ASCII one finds the
+        # film (verified live 2026-12-23), so every apostrophe-class glyph folds to the ASCII form.
+        for glyph in ("\u2018", "\u2019", "\u02bc", "\u00b4", "`"):
+            self.assertEqual(
+                search_attempts("Test Movie" + glyph + "s Cut"),
+                ("Test Movie's Cut", "Test Movie's", "Test"),
+            )
+
+    def test_the_decorative_double_quote_drops_out(self):
         self.assertEqual(search_attempts('Test "Movie" Cut'), ("Test Movie Cut", "Test Movie", "Test"))
 
     def test_accented_letters_survive(self):
@@ -154,16 +167,20 @@ class SearchAttemptsTests(unittest.TestCase):
 
 
 class DeriveQueryTests(unittest.TestCase):
-    def test_the_label_is_the_query_normalized(self):
-        facts = disc_facts("scan-1", "disc", [_title()], disc_label="test_movie_2")
-        self.assertEqual(derive_query(facts), "TEST MOVIE 2")
-
-    def test_without_a_label_the_longest_title_names_it(self):
+    def test_the_longest_title_name_leads_the_query(self):
+        # The playlist name is the authored title; the volume label often abbreviates it, so the
+        # name leads even when the disc carries a label.
         facts = disc_facts(
-            "scan-1", "disc", [_title(number=1, name="Trailer", duration_seconds=120),
-                               _title(number=2, name="The Long Movie", duration_seconds=7200)]
+            "scan-1", "disc",
+            [_title(number=1, name="Trailer", duration_seconds=120),
+             _title(number=2, name="The Long Movie", duration_seconds=7200)],
+            disc_label="test_movie_2",
         )
         self.assertEqual(derive_query(facts), "The Long Movie")
+
+    def test_the_label_is_the_query_normalized_when_no_title_is_named(self):
+        facts = disc_facts("scan-1", "disc", [_title(name="")], disc_label="test_movie_2")
+        self.assertEqual(derive_query(facts), "TEST MOVIE 2")
 
     def test_a_disc_with_no_label_and_no_names_yields_no_query(self):
         facts = disc_facts("scan-1", "disc", [_title(name="")])

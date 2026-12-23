@@ -110,7 +110,7 @@ src/discpilot/
     __init__.py
     main.py
     application/
-        worker.py           # QThread worker for engine calls
+        worker.py           # QThread workers: engine calls and catalog jobs
     domain/
         disc.py
         analysis.py
@@ -291,8 +291,11 @@ proposals and a final rip plan.
 Run the UI on Qt's main thread. Run one long-lived engine worker on a dedicated
 `QThread` or equivalent. The worker exclusively creates and uses the
 `makemkvcon_guiserver.Session`, and serializes scan, property changes,
-selection changes, and rip operations. Communicate with the UI using queued
-signals and commands; do not call session methods from UI callbacks.
+selection changes, and rip operations. Catalog jobs — the analysis, a re-match,
+a search — run on a second dedicated thread that never touches the session, so
+they go ahead beside an engine operation, a rip included. Communicate with the
+UI using queued signals and commands; do not call session methods from UI
+callbacks.
 
 This ownership matters on Windows: the guiserver shared-memory handles are
 placed in the parent process, and the launcher must be that parent. Keep the

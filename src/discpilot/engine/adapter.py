@@ -192,6 +192,9 @@ class DiscDrive:
     number: int
     description: str
     has_disc: bool
+    # The volume label the engine reported for the disc, "" when it reported none
+    # (an empty drive, or a disc without a label).
+    label: str = ""
 
 
 class _EngineTitle(Protocol):
@@ -224,6 +227,7 @@ class _SessionDrive:
     state: int
     has_disc: bool
     disk_type: Optional[int]
+    label: str
 
 
 class _EngineSession(Protocol):
@@ -384,6 +388,7 @@ class EngineAdapter:
                     number=drive.number,
                     description=drive.description or "Drive {}".format(drive.number),
                     has_disc=bool(drive.has_disc),
+                    label=drive.label or "",
                 )
             )
         return drives

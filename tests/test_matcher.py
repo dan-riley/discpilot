@@ -1459,7 +1459,7 @@ def _precision_match(pairings, found_by=FOUND_BY_FINGERPRINT, item_title="Test M
     disc = DiscDbDisc(name="Disc 1", format="Blu-ray", content_hash="AB12", titles=())
     return TheDiscDbMatch(
         item=item, release=release, disc=disc, found_by=found_by, pairings=tuple(pairings),
-        exact_size_hits=sum(1 for p in pairings if p.matched_by == PAIRED_BY_SIZE),
+        exact_size_hits=sum(1 for p in pairings if p.matched_by == PAIRED_BY_SIZE), paired_bytes=0,
     )
 
 
@@ -1863,14 +1863,23 @@ class MissHandlingTests(unittest.TestCase):
         self.assertEqual(catalog.fetched, [1, 2])
         self.assertEqual(result.film.film_id, 2)
 
-    def test_query_is_derived_from_the_disc_label(self):
+    def test_query_falls_back_to_the_disc_label_when_no_title_is_named(self):
+        catalog = _FakeCatalog([], {})
+
+        match_disc(make_disc([make_title(0, "", duration=7200)], label="TEST_MOVIE_2"), catalog)
+
+        # No title is named, so the label derives the query, normalized with the sequel number
+        # kept: the film, not disc 2 of another. The search finds nothing, so the retry drops the
+        # tail one word at a time, to the single word.
+        self.assertEqual(catalog.searches, ["TEST MOVIE 2", "TEST MOVIE", "TEST"])
+
+    def test_query_leads_with_the_title_name_when_one_is_named(self):
         catalog = _FakeCatalog([], {})
 
         match_disc(make_disc([make_title(0, "Movie", duration=7200)], label="TEST_MOVIE_2"), catalog)
 
-        # The label is normalized and the sequel number kept: the film, not disc 2 of another. The
-        # search finds nothing, so the retry drops the tail one word at a time, to the single word.
-        self.assertEqual(catalog.searches, ["TEST MOVIE 2", "TEST MOVIE", "TEST"])
+        # The playlist name is the authored title; the label's abbreviation stands by.
+        self.assertEqual(catalog.searches, ["Movie"])
 
 
 class ManualSelectionTests(unittest.TestCase):

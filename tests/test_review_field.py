@@ -460,6 +460,21 @@ class ReviewFieldTests(unittest.TestCase):
         window._filename_chosen(key, editor)
         self.assertNotIn(key, window._filename_overrides)
 
+    def test_renaming_the_title_moves_the_panes_filename_field(self):
+        # The Filename editor stands at what the rip would write: the proposal's filename until the
+        # Name is edited, then the filename the edit derives — an explicit edit stands over both.
+        window = self._open(_analysis())
+        item = window.title_tree.topLevelItem(0)
+        window.title_tree.setCurrentItem(item)
+        self.app.processEvents()
+        proposal = window._naming_by_key[item.data(0, _REVIEW_KEY_ROLE)]
+        self.assertEqual(self._details(window)["Filename"], proposal.filename_stem + ".mkv")
+        item.setText(0, "My Own Name")
+        details = self._details(window)
+        self.assertNotEqual(details["Filename"], proposal.filename_stem + ".mkv")
+        self.assertIn("My Own Name", details["Filename"])
+        self.assertTrue(details["Output path"].endswith(details["Filename"]))
+
 
 if __name__ == "__main__":
     unittest.main()

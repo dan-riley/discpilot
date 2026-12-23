@@ -147,6 +147,7 @@ class _FakeDiscDb(TheDiscDbCatalog):
                 found_by=FOUND_BY_FINGERPRINT,
                 pairings=pairings,
                 exact_size_hits=len(pairings),
+                paired_bytes=sum(title.size_bytes or 0 for title in disc.titles),
             ),
         )
 
@@ -405,6 +406,7 @@ class AnalyzeDiscTests(unittest.TestCase):
             found_by=FOUND_BY_FINGERPRINT,
             pairings=(),
             exact_size_hits=0,
+            paired_bytes=0,
         )
 
         analysis, _ = self._run(catalog=catalog, thediscdb=thediscdb, precision=(winner,))
@@ -427,6 +429,22 @@ class AnalyzeDiscTests(unittest.TestCase):
             ["fixed-scan:0", "fixed-scan:1"],
         )
 
+    def test_disc_label_rides_into_the_facts_and_stands_by_when_no_title_is_named(self):
+        # The drive-reported label reaches the facts; the search leads with the longest title's
+        # name — a volume label is often an abbreviation of it — and the label derives the query
+        # only when no title is named.
+        catalog = _FakeCatalog()
+        analysis, _ = self._run(catalog=catalog, thediscdb=_FakeDiscDb(), disc_label="SOME_MOVIE_TITLE")
+        self.assertEqual(analysis.facts.disc_label, "SOME_MOVIE_TITLE")
+        self.assertEqual(catalog.searches[0], "The Movie")
+
+        unnamed = _FakeCatalog()
+        self._run(
+            titles=[_scanned_title(0, "", 7200)], catalog=unnamed, thediscdb=_FakeDiscDb(),
+            disc_label="SOME_MOVIE_TITLE",
+        )
+        self.assertEqual(unnamed.searches[0], "SOME MOVIE TITLE")
+
     def test_thediscdb_selection_matches_on_the_pairing_alone(self):
         # The user chose the TheDiscDB match: no page is fetched and no search runs. The bare
         # none-match result is lifted by the reused precision pairings — keyed by this scan's id —
@@ -446,6 +464,7 @@ class AnalyzeDiscTests(unittest.TestCase):
                 ),
             ),
             exact_size_hits=2,
+            paired_bytes=0,
         )
 
         analysis, _ = self._run(

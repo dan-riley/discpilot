@@ -5,10 +5,11 @@ a fingerprint match replaces runtime guessing with exact per-title identity — 
 itemType, season, episode — which is the difference between knowing what a title is and guessing by
 duration. The first two lookup paths mirror ShelfRip's discdb.py (MIT — see THIRD_PARTY_NOTICES.md):
 a contentHash query, confirmed by comparing each returned disc's hash back to ours, then a
-title-size fallback from the scan's biggest titles; when both content paths find nothing, a title
-search on the disc's label-derived title — or a typed one — is DiscPilot's own last resort. Our
-titles pair to the disc's recorded titles by exact byte size first, then duration within ±1s plus a
-matching sourceFile or segmentMap.
+title-size fallback from the scan's biggest titles — trusted only when the pairings carry a real
+share of the disc's bytes, so a size shared with unrelated discs' clutter cannot carry a match;
+when neither content path finds a trusted hit, a title search on the disc's derived title —
+or a typed one — is DiscPilot's own last resort. Our titles pair to the disc's recorded titles by
+exact byte size first, then duration within ±1s plus a matching sourceFile or segmentMap.
 
 Nothing here picks the final match: lookup returns candidates ranked by evidence strength, and the
 matching layer decides which one carries. Queries are synchronous httpx POSTs (the worker is a
@@ -49,6 +50,11 @@ PAIRED_BY_DURATION_PLAYLIST = "duration+playlist"
 MIN_PROBE_BYTES = 50_000_000
 MAX_PROBE_TITLES = 2
 DURATION_TOLERANCE_SECONDS = 1
+
+# The share of the disc's bytes a size hit's pairings must carry to be trusted: probe sizes shared
+# with unrelated discs pair the disc's clutter alone, and clutter is a rounding error against the
+# feature.
+MIN_PAIRED_BYTE_SHARE = 0.25
 
 # TheDiscDB's mediaItems fields, verbatim from the queries ShelfRip verified against the live API.
 _ITEM_FIELDS = """
@@ -170,8 +176,9 @@ class TheDiscDbMatch:
     """One trusted candidate: a TheDiscDB disc with our titles paired to its title rows.
 
     `found_by` is FOUND_BY_FINGERPRINT, FOUND_BY_TITLE_SIZES or FOUND_BY_TITLE; `exact_size_hits`
-    counts the titles that paired on exact byte size. Candidates are ranked by evidence strength,
-    not selected here.
+    counts the titles that paired on exact byte size; `paired_bytes` is the bytes of our titles the
+    pairings carry — the weight the size-hit gate and the ranking compare. Candidates are ranked
+    by evidence strength, not selected here.
     """
 
     item: DiscDbItem
@@ -180,6 +187,7 @@ class TheDiscDbMatch:
     found_by: str
     pairings: Tuple[TitlePairing, ...]
     exact_size_hits: int
+    paired_bytes: int
 
 
 # -- the client ------------------------------------------------------------------------------
@@ -224,38 +232,62 @@ class TheDiscDbCatalog:
         The fingerprint path runs first (new hash, then the DVD legacy hash only if the new one
         found nothing); the title-size probe is the fallback when the disc cannot be read or is
         unknown; a title search — `title_query` when the caller has a typed film title, else the
-        disc's label-derived one, tail dropped word by word — is the last resort when both content
-        paths found nothing. A size hit is trusted only with ≥2 exact byte-size pairings, or
-        exactly 1 pairing on a single-title disc; a title hit with ≥2 pairings on any evidence, or
-        1 on a single-title disc (docs/auto-naming-plan.md). Raises CatalogUnavailable when the
-        service could not be reached — never reported as a miss.
+        disc's derived one, tail dropped word by word — is the last resort. Each path runs
+        only while the one before it produced no trusted match, so a size hit that fails its gate
+        falls through to the title search rather than ending the lookup. A size hit is trusted only
+        with the pairing floor — ≥2 exact byte-size pairings, or exactly 1 on a single-title disc —
+        and pairings carrying at least MIN_PAIRED_BYTE_SHARE of the disc's bytes, so a size shared
+        with unrelated discs' clutter cannot carry a match; a title hit needs ≥2 pairings on any
+        evidence, or 1 on a single-title disc (docs/auto-naming-plan.md). Raises CatalogUnavailable
+        when the service could not be reached — never reported as a miss.
         """
-        candidates: List[DiscDbHit] = []
-        if fingerprint is not None:
-            for content_hash in (fingerprint.content_hash, fingerprint.legacy_hash):
-                if not content_hash:
-                    continue
-                candidates = list(self.find_by_fingerprint(content_hash))
-                if candidates:
-                    break
-        if not candidates:
+        matches = self._fingerprint_matches(disc, fingerprint)
+        if not matches:
             probe = title_size_probe(disc.titles)
             if probe:
-                candidates = list(self.find_by_title_sizes(probe))
-        if not candidates:
+                matches = self._ranked_matches(disc, self.find_by_title_sizes(probe))
+        if not matches:
             for attempt in search_attempts(title_query or derive_query(disc)):
-                candidates = list(self.find_by_title(attempt))
-                if candidates:
+                matches = self._ranked_matches(disc, self.find_by_title(attempt))
+                if matches:
                     break
+        return tuple(matches)
 
-        matches: List[TheDiscDbMatch] = []
+    def _fingerprint_matches(
+        self, disc: DiscFacts, fingerprint: Optional[DiscFingerprint]
+    ) -> List[TheDiscDbMatch]:
+        """The fingerprint path's ranked matches: the new hash first, the DVD legacy hash only if
+        the new one found nothing. Fingerprint hits need no gate — the hash is the evidence."""
+        if fingerprint is None:
+            return []
+        for content_hash in (fingerprint.content_hash, fingerprint.legacy_hash):
+            if not content_hash:
+                continue
+            hits = self.find_by_fingerprint(content_hash)
+            if hits:
+                return self._ranked_matches(disc, hits)
+        return []
+
+    def _ranked_matches(self, disc: DiscFacts, hits: Sequence[DiscDbHit]) -> List[TheDiscDbMatch]:
+        """One path's hits as gated, ranked matches: pair the titles, drop the untrusted, best-first.
+
+        Each pairing's weight is our title's recorded size; the sum is the share the size-hit gate
+        measures the hit against.
+        """
+        sizes = {title.scan_local_key: title.size_bytes or 0 for title in disc.titles}
+        total_bytes = sum(sizes.values())
         title_count = len(disc.titles)
-        for hit in candidates:
+        matches: List[TheDiscDbMatch] = []
+        for hit in hits:
             pairings = pair_titles(disc.titles, hit.disc.titles)
             exact = sum(1 for pairing in pairings if pairing.matched_by == PAIRED_BY_SIZE)
-            if hit.found_by == FOUND_BY_TITLE_SIZES and not _trusted_size_hit(exact, title_count):
-                continue
-            if hit.found_by == FOUND_BY_TITLE and not _trusted_title_hit(len(pairings), title_count):
+            paired_bytes = sum(sizes.get(pairing.scan_local_key, 0) for pairing in pairings)
+            trusted = True
+            if hit.found_by == FOUND_BY_TITLE_SIZES:
+                trusted = _trusted_size_hit(exact, paired_bytes, total_bytes, title_count)
+            elif hit.found_by == FOUND_BY_TITLE:
+                trusted = _trusted_title_hit(len(pairings), title_count)
+            if not trusted:
                 continue
             matches.append(
                 TheDiscDbMatch(
@@ -265,10 +297,11 @@ class TheDiscDbCatalog:
                     found_by=hit.found_by,
                     pairings=pairings,
                     exact_size_hits=exact,
+                    paired_bytes=paired_bytes,
                 )
             )
         matches.sort(key=_match_rank, reverse=True)
-        return tuple(matches)
+        return matches
 
     def find_by_fingerprint(self, content_hash: str) -> Tuple[DiscDbHit, ...]:
         """Discs whose recorded contentHash equals `content_hash`, confirmed per disc.
@@ -404,15 +437,30 @@ def _size_variables(sizes: Sequence[int]) -> Dict[str, int]:
     return {"s{:d}".format(i): size for i, size in enumerate(sizes)}
 
 
-def _match_rank(match: TheDiscDbMatch) -> Tuple[bool, int, int]:
-    """Evidence strength for ranking: fingerprint beats size- or title-found, then more exact hits,
-    then more pairings."""
-    return (match.found_by == FOUND_BY_FINGERPRINT, match.exact_size_hits, len(match.pairings))
+def _match_rank(match: TheDiscDbMatch) -> Tuple[bool, int, int, int]:
+    """Evidence strength for ranking: fingerprint beats size- or title-found, then the pairings'
+    share of the disc's bytes, then more exact hits, then more pairings."""
+    return (
+        match.found_by == FOUND_BY_FINGERPRINT,
+        match.paired_bytes,
+        match.exact_size_hits,
+        len(match.pairings),
+    )
 
 
-def _trusted_size_hit(exact_hits: int, title_count: int) -> bool:
-    """A size-only hit needs ≥2 exact byte-size pairings, or 1 pairing on a single-title disc."""
-    return exact_hits >= 2 or (exact_hits == 1 and title_count == 1)
+def _trusted_size_hit(exact_hits: int, paired_bytes: int, total_bytes: int, title_count: int) -> bool:
+    """A size-only hit needs the pairing floor — ≥2 exact byte-size pairings, or 1 on a
+    single-title disc — and the pairings must carry a real share of the disc's bytes.
+
+    The share is what a clutter-sized hit fails: a probe size shared with unrelated discs pairs
+    only the disc's small extras, whose bytes are a rounding error against the feature. With no
+    recorded sizes at all, the floor alone decides.
+    """
+    if not (exact_hits >= 2 or (exact_hits == 1 and title_count == 1)):
+        return False
+    if total_bytes <= 0:
+        return True
+    return paired_bytes >= MIN_PAIRED_BYTE_SHARE * total_bytes
 
 
 def _trusted_title_hit(pairing_count: int, title_count: int) -> bool:

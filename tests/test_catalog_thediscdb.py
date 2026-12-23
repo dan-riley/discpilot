@@ -530,7 +530,7 @@ class TitleSearchTests(ClientTestCase):
     def test_typed_title_query_wins_over_the_label_derived_one(self):
         node = _item_node(releases=[_release_node(discs=[_disc_node(titles=[_title_node(size=60_000_000)])])])
         catalog = self._catalog([_response([]), _response([node])])
-        disc = make_disc([_our_title(size_bytes=60_000_000)], label="Some Other Film")
+        disc = make_disc([_our_title(size_bytes=60_000_000, name="")], label="Some Other Film")
 
         matches = catalog.lookup(disc, title_query="Typed Name")
 
@@ -543,7 +543,8 @@ class TitleSearchTests(ClientTestCase):
     def test_label_derived_title_search_drops_its_tail_until_it_answers(self):
         node = _item_node(releases=[_release_node(discs=[_disc_node(titles=[_title_node(size=60_000_000)])])])
         catalog = self._catalog([_response([]), _response([]), _response([]), _response([node])])
-        disc = make_disc([_our_title(size_bytes=60_000_000)], label="Test Movie Special Edition")
+        # No title is named, so the label derives the query.
+        disc = make_disc([_our_title(size_bytes=60_000_000, name="")], label="Test Movie Special Edition")
 
         matches = catalog.lookup(disc)
 
@@ -566,7 +567,7 @@ class TitleSearchTests(ClientTestCase):
         # ("TEST MOVIE:") matches no item title, and the tail drop cannot shed it.
         node = _item_node(releases=[_release_node(discs=[_disc_node(titles=[_title_node(size=60_000_000)])])])
         catalog = self._catalog([_response([]), _response([node])])
-        disc = make_disc([_our_title(size_bytes=60_000_000)], label="Test Movie: Special Edition")
+        disc = make_disc([_our_title(size_bytes=60_000_000, name="")], label="Test Movie: Special Edition")
 
         matches = catalog.lookup(disc)
 
@@ -847,6 +848,130 @@ class LookupFunnelTests(ClientTestCase):
 
         self.assertEqual(len(matches), 1)
         self.assertEqual(matches[0].exact_size_hits, 1)
+
+    def test_size_hits_pairing_only_the_clutter_are_gated_out(self):
+        # The shape that fooled a real lookup: the probe sizes are clutter sizes shared with an
+        # unrelated disc, so the hit's pairings are the disc's extras alone. The exact hits clear
+        # the floor, but their bytes are a rounding error against the feature — the share gate
+        # drops the hit, and the title search that follows finds nothing either.
+        node = _item_node(
+            title="Other Film",
+            releases=[
+                _release_node(
+                    discs=[
+                        _disc_node(
+                            titles=[
+                                _title_node(index=0, size=178_000_000, duration="0:02:00"),
+                                _title_node(index=1, size=179_000_000, duration="0:01:59"),
+                            ]
+                        )
+                    ]
+                )
+            ],
+        )
+        catalog = self._catalog([_response([node]), _response([])])
+        disc = _disc(
+            [
+                _our_title("scan-1:0", name="Example Film", size_bytes=27_000_000_000, duration_seconds=7200),
+                _our_title("scan-1:1", size_bytes=178_000_000, duration_seconds=120),
+                _our_title("scan-1:2", size_bytes=179_000_000, duration_seconds=119),
+            ]
+        )
+
+        self.assertEqual(catalog.lookup(disc), ())
+
+    def test_a_size_hit_carrying_the_feature_is_trusted_and_weighted(self):
+        # The same disc with the feature's size recorded too: the pairings carry every byte, the
+        # share gate passes, and the match reports the bytes it carries.
+        node = _item_node(
+            releases=[
+                _release_node(
+                    discs=[
+                        _disc_node(
+                            titles=[
+                                _title_node(index=0, size=27_000_000_000),
+                                _title_node(index=1, size=178_000_000, duration="0:02:00"),
+                                _title_node(index=2, size=179_000_000, duration="0:01:59"),
+                            ]
+                        )
+                    ]
+                )
+            ],
+        )
+        catalog = self._catalog([_response([node])])
+        disc = _disc(
+            [
+                _our_title("scan-1:0", name="Example Film", size_bytes=27_000_000_000, duration_seconds=7200),
+                _our_title("scan-1:1", size_bytes=178_000_000, duration_seconds=120),
+                _our_title("scan-1:2", size_bytes=179_000_000, duration_seconds=119),
+            ]
+        )
+
+        matches = catalog.lookup(disc)
+
+        self.assertEqual(len(matches), 1)
+        self.assertEqual(matches[0].found_by, FOUND_BY_TITLE_SIZES)
+        self.assertEqual(matches[0].exact_size_hits, 3)
+        self.assertEqual(matches[0].paired_bytes, 27_357_000_000)
+
+    def test_an_untrusted_size_hit_falls_through_to_the_title_search(self):
+        # The clutter share gates the size hit out, and the lookup continues rather than ending
+        # there: the title search finds the disc by name, and duration+playlist pairings carry it.
+        clutter_hit = _item_node(
+            title="Other Film",
+            releases=[
+                _release_node(
+                    discs=[
+                        _disc_node(
+                            titles=[
+                                _title_node(index=0, size=178_000_000, duration="0:02:00"),
+                                _title_node(index=1, size=179_000_000, duration="0:01:59"),
+                            ]
+                        )
+                    ]
+                )
+            ],
+        )
+        named_hit = _item_node(
+            releases=[
+                _release_node(
+                    discs=[
+                        _disc_node(
+                            titles=[
+                                _title_node(index=0, source_file="00800.m2ts", size=26_500_000_000),
+                                _title_node(index=1, source_file="00801.m2ts", size=177_000_000, duration="0:02:00"),
+                            ]
+                        )
+                    ]
+                )
+            ],
+        )
+        catalog = self._catalog([_response([clutter_hit]), _response([named_hit])])
+        disc = _disc(
+            [
+                _our_title(
+                    "scan-1:0",
+                    name="Example Film",
+                    size_bytes=27_000_000_000,
+                    duration_seconds=7200,
+                    source_file="00800.m2ts",
+                ),
+                _our_title("scan-1:1", size_bytes=178_000_000, duration_seconds=120, source_file="00801.m2ts"),
+                _our_title("scan-1:2", size_bytes=179_000_000, duration_seconds=119),
+            ]
+        )
+
+        matches = catalog.lookup(disc)
+
+        # The size hit paired the two clutter titles — past the floor, but 1.3% of the disc's
+        # bytes — while the title hit paired the feature and a clutter title on playlist evidence.
+        self.assertEqual(len(matches), 1)
+        self.assertEqual(matches[0].found_by, FOUND_BY_TITLE)
+        self.assertEqual(len(matches[0].pairings), 2)
+        self.assertEqual(matches[0].paired_bytes, 27_178_000_000)
+        bodies = self.transport.bodies
+        self.assertIn("{ size: { eq: $s0 } }", bodies[0]["query"])
+        self.assertEqual(bodies[1]["variables"], {"t": "Example Film"})
 
     def test_no_fingerprint_and_no_probe_sends_nothing(self):
         catalog = self._catalog([_response([])])

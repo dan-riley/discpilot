@@ -4,7 +4,7 @@ import os
 import re
 from dataclasses import replace
 from pathlib import Path
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from PySide6.QtCore import (
     QEvent,
@@ -50,7 +50,7 @@ from PySide6.QtWidgets import (
 )
 
 from discpilot.analysis import DiscAnalysis
-from discpilot.application.worker import EngineWorker, RipRequest
+from discpilot.application.worker import CatalogWorker, EngineWorker, RipRequest
 from discpilot.catalog.base import SearchResult
 from discpilot.catalog.thediscdb import TheDiscDbMatch
 from discpilot.classify import (
@@ -69,7 +69,7 @@ from discpilot.classify import (
     TRAILERS,
     TitleAssessment,
 )
-from discpilot.decision_log import RipRow, append_record, build_rip_record, log_path_for
+from discpilot.decision_log import RipRow, RipTrackRow, append_record, build_rip_record, find_rip_record, log_path_for
 from discpilot.matcher import MatchCandidate, MatchSelection, SOURCE_DVDIGNORE, first_title
 from discpilot.naming import (
     DiscNaming,
@@ -180,6 +180,19 @@ _THEDISCDB_ITEM = "thediscdb"
 # Sentinel page_combo itemData for the combined-match entry: the default matching that rolls the
 # precision layer and the DVDCompare funnel together; picking it re-runs that matching.
 _COMBINED_ITEM = "combined"
+
+
+def _selection_from_record(record: Dict[str, Any]) -> MatchSelection:
+    """The version pick a decision-log record carries, or the combined default: a record with no
+    pick is one whose rip never left the default matching."""
+    pick = record.get("pick")
+    if not isinstance(pick, dict):
+        return MatchSelection()
+    return MatchSelection(
+        page_id=pick.get("page_id"),
+        release=pick.get("release") or None,
+        thediscdb=bool(pick.get("thediscdb")),
+    )
 
 
 def band_left(tree: "QTreeWidget", row_rect) -> int:
@@ -599,6 +612,8 @@ _VERDICT_ROLE = Qt.ItemDataRole.UserRole + 8
 # A title row the catalog named nothing for — no match, or a pairing that names no title: its text
 # paints dimmed so identified titles read apart
 _UNIDENTIFIED_ROLE = Qt.ItemDataRole.UserRole + 9
+# A track row's kind — video, audio, subtitle — which the decision record carries beside its name
+_TRACK_KIND_ROLE = Qt.ItemDataRole.UserRole + 10
 
 # The categories the Classification editor offers, in reading order: the feature, the catalog's
 # extras categories, then the classifier's own verdicts.
@@ -779,6 +794,9 @@ class MainWindow(QMainWindow):
     rip_requested = Signal(object)
     rematch_requested = Signal(object)
     search_requested = Signal(str)
+    # The scan's titles hand to the catalog worker, which runs the analysis on them
+    # (source, titles, the drive's disc label).
+    catalog_analyze_requested = Signal(str, object, str)
     shutdown_requested = Signal()
 
     def __init__(self, auto_scan_drives: bool = True, settings_path: Optional[Path] = None) -> None:
@@ -788,6 +806,17 @@ class MainWindow(QMainWindow):
         self._settings_path = settings_path if settings_path is not None else _default_settings_path()
         self._settings = load_settings(self._settings_path)
         self._busy = False
+        # Which worker an operation runs on. The engine's (a scan's engine phase, a rip) and the
+        # catalog's (the analysis, a re-match, a search) are independent: controls stand down
+        # while either runs, but a catalog job runs beside an engine one — a rip included — and
+        # the window stands down only once both are idle.
+        self._engine_job = False
+        self._catalog_job = False
+        # The source the running scan reads: its titles hand to the catalog worker when they land
+        # (`_handoff_scan`), and the analysis runs under it. `_scan_label` is the volume label the
+        # engine reported for the scan's drive — the catalog worker carries it into the analysis.
+        self._scan_source = ""
+        self._scan_label = ""
         self._has_scan = False
         # The current scan's review decisions; a fresh session per analysis, None without one
         self._review: Optional[ReviewSession] = None
@@ -811,6 +840,32 @@ class MainWindow(QMainWindow):
         # The pick the current analysis was re-matched on: the page combo stands at it. None — a
         # fresh scan — stands at the combined entry, the default matching.
         self._pick: Optional[MatchSelection] = None
+        # Every computed version of the scan, keyed by the pick that produced it: the combined
+        # match, the TheDiscDB view, each page and release bias run so far. Switching a version
+        # combo onto a keyed version is a read of this memo, never engine work. A fresh scan or
+        # search drops it — those versions belonged to the candidates that went with them.
+        self._analyses: Dict[MatchSelection, DiscAnalysis] = {}
+        # The pick a running re-match was started on: its analysis memoizes under it and shows,
+        # unless the user moved on to another version while it ran. None — the scan's own analysis
+        # or a search's — memoizes under the combined entry.
+        self._running: Optional[MatchSelection] = None
+        # A pick for a version never computed yet, made while another catalog job runs: the
+        # catalog worker takes one job at a time, so the pick waits here and fires when the
+        # running job finishes. The last pick stands. An engine operation — a rip — never holds
+        # a pick: the re-match runs beside it.
+        self._pending_rematch: Optional[MatchSelection] = None
+        # A rip-state restore queued for a version never computed yet: the record to re-apply and
+        # the pick its decisions belong under. The re-match lands and `_maybe_apply_restore` puts
+        # the decisions on top; a switch to another version drops the queue.
+        self._restore_record: Optional[Dict[str, Any]] = None
+        self._restore_selection: Optional[MatchSelection] = None
+        # True once the current scan's first analysis has offered the decision log's match, so the
+        # offer is made per scan and never per version switch.
+        self._rip_offer_done = False
+        # The decision-log record matching the current scan's disc, cached for the Reload button's
+        # enablement: found at the scan's first analysis, refreshed after each rip is logged so the
+        # button lights up on it, and dropped with the scan.
+        self._rip_record: Optional[Dict[str, Any]] = None
         # The query a manual search last took to the catalog: the Movie field doubles as the search
         # input, and a search that finds no work keeps its query in the field for a corrected
         # retry instead of the field falling back to the disc label. A fresh scan drops it.
@@ -983,10 +1038,17 @@ class MainWindow(QMainWindow):
         self.expand_all_button.clicked.connect(self.title_tree.expandAll)
         self.collapse_all_button = QPushButton("Collapse all")
         self.collapse_all_button.clicked.connect(self.title_tree.collapseAll)
+        self.reload_button = QPushButton("Reload rip state")
+        self.reload_button.setToolTip(
+            "Restore the decisions from this disc's most recent rip in the decision log: the tree's "
+            "checks and names, match resolutions, the Movie field, and the output folder."
+        )
+        self.reload_button.clicked.connect(self._reload_rip_state)
         action_row.addWidget(self.select_all_button)
         action_row.addWidget(self.select_none_button)
         action_row.addWidget(self.expand_all_button)
         action_row.addWidget(self.collapse_all_button)
+        action_row.addWidget(self.reload_button)
         action_row.addStretch(1)
         # The selection tally lives beside the commit action: what would rip, counted as the checks move.
         self.selection_label = QLabel("")
@@ -1033,27 +1095,46 @@ class MainWindow(QMainWindow):
         self._thread = QThread(self)
         self._worker = EngineWorker()
         self._worker.moveToThread(self._thread)
+        # The catalog worker: every catalog job — the analysis, a re-match, a search — runs here,
+        # on its own thread, so a version pick never waits behind a rip the engine is running.
+        self._catalog_thread = QThread(self)
+        self._catalog_worker = CatalogWorker()
+        self._catalog_worker.moveToThread(self._catalog_thread)
         # The naming preset analyses propose for; _apply_settings keeps it current.
-        self._worker.naming_style = self._settings.resolved_style()
+        self._catalog_worker.naming_style = self._settings.resolved_style()
         self.scan_requested.connect(self._worker.scan, Qt.ConnectionType.QueuedConnection)
         self.rip_requested.connect(self._worker.rip, Qt.ConnectionType.QueuedConnection)
-        self.rematch_requested.connect(self._worker.rematch, Qt.ConnectionType.QueuedConnection)
-        self.search_requested.connect(self._worker.search, Qt.ConnectionType.QueuedConnection)
+        self.rematch_requested.connect(self._catalog_worker.rematch, Qt.ConnectionType.QueuedConnection)
+        self.search_requested.connect(self._catalog_worker.search, Qt.ConnectionType.QueuedConnection)
+        self.catalog_analyze_requested.connect(
+            self._catalog_worker.analyze, Qt.ConnectionType.QueuedConnection
+        )
         self.shutdown_requested.connect(self._worker.shutdown, Qt.ConnectionType.QueuedConnection)
         self._worker.drives_listed.connect(self._drives_listed)
         self._worker.scan_completed.connect(self._show_titles)
-        self._worker.analysis_completed.connect(self._show_analysis)
+        self._worker.scan_completed.connect(self._handoff_scan)
+        self._catalog_worker.analysis_completed.connect(self._show_analysis)
+        self._catalog_worker.version_ready.connect(self._memoize_version)
         self._worker.rip_completed.connect(self._rip_succeeded)
         self._worker.operation_failed.connect(self._operation_failed)
-        self._worker.operation_finished.connect(self._operation_finished)
+        self._catalog_worker.operation_failed.connect(self._operation_failed)
+        self._worker.operation_finished.connect(self._engine_finished)
+        self._catalog_worker.operation_finished.connect(self._catalog_finished)
         self._worker.message_received.connect(self._append_message)
+        self._catalog_worker.message_received.connect(self._append_message)
         self._worker.progress_changed.connect(self._show_progress)
-        self._worker.analysis_progress.connect(self._analysis_stage)
+        self._catalog_worker.analysis_progress.connect(self._analysis_stage)
         self._worker.shutdown_complete.connect(self._thread.quit)
         self._thread.finished.connect(self._thread_stopped)
         self._thread.start()
         if self._auto_scan_drives:
             self._list_drives()
+
+    def _ensure_catalog_thread(self) -> None:
+        """The catalog thread starts with its first job: a session that never matches — or a test
+        that never lets a job reach the worker — never pays for a second thread."""
+        if not self._catalog_thread.isRunning():
+            self._catalog_thread.start()
 
     @Slot()
     def _list_drives(self) -> None:
@@ -1104,13 +1185,22 @@ class MainWindow(QMainWindow):
         if not source:
             QMessageBox.warning(self, "Source required", "Choose or enter a MakeMKV source to scan.")
             return
+        self._scan_source = source
+        self._scan_label = self.source_selector.disc_label(source)
         self.title_tree.clear()
         self._has_scan = False
         # Decisions attach to one scan: a new scan starts a new session, dropping the old verdicts.
         self._review = None
         self._analysis = None
+        # So does a queued rip-state restore and the log's offer for the scan it was raised on.
+        self._restore_record = None
+        self._restore_selection = None
+        self._rip_offer_done = False
+        self._rip_record = None
         # The TheDiscDB hit attaches to one scan too: the next scan looks the layer up anew.
         self._precision = None
+        # The memoized versions belong to this scan's candidates: a new scan starts a new set.
+        self._analyses.clear()
         # A fresh scan drops any manual search's pending query: the field stands at the new
         # analysis's detection, not at what an old search typed.
         self._search_query = None
@@ -1122,8 +1212,18 @@ class MainWindow(QMainWindow):
         self._suppress_progress = False
         self._reset_progress()
         self.status_label.setText("Scanning {}…".format(source))
+        self._engine_job = True
         self._set_busy(True)
         self.scan_requested.emit(source)
+
+    @Slot(object)
+    def _handoff_scan(self, titles: List[ScannedTitle]) -> None:
+        """The engine's scan is over and its titles hand to the catalog worker, which runs the
+        analysis: one visible operation across two workers. The engine's own operation_finished
+        lands against this catalog job, so the window stays busy over the handoff."""
+        self._catalog_job = True
+        self._ensure_catalog_thread()
+        self.catalog_analyze_requested.emit(self._scan_source, titles, self._scan_label)
 
     @Slot()
     def _browse_output(self) -> None:
@@ -1158,7 +1258,7 @@ class MainWindow(QMainWindow):
             self._append_message("Could not save settings: {:s}".format(str(error)))
         if settings.output_folder and settings.output_folder != self.output_edit.text().strip():
             self.output_edit.setText(settings.output_folder)
-        self._worker.naming_style = settings.resolved_style()
+        self._catalog_worker.naming_style = settings.resolved_style()
         if settings.resolved_style() != previous:
             self._rerender_naming()
 
@@ -1203,6 +1303,7 @@ class MainWindow(QMainWindow):
         self._log_rip_decision(str(folder), output_names, title_folders, selected)
         self._reset_progress()
         self.status_label.setText("Ripping {} selected title(s)…".format(len(selected)))
+        self._engine_job = True
         self._set_busy(True)
         self.rip_requested.emit(
             RipRequest(
@@ -1239,6 +1340,7 @@ class MainWindow(QMainWindow):
                     kept=number in selected,
                     filename=output_names.get(number),
                     folder=title_folders.get(number),
+                    tracks=self._track_rows(item),
                 )
             )
         record = build_rip_record(
@@ -1251,10 +1353,35 @@ class MainWindow(QMainWindow):
             movie_override=self._movie_override(),
             output_folder=output_folder,
             settings=self._settings,
+            classification_overrides=self._classification_overrides,
         )
         path = log_path_for(self._settings_path)
         if not append_record(path, record):
             self._append_message("Decision log: could not write {}".format(path))
+            return
+        # The rip just gave the log a record for this disc: the Reload button lights up on it.
+        if self._analysis is not None:
+            self._rip_record = self._find_rip_record(self._analysis)
+        self._update_actions()
+
+    def _track_rows(self, item: QTreeWidgetItem) -> Tuple[RipTrackRow, ...]:
+        """One title's track rows as the tree stands: the engine's track name against the tree's,
+        and each track's check — the state the rip carries and the record reads back."""
+        rows: List[RipTrackRow] = []
+        for child in _all_descendants(item):
+            track_number = child.data(0, Qt.ItemDataRole.UserRole + 1)
+            if track_number is None:
+                continue
+            rows.append(
+                RipTrackRow(
+                    number=int(track_number),
+                    kind=str(child.data(0, _TRACK_KIND_ROLE) or ""),
+                    original_name=str(child.data(0, Qt.ItemDataRole.UserRole + 4) or ""),
+                    final_name=child.text(1),
+                    kept=child.checkState(0) == Qt.CheckState.Checked,
+                )
+            )
+        return tuple(rows)
 
     def _movie_override(self) -> Optional[str]:
         """The Movie field's text when the user renamed the work away from what the analysis
@@ -1268,6 +1395,183 @@ class MainWindow(QMainWindow):
             work = analysis.work
             seeded = (work.title if work is not None and work.title else "") or analysis.facts.disc_label
         return field if field != seeded else None
+
+    @Slot()
+    def _reload_rip_state(self) -> None:
+        """Restore the decisions from this disc's most recent rip in the decision log — the tree's
+        checks and names, any match resolutions, the Movie field, and the output folder. The rip's
+        version comes back with them: a pick already memoized switches at once, one never computed
+        re-matches on the catalog worker and the decisions ride under that analysis. A running rip
+        does not hold it — the rip's decisions are committed at its gate, and what a restore
+        rewrites is the screen and the next rip."""
+        if self._analysis is None:
+            return
+        # The scan's cached record stands; a re-search covers a log that grew without this window's
+        # knowledge.
+        record = self._rip_record if self._rip_record is not None else self._find_rip_record(self._analysis)
+        if record is None:
+            self._append_message("Reload rip state: no rip in the decision log matches this disc.")
+            return
+        selection = _selection_from_record(record)
+        self._restore_record = record
+        self._restore_selection = selection
+        self._select_version(selection)
+
+    def _maybe_apply_restore(self, selection: MatchSelection) -> None:
+        """Apply the queued rip-state restore once the analysis it was queued for is on screen —
+        a version never computed yet re-matches first, and a switch to another version drops it."""
+        record = self._restore_record
+        if record is None or selection != self._restore_selection:
+            return
+        self._restore_record = None
+        self._restore_selection = None
+        self._apply_rip_state(record)
+
+    def _apply_rip_state(self, record: Dict[str, Any]) -> None:
+        """Re-apply one log record's decisions to the analysis now on screen: the classification
+        corrections first — they re-render the naming under the user's verdicts — then the Movie
+        field and the output folder, and the rows' decisions land on top of both. Record rows pair
+        to the tree by title content, not by MakeMKV number, which is not a durable identity: a
+        different min-length setting renumbers the scan's titles. A rip title with no counterpart
+        here is skipped, and the message notes it."""
+        review = self._review
+        if review is None or self._analysis is None:
+            return
+        record_rows = [row for row in record.get("titles") or [] if isinstance(row, dict)]
+        pairs = self._pair_record_rows(record_rows)
+        corrected = False
+        for item, row in pairs:
+            key = item.data(0, _REVIEW_KEY_ROLE)
+            final = row.get("final_classification") if key is not None else None
+            assessment = self._assessment_for(key) if key is not None else None
+            # The record stands the user's verdict beside the classifier's; the correction stands
+            # only where it differs — re-picking the classifier's own category drops the override.
+            if isinstance(final, str) and assessment is not None and final != assessment.classification:
+                self._classification_overrides[key] = final
+                corrected = True
+        override = record.get("movie_override")
+        if isinstance(override, str) and override.strip():
+            self.movie_edit.setText(override.strip())
+            self._movie_name_edited()
+        elif corrected:
+            self._rerender_naming()
+        folder = record.get("output_folder")
+        if isinstance(folder, str) and folder:
+            self.output_edit.setText(folder)
+        for item, row in pairs:
+            key = item.data(0, _REVIEW_KEY_ROLE)
+            if key is not None:
+                self._apply_row_decision(review, item, key, row)
+        restored = len(pairs)
+        self._update_analysis_status()
+        self._update_details_panel(self.title_tree.currentItem(), None)
+        missing = len(record_rows) - restored
+        if missing > 0:
+            self._append_message(
+                "Reload rip state: restored {:d} of the rip's {:d} title(s) — {:d} had no counterpart "
+                "in this scan, which reports a different number of titles.".format(
+                    restored, len(record_rows), missing
+                )
+            )
+        else:
+            self._append_message("Reload rip state: restored {:d} title(s) from the log.".format(restored))
+
+    def _pair_record_rows(
+        self, record_rows: List[Dict[str, Any]]
+    ) -> List[Tuple[QTreeWidgetItem, Dict[str, Any]]]:
+        """Pair the tree's title rows to the record's rows by title content — original name,
+        duration, and size — rather than by MakeMKV number, which shifts when the min-length
+        setting changes which titles a scan reports. Duplicate content pairs in tree order; a row
+        on either side without a counterpart stays unpaired."""
+        if self._analysis is None:
+            return []
+        facts_by_number = {title.make_mkv_number: title for title in self._analysis.facts.titles}
+        available: Dict[Tuple[str, Optional[int], Optional[int]], List[Dict[str, Any]]] = {}
+        for row in record_rows:
+            name = row.get("original_name")
+            if not isinstance(name, str):
+                continue
+            duration = row.get("duration_seconds")
+            size = row.get("size_bytes")
+            key = (name, duration if isinstance(duration, int) else None, size if isinstance(size, int) else None)
+            available.setdefault(key, []).append(row)
+        pairs: List[Tuple[QTreeWidgetItem, Dict[str, Any]]] = []
+        for index in range(self.title_tree.topLevelItemCount()):
+            item = self.title_tree.topLevelItem(index)
+            if item is None:
+                continue
+            facts = facts_by_number.get(int(item.data(0, Qt.ItemDataRole.UserRole)))
+            if facts is None:
+                continue
+            queue = available.get((facts.original_name, facts.duration_seconds, facts.size_bytes))
+            if not queue:
+                continue
+            pairs.append((item, queue.pop(0)))
+        return pairs
+
+    def _apply_row_decision(
+        self, review: ReviewSession, item: QTreeWidgetItem, key: str, row: Dict[str, Any]
+    ) -> None:
+        """One title's restored decisions. The name goes in first — the tree's own edit path derives
+        the review decision from it, renames among them — then any match resolution the record
+        carries, then the check state last, so a rename's keep-intent check cannot stand over what
+        the rip dropped."""
+        final_name = row.get("final_name")
+        if isinstance(final_name, str) and final_name.strip() and item.text(0) != final_name:
+            item.setText(0, final_name)
+        resolved = row.get("resolved_match")
+        if isinstance(resolved, dict):
+            # The record carries the resolution as the candidate in full; matching goes by its label.
+            resolved = resolved.get("label")
+        if isinstance(resolved, str) and resolved:
+            self._resolve_match_by_label(review, key, resolved)
+        tracks = row.get("tracks")
+        if isinstance(tracks, list):
+            self._apply_track_rows(item, tracks)
+        state = Qt.CheckState.Checked if row.get("kept") else Qt.CheckState.Unchecked
+        if item.checkState(0) != state:
+            item.setCheckState(0, state)
+
+    def _apply_track_rows(self, title_item: QTreeWidgetItem, tracks: List[Any]) -> None:
+        """One title's restored track rows: the name edit in column 1 and the check state, matched
+        by the engine's track number within the title — stable across scans for one disc, unlike
+        the title number. A track the current scan does not carry is skipped, and the mandatory
+        video track's fixed check stands."""
+        by_number: Dict[int, Dict[str, Any]] = {}
+        for track in tracks:
+            if isinstance(track, dict) and isinstance(track.get("number"), int):
+                by_number[int(track["number"])] = track
+        for descendant in _all_descendants(title_item):
+            number = descendant.data(0, Qt.ItemDataRole.UserRole + 1)
+            if not isinstance(number, int):
+                continue
+            track = by_number.get(int(number))
+            if track is None:
+                continue
+            name = track.get("final_name")
+            if isinstance(name, str) and descendant.text(1) != name:
+                descendant.setText(1, name)
+                descendant.setToolTip(1, name)
+            if descendant.data(0, _MANDATORY_VIDEO_ROLE):
+                continue
+            kept = track.get("kept")
+            if isinstance(kept, bool):
+                state = Qt.CheckState.Checked if kept else Qt.CheckState.Unchecked
+                if descendant.checkState(0) != state:
+                    descendant.setCheckState(0, state)
+
+    def _resolve_match_by_label(self, review: ReviewSession, key: str, label: str) -> None:
+        """Resolve a title's ambiguous match to the candidate the record named, by the same forms
+        the Name field stands for a candidate (`_record_name_decision` matches these too). A
+        candidate the current analysis no longer offers leaves the title undecided."""
+        style = self._naming.style if self._naming is not None else self._settings.resolved_style()
+        assessment = self._assessment_for(key)
+        classification = assessment.classification if assessment is not None else ""
+        for candidate in review.match_candidates(key):
+            display = _candidate_display(candidate, style, classification)
+            if label in (candidate.label, _candidate_label(display), display):
+                review.resolve_match(key, candidate)
+                return
 
     @Slot()
     def _cancel_operation(self) -> None:
@@ -1335,6 +1639,7 @@ class MainWindow(QMainWindow):
                 track_item.setData(0, Qt.ItemDataRole.UserRole, title.number)
                 track_item.setData(0, Qt.ItemDataRole.UserRole + 1, track.number)
                 track_item.setData(0, Qt.ItemDataRole.UserRole + 4, track.name)
+                track_item.setData(0, _TRACK_KIND_ROLE, track.kind)
                 track_item.setData(0, _DETAILS_ROLE, track.details)
                 if track.kind:
                     track_item.setIcon(0, kind_icon(track.kind))
@@ -1396,6 +1701,24 @@ class MainWindow(QMainWindow):
 
     @Slot(object)
     def _show_analysis(self, analysis: DiscAnalysis) -> None:
+        """The pipeline's analysis has landed: it memoizes under the version it was run on, and
+        shows unless the user picked another version while it ran — then it stands memoized for a
+        later switch and the screen keeps what it reads."""
+        key = self._running if self._running is not None else MatchSelection()
+        self._running = None
+        self._analyses[key] = analysis
+        if self._pick is not None and self._pick != key:
+            return
+        self._render_analysis(analysis)
+        self._maybe_apply_restore(key)
+
+    @Slot(object, object)
+    def _memoize_version(self, selection: MatchSelection, analysis: DiscAnalysis) -> None:
+        """A version the worker precomputed so a switch to it is a read: memoized, never shown —
+        the screen stays at the version the user is reading."""
+        self._analyses[selection] = analysis
+
+    def _render_analysis(self, analysis: DiscAnalysis) -> None:
         """Put the pipeline's verdict on each title: its classification and proposal in the details
         pane, and the proposed name into the row's Name field.
 
@@ -1410,8 +1733,10 @@ class MainWindow(QMainWindow):
         titles by a scan id of its own that the pane never sees. A rescan rebuilds the rows and so
         drops the old analysis with them.
         """
-        # The analysis's catalog lookups are over: the busy bar stands down.
-        self._reset_progress()
+        # The analysis's catalog lookups are over: the busy bar stands down — unless an engine
+        # operation owns it, a rip's progress riding on through the render.
+        if not self._engine_job:
+            self._reset_progress()
         # The scan's TheDiscDB hit is retained across the analyses that ride under it: a pinned-page
         # result carries none, yet the dropdown's TheDiscDB entry stays the disc's own hit.
         if analysis.match is not None and analysis.match.precision is not None:
@@ -1485,6 +1810,38 @@ class MainWindow(QMainWindow):
         self._classified_count = classified
         self._update_analysis_status()
         self._update_details_panel(self.title_tree.currentItem(), None)
+        if not self._rip_offer_done:
+            # Once per scan, on the first analysis to land: say when the log holds a rip for this
+            # disc, so the Reload button's value is visible without opening the log.
+            self._rip_offer_done = True
+            self._offer_rip_restore()
+        self._update_actions()
+
+    def _offer_rip_restore(self) -> None:
+        """The decision log's offer for the analysis now on screen: cache the record matching the
+        disc — the Reload button's enablement reads it — and say so in the message log when one
+        stands. Silence otherwise: the button stays greyed for the disc the log never saw."""
+        analysis = self._analysis
+        if analysis is None:
+            return
+        self._rip_record = self._find_rip_record(analysis)
+        if self._rip_record is not None:
+            self._append_message(
+                "Decision log: a previous rip matches this disc — Reload rip state restores its "
+                "selection, names, and fields."
+            )
+
+    def _find_rip_record(self, analysis: DiscAnalysis) -> Optional[Dict[str, Any]]:
+        """The most recent decision-log record describing `analysis`'s disc, or None. Identity is
+        the source kind, the disc label, and the titles the two scans share by content — see
+        `find_rip_record`."""
+        facts = analysis.facts
+        return find_rip_record(
+            log_path_for(self._settings_path),
+            source_kind=facts.source_kind,
+            disc_label=facts.disc_label,
+            titles=[(t.make_mkv_number, t.original_name, t.duration_seconds, t.size_bytes) for t in facts.titles],
+        )
 
     def _set_naming(self, naming: Optional[DiscNaming]) -> None:
         """Make `naming` the naming the rows, folder and rip stand under, indexed for key lookups."""
@@ -1544,12 +1901,16 @@ class MainWindow(QMainWindow):
         query = self.movie_edit.text().strip()
         self._search_query = query or None
         # The fresh search brings fresh candidates: the page combo stands at the combined entry,
-        # not at a pick from the search's previous list.
+        # not at a pick from the search's previous list. The memoized versions belonged to the
+        # old candidates and drop with them.
         self._pick = None
+        self._analyses.clear()
         if query:
             self.status_label.setText('Searching for "{:s}"…'.format(query))
         else:
             self.status_label.setText("Re-running the combined match…")
+        self._catalog_job = True
+        self._ensure_catalog_thread()
         self._set_busy(True)
         self.search_requested.emit(query)
 
@@ -1558,7 +1919,12 @@ class MainWindow(QMainWindow):
     @Slot(str)
     def _analysis_stage(self, stage: str) -> None:
         """One line of the catalog lookups' progress: the status label plus a busy bar, so the
-        multi-second TheDiscDB/DVDCompare phase after a scan never reads as a frozen window."""
+        multi-second TheDiscDB/DVDCompare phase after a scan never reads as a frozen window. While
+        an engine operation runs — a rip — it owns the label and the bar: the catalog's progress
+        reads in the message log instead."""
+        if self._engine_job:
+            self._append_message(stage)
+            return
         self.status_label.setText(stage)
         self.progress_bar.setRange(0, 0)
         self.progress_bar.setFormat("")
@@ -1636,17 +2002,17 @@ class MainWindow(QMainWindow):
 
     @Slot(int)
     def _page_chosen(self, index: int) -> None:
-        """The user picked a different catalog entry: the combined match (re-run the default
-        matching), the TheDiscDB pairing alone, or a DVDCompare film page — re-match against it."""
+        """The user picked a different catalog entry: the combined match, the TheDiscDB pairing
+        alone, or a DVDCompare film page — show it (see `_select_version`)."""
         if self._applying_selection or index < 0:
             return
         data = self.page_combo.itemData(index)
         if data == _COMBINED_ITEM:
-            self._start_rematch(MatchSelection())
+            self._select_version(MatchSelection())
         elif data == _THEDISCDB_ITEM:
-            self._start_rematch(MatchSelection(thediscdb=True))
+            self._select_version(MatchSelection(thediscdb=True))
         elif isinstance(data, int):
-            self._start_rematch(MatchSelection(page_id=data))
+            self._select_version(MatchSelection(page_id=data))
 
     @Slot(int)
     def _release_chosen(self, index: int) -> None:
@@ -1659,26 +2025,66 @@ class MainWindow(QMainWindow):
             return
         data = self.page_combo.currentData()
         if data == _COMBINED_ITEM:
-            self._start_rematch(MatchSelection(release=str(release)))
+            self._select_version(MatchSelection(release=str(release)))
         elif isinstance(data, int):
-            self._start_rematch(MatchSelection(page_id=data, release=str(release)))
+            self._select_version(MatchSelection(page_id=data, release=str(release)))
+
+    def _select_version(self, selection: MatchSelection) -> None:
+        """Show the version the user picked. One already computed — the combined match, the
+        TheDiscDB view, a page the app has read — applies at once: a read of the memo, never
+        engine work, live through a running operation too. Only a version never computed yet runs
+        the pipeline on the catalog worker; one picked while another catalog job runs queues
+        behind it. An engine operation — a rip — never holds a pick: the re-match runs beside it."""
+        if self._restore_record is not None and selection != self._restore_selection:
+            # A switch to another version abandons a queued rip-state restore: its decisions
+            # belong under the version they were made on, not this one.
+            self._restore_record = None
+            self._restore_selection = None
+        self._pick = selection
+        cached = self._analyses.get(selection)
+        if cached is not None:
+            self._render_analysis(cached)
+            self._maybe_apply_restore(selection)
+            return
+        if self._catalog_job:
+            self._pending_rematch = selection
+            self._append_message(
+                "The re-match for this version waits for the running operation and runs when it finishes."
+            )
+            return
+        self._start_rematch(selection)
 
     def _start_rematch(self, selection: MatchSelection) -> None:
         """Run the pipeline on the user's pick; the new analysis lands through `_show_analysis`
         like any other, and the page combo stands at the pick it was run on."""
-        if selection.thediscdb:
-            self.status_label.setText("Re-matching against the TheDiscDB pairing…")
-        elif selection.page_id is not None:
-            self.status_label.setText("Re-matching against film page {:d}…".format(selection.page_id))
-        elif selection.release is not None:
-            self.status_label.setText(
-                "Re-running the combined match, release '{:s}' preferred…".format(selection.release)
-            )
-        else:
-            self.status_label.setText("Re-running the combined match…")
         self._pick = selection
+        if self._catalog_job:
+            # Another catalog job holds the worker: the last pick stands and fires when it ends.
+            self._pending_rematch = selection
+            return
+        self._running = selection
+        description = self._rematch_description(selection)
+        if self._engine_job:
+            # An engine operation — a rip — owns the status label and the bar: the re-match
+            # reports through the message log and runs beside it.
+            self._append_message(description)
+        else:
+            self.status_label.setText(description)
+        self._catalog_job = True
+        self._ensure_catalog_thread()
         self._set_busy(True)
         self.rematch_requested.emit(selection)
+
+    def _rematch_description(self, selection: MatchSelection) -> str:
+        """What the running re-match is, for the status label — or the message log when an engine
+        operation owns the label."""
+        if selection.thediscdb:
+            return "Re-matching against the TheDiscDB pairing…"
+        if selection.page_id is not None:
+            return "Re-matching against film page {:d}…".format(selection.page_id)
+        if selection.release is not None:
+            return "Re-running the combined match, release '{:s}' preferred…".format(selection.release)
+        return "Re-running the combined match…"
 
     def _refresh_rows_for_naming(self) -> None:
         """Put the current naming into the rows: every row's analysis pairs, the Name field of every
@@ -1778,6 +2184,15 @@ class MainWindow(QMainWindow):
             override = self._filename_overrides.get(key) if key is not None else None
             for field, value in analysis:
                 values[field] = override if field == "Filename" and override else value
+        # The Filename field stands at what the rip would write: an explicit edit, or the filename
+        # the live Name derives — so a rename moves it, and only an edit stands over it.
+        if "Filename" in values:
+            try:
+                wired = self._wired_destination(item)
+            except ValueError:
+                wired = None
+            if wired is not None:
+                values["Filename"] = wired[1]
         ordered = [("Name", item.text(0))]
         ordered.extend((field, values[field]) for field in _PANE_FIELD_ORDER if values.get(field))
         return tuple(ordered)
@@ -2088,12 +2503,38 @@ class MainWindow(QMainWindow):
         QMessageBox.critical(self, "MakeMKV operation failed", error)
 
     @Slot()
-    def _operation_finished(self) -> None:
+    def _engine_finished(self) -> None:
+        """The engine worker's operation has ended — the rip, or a scan's engine phase. A scan
+        hands its titles to the catalog worker the moment they land, so the engine ending does
+        not end the visible operation; the window stands down once both sides are idle."""
+        self._engine_job = False
+        self._operation_settled()
+
+    @Slot()
+    def _catalog_finished(self) -> None:
+        """The catalog worker's job has ended. Whatever ran left no analysis to land under its
+        pick if it failed, so the running tag clears either way."""
+        self._catalog_job = False
+        self._running = None
+        pending = self._pending_rematch
+        self._pending_rematch = None
+        if pending is not None and not self._close_requested:
+            # A pick for a version never computed yet waited for the catalog worker: it fires the
+            # moment the running job ends — beside a rip still going, engine-wise. A close drops
+            # it: the window is going, and the pick's analysis would land nowhere.
+            self._start_rematch(pending)
+        self._operation_settled()
+
+    def _operation_settled(self) -> None:
+        """One side's operation has ended: the window stands down only when both workers are idle."""
+        if self._engine_job or self._catalog_job:
+            return
         self._set_busy(False)
         if self.progress_bar.maximum() == 0:
             # The analysis marquee ended without an analysis landing (a failure or a cancel).
             self._reset_progress()
         if self._close_requested:
+            # The window is going: shutdown closes the engine session and ends the threads.
             self.shutdown_requested.emit()
         self._update_actions()
 
@@ -2297,19 +2738,23 @@ class MainWindow(QMainWindow):
 
     def _set_busy(self, busy: bool) -> None:
         self._busy = busy
+        # Engine-facing controls stand down while an operation runs. The review surface does not:
+        # the tree, its row controls, and the version combos are local work, never engine work, so
+        # browsing the scan — selecting rows, expanding them, reading the details pane, picking
+        # another version — stays live through a rip, the way the stock GUI keeps its title tree
+        # live during a job. A pick runs beside the rip; only another catalog job holds it.
         self.scan_button.setEnabled(not busy)
         self.source_selector.set_enabled(not busy)
         self.output_edit.setEnabled(not busy)
         self.browse_button.setEnabled(not busy)
         self.settings_button.setEnabled(not busy)
-        self.title_tree.setEnabled(not busy)
         # The selection combos only carry a choice while an analysis stands to re-match against.
-        self.page_combo.setEnabled(not busy and self._analysis is not None)
-        self.release_combo.setEnabled(not busy and self._analysis is not None)
-        self.select_all_button.setEnabled(not busy and self._has_scan)
-        self.select_none_button.setEnabled(not busy and self._has_scan)
-        self.expand_all_button.setEnabled(not busy and self._has_scan)
-        self.collapse_all_button.setEnabled(not busy and self._has_scan)
+        self.page_combo.setEnabled(self._analysis is not None)
+        self.release_combo.setEnabled(self._analysis is not None)
+        self.select_all_button.setEnabled(self._has_scan)
+        self.select_none_button.setEnabled(self._has_scan)
+        self.expand_all_button.setEnabled(self._has_scan)
+        self.collapse_all_button.setEnabled(self._has_scan)
         self.cancel_button.setEnabled(busy)
         self._update_actions()
 
@@ -2318,6 +2763,12 @@ class MainWindow(QMainWindow):
         self._update_selection_count()
         # The search needs a scan to search: the field stands empty and disabled until one lands.
         self.search_button.setEnabled(self._has_scan and not self._busy)
+        # The reload needs an analysis to restore onto and a logged rip to restore from: it stands
+        # greyed until the log holds a record for this disc, so it never promises state that is not
+        # there. A running rip does not hold it: the rip's own decisions are committed at its gate,
+        # so a restore re-stands the screen — and the next rip — on an earlier one while the user
+        # keeps browsing.
+        self.reload_button.setEnabled(self._analysis is not None and self._rip_record is not None)
         self.rip_button.setEnabled(
             self._has_scan and not self._busy and bool(self._selected_title_numbers())
         )
@@ -2343,13 +2794,17 @@ class MainWindow(QMainWindow):
             return
         event.ignore()
         self._close_requested = True
-        if self._busy:
+        if self._engine_job:
             self._worker.request_cancel()
             self.status_label.setText("Cancelling before exit…")
-        else:
+        elif not self._catalog_job:
+            # Nothing left to wait for; a running catalog job ends the shutdown through
+            # `_operation_settled` when it finishes.
             self.shutdown_requested.emit()
 
     @Slot()
     def _thread_stopped(self) -> None:
+        # The engine thread is down; the catalog thread's loop ends with it so the window can go.
+        self._catalog_thread.quit()
         self._allow_close = True
         self.close()

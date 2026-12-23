@@ -1,9 +1,10 @@
 """Selection wiring tests: the Movie row's page combo — the combined-match entry leading, then the
 TheDiscDB entry and the candidate pages — appears only when there is a choice to compare, stands at
-the pick that produced the analysis, and a pick re-matches through the worker (`rematch_requested`)
-rather than editing anything locally; the row's Search button (and Enter in the Movie field) takes
-the field's text to the catalog as a fresh search (`search_requested`). The chain tests run the
-real analyze_disc against local fakes to see the whole pick-to-re-render path at once."""
+the pick that produced the analysis, and a pick reads the memoized version when the app has already
+computed it, running the pipeline through the worker (`rematch_requested`) only for a version never
+computed; the row's Search button (and Enter in the Movie field) takes the field's text to the
+catalog as a fresh search (`search_requested`). The chain tests run the real analyze_disc against
+local fakes to see the whole pick-to-re-render path at once."""
 
 import os
 import tempfile
@@ -93,7 +94,13 @@ def _precision_match():
     release = DiscDbRelease(title="The Example Movie", slug="the-example-movie", year=1999, discs=())
     disc = DiscDbDisc(name="Disc 1", format="4K", content_hash="AB12", titles=())
     return TheDiscDbMatch(
-        item=item, release=release, disc=disc, found_by=FOUND_BY_FINGERPRINT, pairings=(), exact_size_hits=0
+        item=item,
+        release=release,
+        disc=disc,
+        found_by=FOUND_BY_FINGERPRINT,
+        pairings=(),
+        exact_size_hits=0,
+        paired_bytes=0,
     )
 
 
@@ -170,7 +177,13 @@ def _precision_winner():
         for index, row in enumerate(rows)
     )
     return TheDiscDbMatch(
-        item=item, release=release, disc=disc, found_by=FOUND_BY_FINGERPRINT, pairings=pairings, exact_size_hits=2
+        item=item,
+        release=release,
+        disc=disc,
+        found_by=FOUND_BY_FINGERPRINT,
+        pairings=pairings,
+        exact_size_hits=2,
+        paired_bytes=0,
     )
 
 
@@ -207,6 +220,9 @@ class _WindowHarness(unittest.TestCase):
     def _close(window):
         window._thread.quit()
         window._thread.wait(2000)
+        # A pick or a search may have started the catalog thread; its loop ends with the engine's.
+        window._catalog_thread.quit()
+        window._catalog_thread.wait(2000)
         window._allow_close = True
         window.close()
 
@@ -293,7 +309,10 @@ class SelectionComboTests(_WindowHarness):
             confidence=CONF_MEDIUM,
             evidence=(),
         )
+        # The analysis was produced by the running page pick: `_running` tags it so it memoizes
+        # and renders under that pick.
         self.window._pick = MatchSelection(page_id=8)
+        self.window._running = MatchSelection(page_id=8)
         self._open_analyzed(match)
         self.assertEqual(self.window.page_combo.currentData(), 8)
 
@@ -335,7 +354,7 @@ class SelectionComboTests(_WindowHarness):
         self.window.page_combo.setCurrentIndex(1)
         self.assertEqual(self.picked, [MatchSelection(page_id=7)])
 
-    def test_picking_the_combined_entry_re_matches_on_the_default_matching(self):
+    def test_picking_the_combined_entry_reads_the_memoized_default_matching(self):
         film = _film(8, "Blu-ray ALL America - Test", "Blu-ray ALL Germany - Test")
         self._open_analyzed(
             DiscMatch(
@@ -349,10 +368,15 @@ class SelectionComboTests(_WindowHarness):
                 evidence=(),
             )
         )
-        # Combined already stands at index 0, so reselecting it means picking away and back.
+        # The combined entry is the analysis already on screen: picking away to a page runs that
+        # page's match, and picking combined back is a read of the memo — no second round trip,
+        # nothing queued.
         self.window.page_combo.setCurrentIndex(1)
+        self.assertEqual(self.picked, [MatchSelection(page_id=7)])
         self.window.page_combo.setCurrentIndex(0)
-        self.assertEqual(self.picked, [MatchSelection(page_id=7), MatchSelection()])
+        self.assertEqual(self.picked, [MatchSelection(page_id=7)])
+        self.assertEqual(self.window.page_combo.currentData(), _COMBINED_ITEM)
+        self.assertIsNone(self.window._pending_rematch)
 
     def test_a_release_pick_under_the_combined_entry_biases_the_combined_match(self):
         film = _film(8, "Blu-ray ALL America - Test", "Blu-ray ALL Germany - Test")
@@ -374,6 +398,7 @@ class SelectionComboTests(_WindowHarness):
     def test_a_release_pick_under_a_pinned_page_keeps_the_page(self):
         film = _film(8, "Blu-ray ALL America - Test", "Blu-ray ALL Germany - Test")
         self.window._pick = MatchSelection(page_id=8)
+        self.window._running = MatchSelection(page_id=8)
         self._open_analyzed(
             DiscMatch(
                 query="q",
@@ -425,6 +450,7 @@ class SelectionComboTests(_WindowHarness):
             precision=_precision_match(),
         )
         self.window._pick = MatchSelection(thediscdb=True)
+        self.window._running = MatchSelection(thediscdb=True)
         self._open_analyzed(match)
         self.assertTrue(self.window.page_combo.isVisible())
         self.assertEqual(self.window.page_combo.currentData(), _THEDISCDB_ITEM)
@@ -504,6 +530,114 @@ class SelectionComboTests(_WindowHarness):
         self.assertEqual(self.window.page_combo.itemText(0), "Combined match")
         self.assertEqual(self.window.page_combo.itemText(1), "Some Movie (1999)")
         self.assertEqual(self.window.page_combo.itemText(2), "Another Movie (1999)")
+
+
+class VersionMemoTests(_WindowHarness):
+    """The memo of computed versions: a switch to a version the app has already computed is a read —
+    idle or mid-operation. Only a version never computed yet runs the pipeline: on the catalog
+    worker, beside a rip; queued behind it only when another catalog job holds the worker."""
+
+    def _open_combined(self):
+        film = _film(8, "Blu-ray ALL America - Test", "Blu-ray ALL Germany - Test")
+        match = DiscMatch(
+            query="q",
+            candidates=_candidates(7, 8),
+            film=film,
+            release=film.releases[0],
+            disc=None,
+            title_matches=(),
+            confidence=CONF_MEDIUM,
+            evidence=(),
+        )
+        self.window._show_titles(_SCANNED)
+        analysis = _analysis(match)
+        self.window._show_analysis(analysis)
+        self.app.processEvents()
+        return analysis
+
+    def test_a_computed_version_comes_back_from_the_memo_without_the_worker(self):
+        first = self._open_combined()
+        film7 = _film(7, "Blu-ray ALL America - Test")
+        pinned = DiscMatch(
+            query="q",
+            candidates=_candidates(7, 8),
+            film=film7,
+            release=film7.releases[0],
+            disc=None,
+            title_matches=(),
+            confidence=CONF_HIGH,
+            evidence=(),
+        )
+        second = _analysis(pinned)
+        # Page 7 has never been computed: the pick runs the pipeline on the worker…
+        self.window.page_combo.setCurrentIndex(1)
+        self.assertEqual(self.picked, [MatchSelection(page_id=7)])
+        # …whose analysis lands under the running pick…
+        self.window._show_analysis(second)
+        self.assertIs(self.window._analysis, second)
+        # …and switching back to the combined match is a read of the memo, not another round trip.
+        self.window.page_combo.setCurrentIndex(0)
+        self.assertIs(self.window._analysis, first)
+        self.assertEqual(self.picked, [MatchSelection(page_id=7)])
+        # Forward again: still a read.
+        self.window.page_combo.setCurrentIndex(1)
+        self.assertIs(self.window._analysis, second)
+        self.assertEqual(self.picked, [MatchSelection(page_id=7)])
+
+    def test_a_memoized_version_applies_at_once_while_an_operation_runs(self):
+        self._open_combined()
+        # A precomputed version memoizes without showing: the screen stands at the combined match.
+        view = _analysis()
+        self.window._memoize_version(MatchSelection(thediscdb=True), view)
+        # A page pick starts the operation, and the window runs busy…
+        self.window.page_combo.setCurrentIndex(1)
+        self.assertTrue(self.window._busy)
+        # …while a pick for the memoized version is a read at once: no emit, nothing queued.
+        self.window._select_version(MatchSelection(thediscdb=True))
+        self.assertIs(self.window._analysis, view)
+        self.assertEqual(self.picked, [MatchSelection(page_id=7)])
+        self.assertIsNone(self.window._pending_rematch)
+
+    def test_a_version_never_computed_runs_beside_a_rip(self):
+        self._open_combined()
+        # An engine operation — a rip — never holds a pick: the catalog worker runs beside it.
+        self.window._engine_job = True
+        self.window._set_busy(True)
+        self.window.page_combo.setCurrentIndex(1)
+        self.assertEqual(self.picked, [MatchSelection(page_id=7)])
+        self.assertTrue(self.window._catalog_job)
+        self.assertIsNone(self.window._pending_rematch)
+
+    def test_a_version_never_computed_queues_behind_a_catalog_job_with_a_notice(self):
+        self._open_combined()
+        self.window._catalog_job = True
+        self.window._set_busy(True)
+        self.window.page_combo.setCurrentIndex(1)
+        # Another catalog job holds the worker: the never-computed page queues, with a word in
+        # the log so the wait reads.
+        self.assertEqual(self.picked, [])
+        self.assertEqual(self.window._pending_rematch, MatchSelection(page_id=7))
+        self.assertIn("waits for the running operation", self.window.log_view.toPlainText())
+        # The queued pick fires when the running job finishes.
+        self.window._catalog_finished()
+        self.assertEqual(self.picked, [MatchSelection(page_id=7)])
+
+    def test_a_fresh_search_drops_the_memoized_versions(self):
+        # The memoized versions belonged to the old candidates and drop with them.
+        self._open_combined()
+        self.assertTrue(self.window._analyses)
+        self.window.search_requested.disconnect()  # no real search: the memo reset is what's under test
+        self.window.movie_edit.setText("The Other Movie")
+        self.window._search()
+        self.assertEqual(self.window._analyses, {})
+
+    def test_a_fresh_scan_drops_the_memoized_versions(self):
+        self._open_combined()
+        self.assertTrue(self.window._analyses)
+        self.window.source_selector._set_source("file:/movies/the-example-movie")
+        self.window.scan_requested.disconnect()  # no real engine scan: the reset is what's under test
+        self.window._scan()
+        self.assertEqual(self.window._analyses, {})
 
 
 class SearchButtonTests(_WindowHarness):

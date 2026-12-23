@@ -113,7 +113,7 @@ class SettingsWiringTests(unittest.TestCase):
             )
         )
         self.assertEqual(window.output_edit.text(), "/movies")
-        style = window._worker.naming_style
+        style = window._catalog_worker.naming_style
         self.assertEqual((style.key, style.extras_style), ("kodi", "suffix"))
         self.assertEqual(
             load_settings(self.settings_path),
@@ -196,7 +196,7 @@ class SettingsWiringTests(unittest.TestCase):
         window = self._open(AppSettings())
         window._apply_settings(AppSettings(naming_style="kodi"))
         self.assertEqual(window._library_folder(), "")
-        self.assertEqual(window._worker.naming_style.key, "kodi")
+        self.assertEqual(window._catalog_worker.naming_style.key, "kodi")
 
     # -- ripping ---------------------------------------------------------------------------------
 

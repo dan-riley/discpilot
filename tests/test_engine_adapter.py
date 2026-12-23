@@ -67,12 +67,13 @@ class FakeProgress:
 
 
 class _FakeDriveInfo:
-    def __init__(self, number, description, state, has_disc, disk_type=None):
+    def __init__(self, number, description, state, has_disc, disk_type=None, label=""):
         self.number = number
         self.description = description
         self.state = state
         self.has_disc = has_disc
         self.disk_type = disk_type
+        self.label = label
 
 
 class FakeSession:
@@ -85,7 +86,7 @@ class FakeSession:
 
     def list_drives(self):
         return [
-            _FakeDriveInfo(0, "HL-DT-ST BD-RE — Blu-ray", 2, True, 1),
+            _FakeDriveInfo(0, "HL-DT-ST BD-RE — Blu-ray (MOVIE)", 2, True, 1, label="MOVIE"),
             _FakeDriveInfo(1, "Empty drive", 0, False),
         ]
 
@@ -143,14 +144,15 @@ class EngineAdapterTests(unittest.TestCase):
     def tearDown(self):
         self.adapter.close()
 
-    def test_list_drives_reports_disc_state(self):
+    def test_list_drives_reports_disc_state_and_label(self):
         drives = self.adapter.list_drives()
 
         self.assertEqual(
             drives,
             [
                 DiscDrive(
-                    number=0, description="HL-DT-ST BD-RE — Blu-ray", has_disc=True
+                    number=0, description="HL-DT-ST BD-RE — Blu-ray (MOVIE)", has_disc=True,
+                    label="MOVIE",
                 ),
                 DiscDrive(number=1, description="Empty drive", has_disc=False),
             ],

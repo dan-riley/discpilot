@@ -52,6 +52,7 @@ def analyze_disc(
     thediscdb: Optional[TheDiscDbCatalog] = None,
     style: Optional[NamingStyle] = None,
     query: Optional[str] = None,
+    disc_label: str = "",
     on_message: Optional[Callable[[str], None]] = None,
     on_progress: Optional[Callable[[str], None]] = None,
     selection: Optional[MatchSelection] = None,
@@ -67,8 +68,12 @@ def analyze_disc(
     point). `catalog`/`thediscdb`/`cache` exist for tests, which inject fakes; production leaves
     them None and real clients are built per call. `query` overrides the film title derived from
     the disc's label — for the DVDCompare search and, when the fingerprint and size paths find
-    nothing, for TheDiscDB's title search. `on_message` receives the one-line summary and any
-    lookup failure — the worker's message log is where the checkpoint reads them.
+    nothing, for TheDiscDB's title search. `disc_label` is the volume label the drive reported
+    for a disc source ("" for a file source, or when the engine reported none): the facts carry
+    it, and the derived query stands back by it when no title is named — a volume label is
+    often an abbreviation of the title, so the longest title's name leads. `on_message` receives
+    the one-line summary and any lookup failure — the worker's message log is where the
+    checkpoint reads them.
 
     `on_progress` receives one-line stage messages while the catalog lookups run ("Checking
     TheDiscDB…", a search, a page fetch) — the UI's status line, so a multi-second lookup never
@@ -83,7 +88,7 @@ def analyze_disc(
     """
     report = on_message if on_message is not None else lambda message: None
     progress = on_progress if on_progress is not None else lambda message: None
-    facts = disc_facts(scan_id or str(uuid.uuid4()), _source_kind(source), titles)
+    facts = disc_facts(scan_id or str(uuid.uuid4()), _source_kind(source), titles, disc_label=disc_label)
     if precision is None:
         progress("Checking TheDiscDB for this disc…")
         precision = _precision_lookup(source, facts, cache, thediscdb, report, title_query=query)
@@ -128,7 +133,7 @@ def _precision_lookup(
     A "file:" source fingerprints its own folder; every other source has no folder the pipeline
     can walk (a "disc:0" string does not say where the disc's files live), so the title-size
     probe carries the lookup, and when both content paths find nothing a title search —
-    `title_query` when the caller has a typed film title, else the disc's label-derived one — is
+    `title_query` when the caller has a typed film title, else the disc's derived one — is
     the last resort. A failure is reported and never sinks the analysis.
     """
     owned = thediscdb is None

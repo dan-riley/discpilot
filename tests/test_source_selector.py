@@ -30,6 +30,25 @@ class SourceSelectorTests(unittest.TestCase):
         # The default selection is a choice, so it asks for a scan too.
         self.assertEqual(chosen, ["disc:1"])
 
+    def test_disc_label_reports_the_engine_s_label_for_the_named_drive(self):
+        selector = SourceSelector()
+        selector.set_drives(
+            [
+                DiscDrive(number=0, description="Bluray drive", has_disc=True, label="MY DISC"),
+                DiscDrive(number=1, description="Another drive", has_disc=True, label=""),
+            ]
+        )
+        self.assertEqual(selector.disc_label("disc:0"), "MY DISC")
+        # A disc whose engine reported no label carries the empty one.
+        self.assertEqual(selector.disc_label("disc:1"), "")
+
+    def test_disc_label_is_empty_for_a_file_source_or_an_unknown_drive(self):
+        selector = SourceSelector()
+        selector.set_drives([DiscDrive(number=0, description="Bluray drive", has_disc=True, label="MY DISC")])
+        self.assertEqual(selector.disc_label("iso:/movies/film.iso"), "")
+        self.assertEqual(selector.disc_label("dev:/dev/sr0"), "")
+        self.assertEqual(selector.disc_label("disc:7"), "")
+
     def test_falls_back_to_first_drive_when_no_disc_is_inserted(self):
         selector = SourceSelector()
         selector.set_drives(
