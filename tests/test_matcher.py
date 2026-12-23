@@ -182,6 +182,36 @@ class FormatTests(unittest.TestCase):
         self.assertEqual(result.candidates[0].film_id, 10)
         self.assertEqual(catalog.fetched[0], 10)
 
+    def test_a_format_matched_page_wins_over_a_busier_mismatched_one(self):
+        # Neither page can place the main feature — the film's runtime is not listed — so the
+        # pair counts are compared: the 4K page places fewer extras, but the disc is 4K and the
+        # format match outranks the count.
+        dvd = _film(
+            film_id=10, format="DVD",
+            releases=[_release(discs=[_disc_entry(features=[
+                _feature("M", None), _feature("Extra One", 300), _feature("Extra Two", 120)])])],
+        )
+        uhd = _film(
+            film_id=11, format="Blu-ray 4K",
+            releases=[_release(discs=[_disc_entry(features=[
+                _feature("M (2160p)", None), _feature("Extra One", 300)])])],
+        )
+        catalog = _FakeCatalog(
+            [_search_result(film_id=10, disc_format="DVD"), _search_result(film_id=11, disc_format="Blu-ray 4K")],
+            {10: dvd, 11: uhd},
+        )
+        disc = make_disc([
+            make_title(0, "Movie", duration=7200, video="3840x2160"),
+            make_title(1, "Extra One", duration=300),
+            make_title(2, "Extra Two", duration=120),
+        ])
+
+        result = match_disc(disc, catalog)
+
+        self.assertEqual(catalog.fetched, [11, 10])  # the 4K page ranks first and is paired
+        self.assertEqual(result.film.film_id, 11)    # and carries despite placing fewer titles
+        self.assertIn("(format match)", " ".join(result.evidence))
+
 
 class RelevanceRankingTests(unittest.TestCase):
     """The Street Fighter ISO shape: the search returned pages alphabetically, format partitioning
@@ -359,6 +389,53 @@ class SearchFallbackTests(unittest.TestCase):
         )
         self.assertEqual(result.query, "Test Movie")
         self.assertEqual(result.film.film_id, 5)
+
+    def test_a_label_less_disc_falls_back_to_the_work_the_discdb_named(self):
+        # The disc carries no label: its longest title is an internal authoring name that finds no
+        # page at any length. TheDiscDB named the work, so the search retries with the work's title.
+        catalog = self._TailCatalog(
+            {"Real Movie Title": (_search_result(title="Real Movie Title", film_id=5),)},
+            {5: self._film_page()},
+        )
+        disc = make_disc([make_title(0, "FPL MainFeature", duration=7200)])
+        precision = _precision_match(
+            [_pairing("scan-1:0", _discdb_title(description="Feature Film"))], item_title="Real Movie Title"
+        )
+
+        result = match_disc(disc, catalog, precision=(precision,))
+
+        self.assertEqual(catalog.searches, ["FPL MainFeature", "FPL", "Real Movie Title"])
+        self.assertEqual(result.query, "Real Movie Title")
+        self.assertEqual(result.film.film_id, 5)
+
+    def test_a_disc_that_derives_no_query_searches_the_work_the_discdb_named(self):
+        # No label and no title names: nothing derives a query, and the match would come up empty
+        # without ever searching — TheDiscDB's exact-size identity is what the search runs on.
+        catalog = self._TailCatalog(
+            {"Real Movie Title": (_search_result(title="Real Movie Title", film_id=5),)},
+            {5: self._film_page()},
+        )
+        disc = make_disc([make_title(0, "", duration=7200)])
+        precision = _precision_match(
+            [_pairing("scan-1:0", _discdb_title(description="Feature Film"))], item_title="Real Movie Title"
+        )
+
+        result = match_disc(disc, catalog, precision=(precision,))
+
+        self.assertEqual(catalog.searches, ["Real Movie Title"])
+        self.assertEqual(result.query, "Real Movie Title")
+        self.assertEqual(result.film.film_id, 5)
+
+    def test_a_disc_that_derives_no_query_and_names_no_work_stays_empty(self):
+        # Without a TheDiscDB identity there is nothing to search with: the empty match stands,
+        # and no request is spent proving it.
+        catalog = self._TailCatalog({})
+        disc = make_disc([make_title(0, "", duration=7200)])
+
+        result = match_disc(disc, catalog)
+
+        self.assertEqual(catalog.searches, [])
+        self.assertEqual(result.confidence, CONF_NONE)
 
 
 class CrossPageFallbackTests(unittest.TestCase):
@@ -560,6 +637,32 @@ class TitlePairingTests(unittest.TestCase):
         self.assertIsNotNone(match.selected)
         self.assertEqual(match.feature.title, "Teaser")
         self.assertEqual(match.runtime_delta, 5)
+
+    def test_a_delta_beyond_a_tenth_of_the_feature_does_not_pair(self):
+        # 45s of slack on a 400s feature is inside the flat 120s bound but past a tenth of the
+        # feature: the bound alone does not bridge it, so the title takes no name.
+        features = [_feature("Test Movie", 7200), _feature("Teaser", 400)]
+        film = _film(releases=[_release(discs=[_disc_entry(features=features)])])
+        catalog = _FakeCatalog([_search_result()], {1: film})
+
+        result = match_disc(make_disc([make_title(0, "Teaser", duration=445)]), catalog)
+
+        match = result.title_matches[0]
+        self.assertEqual(match.candidates, ())
+        self.assertIsNone(match.selected)
+
+    def test_a_delta_within_a_tenth_of_the_feature_still_pairs(self):
+        # 36s of slack on a 400s feature is inside a tenth of it: the tightened bound still pairs.
+        features = [_feature("Test Movie", 7200), _feature("Teaser", 400)]
+        film = _film(releases=[_release(discs=[_disc_entry(features=features)])])
+        catalog = _FakeCatalog([_search_result()], {1: film})
+
+        result = match_disc(make_disc([make_title(0, "Teaser", duration=436)]), catalog)
+
+        match = result.title_matches[0]
+        self.assertIsNotNone(match.selected)
+        self.assertEqual(match.feature.title, "Teaser")
+        self.assertEqual(match.runtime_delta, 36)
 
     def test_a_long_feature_keeps_the_absolute_bound(self):
         # 120s of slack on a two-hour feature is inside the bound and a rounding error against the

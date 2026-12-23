@@ -210,6 +210,38 @@ class WorkerRematchTests(unittest.TestCase):
         self.assertEqual(analyze.call_args.kwargs["precision"], (winner,))
         self.assertIs(self.worker._last_precision, winner)
 
+    def test_a_combined_re_match_carries_the_query_the_last_search_used(self):
+        # The flow that broke: a disc with no label and no title names derives no query of its own,
+        # so its load match finds no page; a manual search does; a click through the page combo
+        # re-matches — the combined one must re-search with the query the search answered with, or
+        # every DVDCompare result is lost again.
+        searched = mock.Mock()
+        searched.match = mock.Mock(candidates=(), precision=None, query="The Movie")
+        searched.facts = mock.Mock(scan_id="scan-77")
+        self.worker._last_scan = ("disc:0", [])
+        with mock.patch.object(worker_module, "analyze_disc", return_value=searched):
+            self.worker.search("The Movie")
+        with mock.patch.object(worker_module, "analyze_disc", return_value=searched) as analyze:
+            self.worker.rematch(MatchSelection())
+        self.assertEqual(analyze.call_args.kwargs["query"], "The Movie")
+
+    def test_a_fresh_analyze_sets_or_clears_the_carried_query(self):
+        # Like the carried hit: a fresh analyze replaces whatever the old scan carried — the new
+        # analysis's query, or nothing when its match never landed.
+        hit = mock.Mock()
+        hit.match = mock.Mock(precision=None, query="The Movie")
+        hit.facts = mock.Mock(scan_id="scan-77")
+        self.worker._last_scan = ("disc:0", [])
+        with mock.patch.object(worker_module, "analyze_disc", return_value=hit):
+            self.worker.analyze("disc:0")
+        self.assertEqual(self.worker._last_query, "The Movie")
+
+        never = mock.Mock()
+        never.match = None
+        with mock.patch.object(worker_module, "analyze_disc", return_value=never):
+            self.worker.analyze("disc:0")
+        self.assertIsNone(self.worker._last_query)
+
     def test_a_fresh_analyze_sets_or_clears_the_carried_hit(self):
         # A re-analyze looks the layer up anew: its outcome replaces whatever the old scan carried.
         winner = mock.Mock()
@@ -334,6 +366,19 @@ class WorkerSearchTests(unittest.TestCase):
             self.worker.search("The Movie")
         self.assertIs(self.worker._last_precision, carried)
         self.assertEqual(self.messages, [])
+
+    def test_a_search_that_never_landed_keeps_the_carried_query(self):
+        # The hit's rule applies to the query too: with no match there is nothing new to carry,
+        # and the re-matches that follow still re-search with the query the disc last answered to.
+        self.worker._last_scan = ("disc:0", [])
+        self.worker._last_analysis = _prior_analysis()
+        self.worker._last_query = "The Movie"
+        analysis = mock.Mock()
+        analysis.match = None
+        analysis.facts = mock.Mock(scan_id="scan-77")
+        with mock.patch.object(worker_module, "analyze_disc", return_value=analysis):
+            self.worker.search("The Other")
+        self.assertEqual(self.worker._last_query, "The Movie")
 
     def test_search_failure_reports_on_the_message_log_and_still_finishes(self):
         self.worker._last_scan = ("disc:0", [])

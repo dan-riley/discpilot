@@ -68,7 +68,7 @@ RUNTIME_TOLERANCE_SECONDS = 120  # the outer bound of "probably the same feature
 # The bound is absolute, but a delta that large is only a rounding error on a long feature: on a
 # two-minute extra, a minute of slack bridges two different things. A delta must sit within this
 # fraction of the feature's own runtime as well as within the absolute bound (docs/auto-naming-plan.md).
-RUNTIME_RATIO_TOLERANCE = 0.25
+RUNTIME_RATIO_TOLERANCE = 0.10
 # When the two closest features still available to a title sit within this many seconds of each other,
 # runtime cannot tell them apart, so the title is left unresolved rather than guessed
 # (docs/naming-integration.md); a feature another title already holds at a closer runtime is not an
@@ -296,7 +296,13 @@ def _match_via_catalog(
     if selection is not None and (selection.thediscdb or selection.page_id is not None):
         return _match_pinned(disc, catalog, selection, candidates, report)
 
+    work = precision[0].item if precision else None
     search_query = (query or derive_query(disc)).strip()
+    if not search_query and work is not None and work.title.strip():
+        # Nothing derives from the disc — no label, no title names — but TheDiscDB named the work
+        # by exact size: its title is the query to search with, the same retry a disc query that
+        # finds no page gets below.
+        search_query = work.title
     if not search_query:
         return DiscMatch(
             query="",
@@ -312,15 +318,22 @@ def _match_via_catalog(
     if report is not None:
         report('Searching DVDCompare for "{:s}"…'.format(search_query))
     searched, results = _search_pages(catalog, search_query, report)
+    if not results and work is not None and work.title.strip() and work.title.casefold() != search_query.casefold():
+        # The disc's own query found no page — a label-less disc's longest title can be an internal
+        # authoring name — and TheDiscDB named the work: search the work's title instead.
+        if report is not None:
+            report('No DVDCompare page for "{:s}" — searching "{:s}" instead…'.format(search_query, work.title))
+        searched, results = _search_pages(catalog, work.title, report)
     if not results:
         return _none_match(disc, searched, (), ("the catalog has no film page for {!r}".format(searched),))
 
     disc_format = _resolve_disc_format(disc, format_hint)
-    work = precision[0].item if precision else None
     ranked = _rank_candidates(results, disc_format, search_query, work=work)
 
     preferred = selection.release if selection is not None else None
-    outcome, failure = _pair_best_page(disc, catalog, ranked, work, preferred_release=preferred, report=report)
+    outcome, failure = _pair_best_page(
+        disc, catalog, ranked, work, preferred_release=preferred, disc_format=disc_format, report=report
+    )
     if outcome is None:
         return _none_match(disc, searched, ranked, failure)
 
@@ -822,6 +835,7 @@ def _pair_best_page(
     ranked: Sequence[SearchResult],
     work: Optional[DiscDbItem],
     preferred_release: Optional[str] = None,
+    disc_format: Optional[str] = None,
     report: Optional[Callable[[str], None]] = None,
 ) -> Tuple[Optional[_PageOutcome], Tuple[str, ...]]:
     """Pair the scan against the best of the ranked pages rather than the first one that fetches.
@@ -829,8 +843,10 @@ def _pair_best_page(
     A page that lists the extras without the film's runtime pairs nothing that matters, and the
     funnel used to commit to it before looking anywhere else. So pages are fetched and paired in
     rank order and the best outcome carries — the page that places the disc's main feature first,
-    then the one pairing more titles at closer runtimes. Fetching stops at the first page that
-    places the main feature, since that is the disc placed, and at MAX_PAGE_FETCHES.
+    then the one carrying the disc's own format, then the one pairing more titles at closer
+    runtimes. A format match outranks a higher pair count: a 4K disc's extras are not the DVD's,
+    however many of them a DVD page happens to list runtimes for. Fetching stops at the first page
+    that places the main feature, since that is the disc placed, and at MAX_PAGE_FETCHES.
 
     Candidates the precision work's year rules out are not fetched at all: the DiscDB record names
     the work, so a page dated decades away is another film however well its title matches. When
@@ -847,7 +863,7 @@ def _pair_best_page(
     evidence: List[str] = []
     verdicts: List[str] = []
     best: Optional[_PageOutcome] = None
-    best_key: Optional[Tuple[int, int, int, int]] = None
+    best_key: Optional[Tuple[int, int, int, int, int]] = None
     tried = 0
     for index, result in enumerate(_fetchable(ranked, work)):
         if result.film_id is None or tried >= MAX_PAGE_FETCHES:
@@ -870,13 +886,15 @@ def _pair_best_page(
                 + list(outcome.evidence)
             ),
         )
+        format_ok = _format_matches(disc_format, result.disc_format)
         unplaced = "" if outcome.placed_main else ", main feature unplaced"
         verdicts.append(
-            "page {} placed {:d}/{:d} title(s){:s}".format(
-                film.film_id, outcome.paired, len(outcome.title_matches), unplaced
+            "page {} placed {:d}/{:d} title(s){:s}{:s}".format(
+                film.film_id, outcome.paired, len(outcome.title_matches), unplaced,
+                " (format match)" if format_ok else "",
             )
         )
-        key = (1 if outcome.placed_main else 0, outcome.paired, -outcome.delta, -index)
+        key = (1 if outcome.placed_main else 0, 1 if format_ok else 0, outcome.paired, -outcome.delta, -index)
         if best_key is None or key > best_key:
             best, best_key = outcome, key
         if outcome.placed_main:

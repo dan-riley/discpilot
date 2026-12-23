@@ -47,6 +47,12 @@ class EngineWorker(QObject):
         # carries no precision, but the disc's own hit survives it, so the next combined re-match
         # still rolls the layer in. A fresh analyze() sets it from the new analysis or clears it.
         self._last_precision: Optional[TheDiscDbMatch] = None
+        # The query the last analysis searched with, kept across re-matches the way the hit is: a
+        # combined re-match re-runs the funnel, and a disc with no label and no title names derives
+        # no query of its own — without the carried query a manual search's results would vanish
+        # the moment the user clicks through the page combo. A fresh analyze() sets it from the new
+        # analysis or clears it.
+        self._last_query: Optional[str] = None
         # The naming preset analyses propose for; the main window sets it from the settings before
         # each job starts, so analyze() reads it at job start rather than at construction.
         self.naming_style: NamingStyle = JELLYFIN
@@ -103,6 +109,7 @@ class EngineWorker(QObject):
             self._last_analysis = analysis
             precision = analysis.match.precision if analysis.match is not None else None
             self._last_precision = precision
+            self._last_query = analysis.match.query if analysis.match is not None else None
             self.analysis_completed.emit(analysis)
         except Exception as error:
             self.message_received.emit("analysis failed: {:s}".format(str(error)))
@@ -117,7 +124,10 @@ class EngineWorker(QObject):
         when the page was already fetched) plus local pairing, classification and naming. The hit
         rides from `_last_precision`, not the last analysis — a pinned-page result carries no
         precision of its own, but the disc's hit survives the pin. The scan id matters because the
-        precision pairings are keyed by it — under a fresh id every pairing would be dropped.
+        precision pairings are keyed by it — under a fresh id every pairing would be dropped. A
+        combined re-match runs the funnel again, so the query rides from `_last_query`: a pinned
+        selection ignores it, and a disc that derives no query of its own would otherwise lose
+        every DVDCompare result a manual search had found.
         """
         if self._last_scan is None or self._last_analysis is None:
             self.operation_failed.emit("scan a source before re-matching it")
@@ -135,6 +145,7 @@ class EngineWorker(QObject):
                 on_message=self.message_received.emit,
                 on_progress=self.analysis_progress.emit,
                 selection=selection,
+                query=self._last_query,
                 candidates=match.candidates if match is not None else (),
                 precision=(self._last_precision,) if self._last_precision is not None else (),
                 scan_id=previous.facts.scan_id,
@@ -182,9 +193,10 @@ class EngineWorker(QObject):
             self._last_analysis = analysis
             if analysis.match is not None:
                 # A search can find a TheDiscDB hit the scan missed; it must ride into later
-                # re-matches, as the scan's own hit does. A match that never landed keeps the hit
-                # the scan carried.
+                # re-matches, as the scan's own hit does. The query the search answered with rides
+                # the same way. A match that never landed keeps what the scan carried.
                 self._last_precision = analysis.match.precision
+                self._last_query = analysis.match.query
             self.analysis_completed.emit(analysis)
         except Exception as error:
             self.message_received.emit("search failed: {:s}".format(str(error)))
