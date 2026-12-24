@@ -10,6 +10,7 @@ if ($env:OS -ne "Windows_NT") {
 }
 $projectRoot = Split-Path -Parent $PSScriptRoot
 $guiserverRoot = Join-Path $projectRoot "makemkvcon-guiserver"
+$dvdcompareRoot = Join-Path $projectRoot "dvdcompare-scraper"
 $guiserverEntryPoint = Join-Path $guiserverRoot "makemkvcon_guiserver\__main__.py"
 $entryPoint = Join-Path $projectRoot "src\discpilot\main.py"
 $distRoot = Join-Path $projectRoot "dist"
@@ -24,6 +25,9 @@ $cliSpecRoot = Join-Path $buildRoot "guiserver-spec"
 
 if (-not (Test-Path (Join-Path $guiserverRoot "makemkvcon_guiserver"))) {
     throw "Missing the guiserver package at: $guiserverRoot"
+}
+if (-not (Test-Path (Join-Path $dvdcompareRoot "src\dvdcompare"))) {
+    throw "Missing the dvdcompare-scraper package at: $dvdcompareRoot"
 }
 if (-not (Test-Path $guiserverEntryPoint)) {
     throw "Missing the guiserver CLI entry point at: $guiserverEntryPoint"
@@ -41,7 +45,7 @@ if ($LASTEXITCODE -ne 0) {
     throw "The build environment must use 64-bit Python 3.9 or later."
 }
 
-Write-Host "Installing DiscPilot and its bundled guiserver package..."
+Write-Host "Installing DiscPilot and its bundled guiserver and dvdcompare-scraper packages..."
 & $python -m pip install $projectRoot
 if ($LASTEXITCODE -ne 0) {
     throw "Could not install DiscPilot into the active Python environment."
@@ -70,7 +74,9 @@ $pyInstallerArgs = @(
     "--exclude-module", "PySide6.QtSvg",
     "--paths", (Join-Path $projectRoot "src"),
     "--paths", $guiserverRoot,
+    "--paths", (Join-Path $dvdcompareRoot "src"),
     "--collect-submodules", "makemkvcon_guiserver",
+    "--collect-submodules", "dvdcompare",
     "--add-data", ((Join-Path $projectRoot "src\discpilot\assets\rip_icon.png") + ";discpilot/assets"),
     "--distpath", $distRoot,
     "--workpath", $workRoot,

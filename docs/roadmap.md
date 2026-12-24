@@ -331,11 +331,13 @@ mixed `/` and `\`.
 
 A release/disc title can come back with its edition run into the studio with no separator — a Street
 Fighter release reads "Blu-ray ALL America - Universal PicturesExtreme Edition" instead of "…Universal
-Pictures Extreme Edition" — when the release carries an edition with a special title. Split the release
+Pictures - Extreme Edition" — when the release carries an edition with a special title. Split the release
 title so the studio and edition parts are cleanly separated. This is a disc-title/edition concern
 rather than the movie's cut edition, though the two can be related.
 
 **2026-12-23**: not fixed DiscPilot-side — the defect is the parser's, recorded as the fourth gap under "The scraper's parser gaps"; release names stay concatenated until the fork or upstream PR lands. A same-day seam-split heuristic was removed in its favor.
+
+**2026-12-24**: implemented in the fork — the header is read node-by-node, studio and edition joined with " - " — and verified against six real pages (42 names separated, control unchanged). DiscPilot is wired to the fork submodule with a cache-shape bump; the upstream PR is pending.
 
 #### Special characters in DVDCompare names
 
@@ -573,9 +575,10 @@ The fourth is the release header. The parser flattens the whole `<h3>` with `get
 the space between the studio name and the `<br>`-delimited edition, then removes the year span by string replacement,
 so the two run together — "…Universal Pictures" plus "[2009 Release]" plus "Extreme Edition" comes out "…Universal
 PicturesExtreme Edition". Every boundary is in the DOM — studio text, year span, `<i>` edition — so the fix is
-structural: read the nodes apart and join the edition with a space; it also covers the uppercase-run seams
-("VCLPlatinum") that no text heuristic can split safely. A 2026-12-23 rip found it; release names stay
-concatenated until the fork or upstream PR lands.
+structural: read the nodes apart and join the segments with " - "; it also covers the uppercase-run seams
+("VCLPlatinum") that no text heuristic can split safely. A 2026-12-23 rip found it; 2026-12-24:
+implemented in the fork and verified against six real pages, DiscPilot wired to the fork submodule —
+upstream PR pending.
 
 The Easter-egg notes item above is the same decision — patch, fork, or upstream PR, eventually.
 

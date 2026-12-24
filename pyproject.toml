@@ -12,7 +12,8 @@ license-files = ["LICENSE", "makemkvcon-guiserver/LICENSE"]
 requires-python = ">=3.11"
 dependencies = [
     "PySide6-Essentials>=6.6",
-    "dvdcompare-scraper>=0.1.20",
+    # dvdcompare-scraper is bundled from the submodule until PRs accepted by origin
+    "beautifulsoup4>=4.12",
     "httpx>=0.27",
 ]
 
@@ -26,9 +27,10 @@ packages = [
     "discpilot.catalog",
     "discpilot.engine",
     "discpilot.ui",
+    "dvdcompare",
     "makemkvcon_guiserver",
 ]
-package-dir = {"" = "src", "makemkvcon_guiserver" = "makemkvcon-guiserver/makemkvcon_guiserver"}
+package-dir = {"" = "src", "dvdcompare" = "dvdcompare-scraper/src/dvdcompare", "makemkvcon_guiserver" = "makemkvcon-guiserver/makemkvcon_guiserver"}
 
 [tool.mypy]
 mypy_path = "$MYPY_CONFIG_FILE_DIR/src,$MYPY_CONFIG_FILE_DIR/makemkvcon-guiserver"

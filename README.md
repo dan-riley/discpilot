@@ -72,10 +72,11 @@ python3 scripts/package_windows_source.py
 ```
 
 This creates `dist/DiscPilot-windows-source.zip`. It includes the DiscPilot
-source and the `makemkvcon-guiserver` working files, but excludes Git
-metadata, local Python environments, and generated build output. Copy that
-ZIP to Windows and extract it. It is a snapshot, not a Git checkout; generate
-a fresh bundle on Linux whenever you need to transfer later changes.
+source and the `makemkvcon-guiserver` and `dvdcompare-scraper` working files,
+but excludes Git metadata, local Python environments, and generated build
+output. Copy that ZIP to Windows and extract it. It is a snapshot, not a Git
+checkout; generate a fresh bundle on Linux whenever you need to transfer
+later changes.
 
 On Windows, build the portable app from the extracted source bundle:
 
@@ -124,10 +125,11 @@ $env:MAKEMKVCON = "C:\Program Files (x86)\MakeMKV\makemkvcon64.exe"
 ```
 
 DiscPilot bundles the `makemkvcon_guiserver` Python module from
-`makemkvcon-guiserver`; a separate Python package installation is not
-needed. The guiserver is an independently maintained Git submodule. Clone
-DiscPilot with `git clone --recurse-submodules`, or run
-`git submodule update --init --recursive` after cloning without submodules.
+`makemkvcon-guiserver` and the `dvdcompare` module from the
+`dvdcompare-scraper` fork; separate Python package installations are not
+needed. Both are Git submodules. Clone DiscPilot with
+`git clone --recurse-submodules`, or run `git submodule update --init
+--recursive` after cloning without submodules.
 
 ## Credits
 

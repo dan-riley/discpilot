@@ -1,3 +1,6 @@
 [submodule "makemkvcon-guiserver"]
 	path = makemkvcon-guiserver
 	url = https://github.com/dan-riley/makemkvcon-guiserver.git
+[submodule "dvdcompare-scraper"]
+	path = dvdcompare-scraper
+	url = git@github.com:dan-riley/dvdcompare-scraper.git

@@ -193,7 +193,7 @@ def _cache_version() -> str:
         library_version = _package_version("dvdcompare-scraper")
     except PackageNotFoundError:
         library_version = "unknown"
-    return "dvdcompare-scraper {}|shape-v1".format(library_version)
+    return "dvdcompare-scraper {}|shape-v2".format(library_version)
 
 
 # -- library models to DiscPilot's frozen copies ---------------------------------------------
