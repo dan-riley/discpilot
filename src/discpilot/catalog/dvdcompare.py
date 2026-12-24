@@ -199,15 +199,40 @@ def _cache_version() -> str:
 # -- library models to DiscPilot's frozen copies ---------------------------------------------
 
 # dvdcompare.net's HTML leaves irregular runs of spaces and tabs in the titles and names the
-# parser extracts; every text field is collapsed through here on the way in, and again when a
+# parser extracts, and its pages send replacement-character bytes where punctuation belonged;
+# every text field is repaired and collapsed through here on the way in, and again when a
 # cached page is read back, so old cache entries clean up without a namespace bump.
 _WHITESPACE_RE = re.compile(r"\s+")
+
+# The pages declare iso-8859-1 but carry EF BF BD — the UTF-8 encoding of U+FFFD — wherever an
+# apostrophe, dash or quote belonged; decoded as latin-1 the run reads "ï¿½" and the original
+# character is unrecoverable. A bare U+FFFD is matched too, for a page decoded as UTF-8.
+_MOJIBAKE_RUN_RE = re.compile("(?:%s|%s)+" % (chr(0xEF) + chr(0xBF) + chr(0xBD), chr(0xFFFD)))
+
+
+def _repair_mojibake(text: str) -> str:
+    """Replace each run by what its surroundings suggest it was: an ASCII apostrophe between
+    two letters (a possessive), a hyphen between two words, a space at a word edge, and
+    nothing when the run sits flush against punctuation or the ends of the string."""
+
+    def _replacement(match: re.Match) -> str:
+        before = text[match.start() - 1] if match.start() else ""
+        after = text[match.end()] if match.end() < len(text) else ""
+        if before.isalpha() and after.isalpha():
+            return "'"
+        if before.isspace() and after.isspace():
+            return "-"
+        if before.isspace() or after.isspace():
+            return " "
+        return ""
+
+    return _MOJIBAKE_RUN_RE.sub(_replacement, text)
 
 
 def _clean(text: Optional[str]) -> Optional[str]:
     if text is None:
         return None
-    return _WHITESPACE_RE.sub(" ", text).strip()
+    return _WHITESPACE_RE.sub(" ", _repair_mojibake(text)).strip()
 
 
 def _map_search_result(result: _library_models.SearchResult) -> SearchResult:

@@ -26,6 +26,9 @@ _SEARCH_HTML = """<html><body>
 <a href="film.php?fid=900001">Example Film (Blu-ray 4K)  (2023)</a>
 </body></html>"""
 
+# The pages' corrupted punctuation: the EF BF BD byte run as latin-1 decodes it.
+_MOJIBAKE_RUN = chr(0xEF) + chr(0xBF) + chr(0xBD)
+
 
 def _library_film(film_id=900001):
     """A library FilmComparison with the nested shapes the mapping and cache must survive."""
@@ -297,6 +300,87 @@ class FeatureDetailTests(AdapterTestCase):
         self.assertEqual(features[2].children[0].parent_title, "Deleted Scenes")
         # The heading itself carries no parent of its own at the top level.
         self.assertIsNone(features[0].parent_title)
+
+
+class TextCleanupTests(AdapterTestCase):
+    """The pages send replacement-character bytes where punctuation belonged; every field is
+    repaired on the way in and again when a cached entry is read back."""
+
+    def _film(self, *releases, title="Example Film"):
+        return library_models.FilmComparison(
+            title=title, year=2023, format="Blu-ray", film_id=900001, releases=list(releases)
+        )
+
+    def _release(self, name, features=()):
+        return library_models.Release(
+            name=name,
+            discs=[
+                library_models.Disc(
+                    number=1, format="Blu-ray", is_film=True, title="Example Film", features=list(features)
+                )
+            ],
+        )
+
+    def test_replacement_runs_become_the_punctuation_they_stood_for(self):
+        film = self._film(
+            self._release(
+                "Blu-ray ALL America - Example Studios",
+                [
+                    library_models.Feature(title="Chapter " + _MOJIBAKE_RUN + " Two"),
+                    library_models.Feature(
+                        title="Act" + _MOJIBAKE_RUN + " Two",
+                        children=[library_models.Feature(title="-" + _MOJIBAKE_RUN + "Scene" + _MOJIBAKE_RUN)],
+                    ),
+                ],
+            ),
+            title="The Captain" + _MOJIBAKE_RUN + "s Log",
+        )
+        adapter = self._adapter(_ScriptedLibrary(film=film))
+
+        mapped = adapter.get_film(900001)
+
+        self.assertEqual(mapped.title, "The Captain's Log")
+        chapter, act = mapped.releases[0].discs[0].features
+        self.assertEqual(chapter.title, "Chapter - Two")
+        self.assertEqual(act.title, "Act Two")
+        self.assertEqual(act.children[0].title, "-Scene")
+
+    def test_a_replacement_character_from_a_utf8_page_is_repaired_too(self):
+        # Decoded as UTF-8 the same corruption arrives as a bare U+FFFD.
+        film = self._film(title="The Captain\ufffds Log")
+        adapter = self._adapter(_ScriptedLibrary(film=film))
+        self.assertEqual(adapter.get_film(900001).title, "The Captain's Log")
+
+    def test_cached_entries_are_repaired_on_read_back(self):
+        # Entries written before the repair existed still carry the raw runs; the loader repairs
+        # them on the way out rather than refetching.
+        script = _ScriptedLibrary()
+        cache = FileCache(Path(self._tmp.name))
+        adapter = catalog_module.DvdCompareCatalog(cache=cache, min_interval_seconds=0)
+        key = cache.hash_key("film|900001")
+        entry = cache.root / catalog_module.FILM_CACHE_NAMESPACE / (key + ".json")
+        old_film = {
+            "title": "The Captain" + _MOJIBAKE_RUN + "s Log",
+            "releases": [
+                {
+                    "name": "R1 America - Example Studios Collector" + _MOJIBAKE_RUN + "s Edition",
+                    "discs": [
+                        {"number": 1, "features": [{"title": "Chapter " + _MOJIBAKE_RUN + " Two"}]},
+                    ],
+                },
+            ],
+        }
+        entry.parent.mkdir(parents=True, exist_ok=True)
+        entry.write_text(
+            json.dumps({"fetched_at": datetime.now(timezone.utc).isoformat(), "data": old_film}),
+            encoding="utf-8",
+        )
+        with patch.object(catalog_module._library, "get_film", script.get_film):
+            film = adapter.get_film(900001)
+        self.assertEqual(script.films, [])  # served from the cache, nothing refetched
+        self.assertEqual(film.title, "The Captain's Log")
+        self.assertEqual(film.releases[0].name, "R1 America - Example Studios Collector's Edition")
+        self.assertEqual(film.releases[0].discs[0].features[0].title, "Chapter - Two")
 
 
 class CacheTests(AdapterTestCase):

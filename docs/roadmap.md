@@ -335,6 +335,8 @@ Pictures Extreme Edition" — when the release carries an edition with a special
 title so the studio and edition parts are cleanly separated. This is a disc-title/edition concern
 rather than the movie's cut edition, though the two can be related.
 
+**2026-12-23**: not fixed DiscPilot-side — the defect is the parser's, recorded as the fourth gap under "The scraper's parser gaps"; release names stay concatenated until the fork or upstream PR lands. A same-day seam-split heuristic was removed in its favor.
+
 #### Special characters in DVDCompare names
 
 Handle special characters and punctuation in catalog-supplied (DVDCompare) names cleanly, so they
@@ -347,6 +349,8 @@ UTF-8 replacement-character bytes (EF BF BD) where apostrophes and dashes belong
 rip's manual corrections validate it: a replacement between letters becomes an apostrophe (confirmed
 correct); one between words becomes a dash — the original character is unknown (hyphen, en dash, or
 em dash), and the hyphen is the safe filename choice.
+
+**Done 2026-12-23** — every catalog text field is repaired on the way in and again from cache: an apostrophe between letters, a hyphen between words — the validated pair — plus, from the same data, a space at a word edge and nothing flush against punctuation or a string edge.
 
 #### Smart grouping
 
@@ -541,7 +545,7 @@ easter-egg names, and easter-egg titles reach DiscPilot only through whatever a 
 
 #### The scraper's parser gaps
 
-Three confirmed gaps in `dvdcompare-scraper`'s parser. Two have honest interim behavior on record
+Four confirmed gaps in `dvdcompare-scraper`'s parser. Two have honest interim behavior on record
 (decision 2026-12-14 in `auto-naming-plan.md`). Only the "Extras:" section enters the model, so a
 commentary sitting solely in the standalone `Commentaries:` section is lost — commentary naming waits
 on this. And a multi-runtime entry ("(2:43 + 18:15)") parses to no runtime, leaving its part titles
@@ -564,6 +568,14 @@ unnamed features, and image-only pieces share the heading's shape.
 
 A 2026-12-23 page confirmed the gap on a real disc, and the group prefixes a real rip added by
 hand are the grouping believing the dashes would have produced.
+
+The fourth is the release header. The parser flattens the whole `<h3>` with `get_text(strip=True)`, which strips
+the space between the studio name and the `<br>`-delimited edition, then removes the year span by string replacement,
+so the two run together — "…Universal Pictures" plus "[2009 Release]" plus "Extreme Edition" comes out "…Universal
+PicturesExtreme Edition". Every boundary is in the DOM — studio text, year span, `<i>` edition — so the fix is
+structural: read the nodes apart and join the edition with a space; it also covers the uppercase-run seams
+("VCLPlatinum") that no text heuristic can split safely. A 2026-12-23 rip found it; release names stay
+concatenated until the fork or upstream PR lands.
 
 The Easter-egg notes item above is the same decision — patch, fork, or upstream PR, eventually.
 
