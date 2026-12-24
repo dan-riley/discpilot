@@ -150,6 +150,18 @@ the rest of the app.
 The integrated analysis subsystem consumes those normalized facts and optional
 catalog data; it should not import ShelfRip or Riplex modules.
 
+**Disc identification.** The analysis subsystem identifies a disc through the
+catalog's own identity fields, not disc-level engine identity: makemkvcon never
+exposes the disc's AACS or DVD disc id across its IPC — the engine is prebuilt,
+so exposing it would mean rebuilding makemkv-oss or calling libmmbd directly —
+and TheDiscDB's `globalDiscId` covers only ~46% of sampled discs against ~92%
+with the `contentHash` fingerprint we query (2026-12 sample). Identification is
+therefore a funnel: content-hash fingerprint, then a title-size probe, then a
+title search. A size- or title-found hit is trusted only with a pairing floor —
+enough exact pairings, or one on a single-title disc — and its pairings must
+carry a real share of the disc's bytes, so the clutter a studio's discs share
+cannot carry a match.
+
 ## Main window and workflows
 
 ### Source and idle state

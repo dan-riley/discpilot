@@ -562,18 +562,42 @@ class TitleSearchTests(ClientTestCase):
         self.assertEqual(len(matches), 1)
         self.assertEqual(matches[0].found_by, FOUND_BY_TITLE)
 
-    def test_a_label_with_punctuation_searches_clean_words(self):
-        # The label's colon is cleaned to a space before the search: an attempt carrying it
-        # ("TEST MOVIE:") matches no item title, and the tail drop cannot shed it.
+    def test_a_label_with_punctuation_searches_its_raw_form_before_clean_words(self):
+        # The label's raw form goes first: an item whose title carries the colon answers it.
+        # A miss falls to the cleaned words, which the tail drop can shed.
         node = _item_node(releases=[_release_node(discs=[_disc_node(titles=[_title_node(size=60_000_000)])])])
-        catalog = self._catalog([_response([]), _response([node])])
+        catalog = self._catalog([_response([]), _response([]), _response([node])])
         disc = make_disc([_our_title(size_bytes=60_000_000, name="")], label="Test Movie: Special Edition")
 
         matches = catalog.lookup(disc)
 
         self.assertEqual(
             [body["variables"] for body in self.transport.bodies],
-            [{"s0": 60_000_000}, {"t": "TEST MOVIE SPECIAL EDITION"}],
+            [
+                {"s0": 60_000_000},
+                {"t": "TEST MOVIE: SPECIAL EDITION"},
+                {"t": "TEST MOVIE SPECIAL EDITION"},
+            ],
+        )
+        self.assertEqual(len(matches), 1)
+        self.assertEqual(matches[0].found_by, FOUND_BY_TITLE)
+
+    def test_a_playlist_name_with_punctuation_searches_it_raw_first(self):
+        # The shape a real rip hit: the disc's longest title carries the film's name with a colon,
+        # and the item TheDiscDB knows carries the same punctuation — the cleaned query's words
+        # run together past the item's colon and match nothing, so the raw form has to go first.
+        node = _item_node(
+            title="Test Movie: Special Edition",
+            releases=[_release_node(discs=[_disc_node(titles=[_title_node(size=60_000_000)])])],
+        )
+        catalog = self._catalog([_response([]), _response([node])])
+        disc = make_disc([_our_title(size_bytes=60_000_000, duration_seconds=7200, name="Test Movie: Special Edition")])
+
+        matches = catalog.lookup(disc)
+
+        self.assertEqual(
+            [body["variables"] for body in self.transport.bodies],
+            [{"s0": 60_000_000}, {"t": "Test Movie: Special Edition"}],
         )
         self.assertEqual(len(matches), 1)
         self.assertEqual(matches[0].found_by, FOUND_BY_TITLE)
@@ -675,6 +699,37 @@ class TitleSearchTests(ClientTestCase):
         )
         catalog = self._catalog([_response([]), _response([node])])
         disc = _disc([_our_title(size_bytes=60_000_000, duration_seconds=7200, source_file="00800.m2ts")])
+
+        self.assertEqual(catalog.lookup(disc), ())
+
+    def test_title_hits_pairing_only_the_clutter_are_gated_out(self):
+        # The title path's shape of the same false hit: the search matches on the work's name
+        # alone, and the hit's disc carries only sizes the studio's discs share — pairings of
+        # nothing but clutter pass the counting floor, but their bytes are a rounding error
+        # against the feature, and the share gate drops the hit. The tail drop finds nothing either.
+        clutter_hit = _item_node(
+            title="Example Film",
+            releases=[
+                _release_node(
+                    discs=[
+                        _disc_node(
+                            titles=[
+                                _title_node(index=0, size=178_000_000, duration="0:02:00"),
+                                _title_node(index=1, size=179_000_000, duration="0:01:59"),
+                            ]
+                        )
+                    ]
+                )
+            ],
+        )
+        catalog = self._catalog([_response([]), _response([clutter_hit]), _response([])])
+        disc = _disc(
+            [
+                _our_title("scan-1:0", name="Example Film", size_bytes=27_000_000_000, duration_seconds=7200),
+                _our_title("scan-1:1", size_bytes=178_000_000, duration_seconds=120),
+                _our_title("scan-1:2", size_bytes=179_000_000, duration_seconds=119),
+            ]
+        )
 
         self.assertEqual(catalog.lookup(disc), ())
 

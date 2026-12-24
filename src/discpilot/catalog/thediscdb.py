@@ -51,9 +51,9 @@ MIN_PROBE_BYTES = 50_000_000
 MAX_PROBE_TITLES = 2
 DURATION_TOLERANCE_SECONDS = 1
 
-# The share of the disc's bytes a size hit's pairings must carry to be trusted: probe sizes shared
-# with unrelated discs pair the disc's clutter alone, and clutter is a rounding error against the
-# feature.
+# The share of the disc's bytes a size- or title-found hit's pairings must carry to be trusted:
+# sizes shared with unrelated discs pair the disc's clutter alone — a studio's warning screens
+# especially — and clutter is a rounding error against the feature.
 MIN_PAIRED_BYTE_SHARE = 0.25
 
 # TheDiscDB's mediaItems fields, verbatim from the queries ShelfRip verified against the live API.
@@ -232,14 +232,15 @@ class TheDiscDbCatalog:
         The fingerprint path runs first (new hash, then the DVD legacy hash only if the new one
         found nothing); the title-size probe is the fallback when the disc cannot be read or is
         unknown; a title search — `title_query` when the caller has a typed film title, else the
-        disc's derived one, tail dropped word by word — is the last resort. Each path runs
+        disc's derived one — is the last resort: its raw form goes first when it carries
+        punctuation, then the cleaned attempts with the tail dropped word by word. Each path runs
         only while the one before it produced no trusted match, so a size hit that fails its gate
         falls through to the title search rather than ending the lookup. A size hit is trusted only
         with the pairing floor — ≥2 exact byte-size pairings, or exactly 1 on a single-title disc —
-        and pairings carrying at least MIN_PAIRED_BYTE_SHARE of the disc's bytes, so a size shared
-        with unrelated discs' clutter cannot carry a match; a title hit needs ≥2 pairings on any
-        evidence, or 1 on a single-title disc (docs/auto-naming-plan.md). Raises CatalogUnavailable
-        when the service could not be reached — never reported as a miss.
+        and a title hit only with ≥2 pairings on any evidence, or 1 on a single-title disc; either
+        hit's pairings must carry at least MIN_PAIRED_BYTE_SHARE of the disc's bytes, so the
+        clutter a studio's discs share cannot carry a match (docs/auto-naming-plan.md). Raises
+        CatalogUnavailable when the service could not be reached — never reported as a miss.
         """
         matches = self._fingerprint_matches(disc, fingerprint)
         if not matches:
@@ -247,7 +248,7 @@ class TheDiscDbCatalog:
             if probe:
                 matches = self._ranked_matches(disc, self.find_by_title_sizes(probe))
         if not matches:
-            for attempt in search_attempts(title_query or derive_query(disc)):
+            for attempt in _title_attempts(title_query or derive_query(disc)):
                 matches = self._ranked_matches(disc, self.find_by_title(attempt))
                 if matches:
                     break
@@ -271,8 +272,8 @@ class TheDiscDbCatalog:
     def _ranked_matches(self, disc: DiscFacts, hits: Sequence[DiscDbHit]) -> List[TheDiscDbMatch]:
         """One path's hits as gated, ranked matches: pair the titles, drop the untrusted, best-first.
 
-        Each pairing's weight is our title's recorded size; the sum is the share the size-hit gate
-        measures the hit against.
+        Each pairing's weight is our title's recorded size; the sum is the share the trust gates
+        measure the hit against.
         """
         sizes = {title.scan_local_key: title.size_bytes or 0 for title in disc.titles}
         total_bytes = sum(sizes.values())
@@ -286,7 +287,7 @@ class TheDiscDbCatalog:
             if hit.found_by == FOUND_BY_TITLE_SIZES:
                 trusted = _trusted_size_hit(exact, paired_bytes, total_bytes, title_count)
             elif hit.found_by == FOUND_BY_TITLE:
-                trusted = _trusted_title_hit(len(pairings), title_count)
+                trusted = _trusted_title_hit(len(pairings), paired_bytes, total_bytes, title_count)
             if not trusted:
                 continue
             matches.append(
@@ -448,28 +449,56 @@ def _match_rank(match: TheDiscDbMatch) -> Tuple[bool, int, int, int]:
     )
 
 
+def _title_attempts(query: str) -> Tuple[str, ...]:
+    """The title-search queries for `query`: its raw form first when it carries punctuation,
+    then the cleaned attempts with the tail dropped word by word.
+
+    TheDiscDB's contains filter matches an item's title as one contiguous, case-insensitive
+    substring, so a query carrying a title's own punctuation finds that item — an item titled
+    "Test Movie: Special Edition" answers to the raw query whose words run together past the
+    item's colon that the cleaned form cannot. The cleaned attempts follow for items whose titles
+    stop short of the punctuation or spell it differently. A query already clean — or one that is
+    nothing but punctuation, which yields no attempts at all — is unchanged.
+    """
+    cleaned = search_attempts(query)
+    raw = query.strip()
+    if cleaned and raw and raw != cleaned[0]:
+        return (raw,) + cleaned
+    return cleaned
+
+
 def _trusted_size_hit(exact_hits: int, paired_bytes: int, total_bytes: int, title_count: int) -> bool:
     """A size-only hit needs the pairing floor — ≥2 exact byte-size pairings, or 1 on a
     single-title disc — and the pairings must carry a real share of the disc's bytes.
 
     The share is what a clutter-sized hit fails: a probe size shared with unrelated discs pairs
-    only the disc's small extras, whose bytes are a rounding error against the feature. With no
-    recorded sizes at all, the floor alone decides.
+    only the disc's small extras, whose bytes are a rounding error against the feature.
     """
     if not (exact_hits >= 2 or (exact_hits == 1 and title_count == 1)):
         return False
+    return _carries_a_real_share(paired_bytes, total_bytes)
+
+
+def _trusted_title_hit(pairing_count: int, paired_bytes: int, total_bytes: int, title_count: int) -> bool:
+    """A title-found hit needs ≥2 pairings — on any evidence — or 1 on a single-title disc, and
+    the pairings must carry a real share of the disc's bytes.
+
+    Exact byte size cannot be required: a re-rip's titles differ in size from the disc TheDiscDB
+    recorded, and duration+playlist pairing is what carries it. But the title search matches on the
+    work's name alone, and a studio's warning screens are byte-identical across its discs — pairings
+    of nothing but that clutter pass the counting floor and crown the wrong disc.
+    """
+    if not (pairing_count >= 2 or (pairing_count == 1 and title_count == 1)):
+        return False
+    return _carries_a_real_share(paired_bytes, total_bytes)
+
+
+def _carries_a_real_share(paired_bytes: int, total_bytes: int) -> bool:
+    """Whether the pairings carry at least MIN_PAIRED_BYTE_SHARE of the disc's bytes; with no
+    recorded sizes at all there is no share to measure, and the pairing floor alone decides."""
     if total_bytes <= 0:
         return True
     return paired_bytes >= MIN_PAIRED_BYTE_SHARE * total_bytes
-
-
-def _trusted_title_hit(pairing_count: int, title_count: int) -> bool:
-    """A title-found hit needs ≥2 pairings — on any evidence — or 1 pairing on a single-title disc.
-
-    Exact byte size cannot be required: a re-rip's titles differ in size from the disc TheDiscDB
-    recorded, and duration+playlist pairing is what carries it (docs/auto-naming-plan.md).
-    """
-    return pairing_count >= 2 or (pairing_count == 1 and title_count == 1)
 
 
 def title_size_probe(titles: Sequence[TitleFacts]) -> Tuple[int, ...]:
