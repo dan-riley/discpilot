@@ -1,5 +1,5 @@
 """Tests for the matching funnel: search, format narrowing, release/disc choice, runtime pairing,
-sibling cross-fill with group splitting and rescue, and the TheDiscDB precision layer.
+cross-fill (parts expansion, sibling fills, group splits) with rescue, and the TheDiscDB precision layer.
 
 The matcher codes against catalog.base.CatalogSource, so these tests stand in for the catalog with a
 scripted fake — no network, no httpx. They cover the funnel's decisions (which page, which release,
@@ -46,10 +46,11 @@ from discpilot.matcher import (
 
 
 def _feature(title, runtime=None, feature_type=None, is_play_all=False, children=(), image_count=None,
-             parent_title=None):
+             parent_title=None, runtime_parts=()):
     return Feature(
         title=title,
         runtime_seconds=runtime,
+        runtime_parts_seconds=tuple(runtime_parts),
         feature_type=feature_type,
         image_count=image_count,
         is_play_all=is_play_all,
@@ -998,6 +999,65 @@ class CrossFillTests(unittest.TestCase):
         self.assertEqual(by_key["scan-1:1"].feature.title, "Gallery with Intro")
         self.assertIn("cross-filled", " ".join(by_key["scan-1:1"].evidence))
         self.assertNotIn("split", " ".join(result.evidence))
+
+    def test_a_plus_joined_runtime_expands_into_parts_that_pair(self):
+        # The listing carries the combined entry with no runtime of its own; its "+"-joined parts are
+        # the disc's separate titles, so the entry expands and both scan titles pair at delta 0,
+        # each keeping the entry's full title.
+        disc_1 = _disc_entry(
+            number=1,
+            features=[_feature("Test Movie", 7200), _feature("Gallery with Intro", None, runtime_parts=(300, 180))],
+        )
+        film = _film(releases=[_release(discs=[disc_1])])
+        catalog = _FakeCatalog([_search_result()], {1: film})
+
+        result = match_disc(
+            make_disc(
+                [
+                    make_title(0, "Movie", duration=7200),
+                    make_title(1, "Gallery", duration=300),
+                    make_title(2, "Intro", duration=180),
+                ]
+            ),
+            catalog,
+        )
+
+        by_key = {match.scan_local_key: match for match in result.title_matches}
+        self.assertEqual(by_key["scan-1:1"].feature.title, "Gallery with Intro")
+        self.assertEqual(by_key["scan-1:2"].feature.title, "Gallery with Intro")
+        self.assertEqual(by_key["scan-1:1"].runtime_delta, 0)
+        self.assertEqual(by_key["scan-1:2"].runtime_delta, 0)
+        self.assertIn("part 1 of 2", " ".join(by_key["scan-1:1"].evidence))
+        self.assertIn("part 2 of 2", " ".join(by_key["scan-1:2"].evidence))
+        self.assertIn("combined-runtime feature 'Gallery with Intro' expanded into 2 part(s)", " ".join(result.evidence))
+
+    def test_parts_precede_a_sibling_runtime_for_the_same_entry(self):
+        # A sibling lists the combined title with one runtime, but the entry's own parts are the
+        # more direct evidence: they expand, and no cross-fill is cited.
+        disc_1 = _disc_entry(
+            number=1,
+            features=[_feature("Test Movie", 7200), _feature("Gallery with Intro", None, runtime_parts=(300, 180))],
+        )
+        disc_2 = _disc_entry(number=2, is_film=False, features=[_feature("Gallery with Intro", 480)])
+        film = _film(releases=[_release(discs=[disc_1, disc_2])])
+        catalog = _FakeCatalog([_search_result()], {1: film})
+
+        result = match_disc(
+            make_disc(
+                [
+                    make_title(0, "Movie", duration=7200),
+                    make_title(1, "Gallery", duration=300),
+                    make_title(2, "Intro", duration=180),
+                ]
+            ),
+            catalog,
+        )
+
+        by_key = {match.scan_local_key: match for match in result.title_matches}
+        self.assertEqual(by_key["scan-1:1"].feature.title, "Gallery with Intro")
+        self.assertEqual(by_key["scan-1:2"].feature.title, "Gallery with Intro")
+        self.assertIn("expanded into 2 part(s)", " ".join(result.evidence))
+        self.assertNotIn("cross-filled", " ".join(result.evidence))
 
 
 class SiblingRescueTests(unittest.TestCase):

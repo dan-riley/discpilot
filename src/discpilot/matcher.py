@@ -25,6 +25,11 @@ listing does not already cover by name. The targeted page stays authoritative, a
 overwritten, and siblings that disagree leave the feature unfilled and flagged rather than silently
 merged.
 
+Parts expansion: a "+"-joined runtime — "(2:43 + 18:15)" — names one entry whose parts the disc
+carries as separate titles. Such an entry expands into one feature per part on the listing itself,
+ahead of any sibling fill or split; each part keeps the entry's full title (per-title naming is the
+precision layer's and the review's to settle) and pairs like any other feature.
+
 The matcher codes against catalog.base.CatalogSource and imports neither classification nor naming, so
 the dependency graph stays acyclic — classification and naming both consume what matching produces.
 """
@@ -446,7 +451,9 @@ def _release_contested(
     the review UI keeps offering them so the user resolves the disputed title by hand. The
     per-page pairing already refuses to hand one feature to two titles of one page; this closes
     the same gap across sources and pairings, where a disc carrying two titles of one runtime
-    once had both claim the same feature.
+    once had both claim the same feature. The pieces a "+"-joined runtime expands into share the
+    entry's title, and titles that each hold a distinct feature of that name are separate pieces
+    rather than claimants on one feature, so they never dispute.
 
     A released title whose runtime claim the dispute voided falls back to its chapter count: an
     image-only feature of the chosen disc no other title holds takes the title when the counts
@@ -461,6 +468,15 @@ def _release_contested(
     releases: Dict[str, str] = {}
     for claimants in claims.values():
         if len(claimants) < 2:
+            continue
+        # Separate pieces, not a dispute: every claimant holds its own distinct feature and none is
+        # a TheDiscDB selection, which names the piece without holding a disc feature of its own.
+        held = [match.feature for match in claimants]
+        if (
+            all(feature is not None for feature in held)
+            and len(set(held)) == len(held)
+            and all(match.precision is None for match in claimants)
+        ):
             continue
         winner = min(claimants, key=lambda match: _claim_rank(match, durations))
         winner_label = winner.selected.label if winner.selected is not None else ""
@@ -1213,17 +1229,20 @@ def _titles_name_the_same(one: str, two: str) -> bool:
 def _cross_fill(
     features: Sequence[Feature], siblings: Sequence[_Sibling]
 ) -> Tuple[Tuple[Feature, ...], Dict[int, str], Tuple[str, ...]]:
-    """Give a disc's missing feature runtimes from the siblings that have them.
+    """Give a disc's missing feature runtimes from the listing itself and the siblings that have them.
 
-    Two shapes, in order. A feature a sibling lists under the same name takes that sibling's runtime,
-    filled only when every sibling naming it agrees on one value — siblings that disagree leave it
-    unfilled and are flagged, never averaged or guessed. A feature no sibling names but whose title
-    groups several of theirs ("Photo Gallery with Audio Introduction ..." over a sibling's "Photo
-    Gallery" and "Optional introduction ...") is replaced by those pieces, so the titles the disc
-    really carries can pair. A runtime the page lists itself is never overwritten.
+    Three shapes, in order. A "+"-joined runtime entry expands into one feature per part — the disc
+    carries them as separate titles — each keeping the entry's title, ahead of any sibling shape. A
+    feature a sibling lists under the same name takes that sibling's runtime, filled only when every
+    sibling naming it agrees on one value — siblings that disagree leave it unfilled and are flagged,
+    never averaged or guessed. A feature no sibling names but whose title groups several of theirs
+    ("Photo Gallery with Audio Introduction ..." over a sibling's "Photo Gallery" and "Optional
+    introduction ...") is replaced by those pieces, so the titles the disc really carries can pair.
+    A runtime the page lists itself is never overwritten.
 
-    Returns the enriched features, {feature index: note} for the features that came from a sibling
-    (a filled runtime or a split piece), and the disc-level evidence lines.
+    Returns the enriched features, {feature index: note} for the features whose runtime came from
+    elsewhere — a sibling fill or split piece, or one part of a combined-runtime entry — and the
+    disc-level evidence lines.
     """
     by_identity: Dict[str, List[Tuple[_Sibling, int]]] = {}
     for sibling in siblings:
@@ -1239,6 +1258,16 @@ def _cross_fill(
     for feature in features:
         if feature.runtime_seconds is not None:
             enriched.append(feature)
+            continue
+        if feature.runtime_parts_seconds:
+            part_runtimes = feature.runtime_parts_seconds
+            for number, part_runtime in enumerate(part_runtimes, 1):
+                enriched.append(replace(feature, runtime_seconds=part_runtime))
+                note = "part {:d} of {:d} of a combined-runtime feature".format(number, len(part_runtimes))
+                notes[len(enriched) - 1] = note
+            evidence.append(
+                "combined-runtime feature '{:s}' expanded into {:d} part(s)".format(feature.title, len(part_runtimes))
+            )
             continue
         naming = by_identity.get(_feature_identity(feature.title), [])
         runtimes = {runtime for _, runtime in naming}
@@ -1591,9 +1620,10 @@ def _build_title_matches(
 ) -> Tuple[TitleMatch, ...]:
     """One TitleMatch per title, in title order, from the assignment and the per-title deltas.
 
-    `notes` maps a feature index to the note that the feature came from a sibling disc — a cross-filled
-    runtime or a split piece; a title paired to such a feature carries the note, so the review UI sees
-    the runtime was not the page's own. `chapter_assigned` marks the titles the chapter pass placed on
+    `notes` maps a feature index to the note that the feature's runtime came from elsewhere — a sibling
+    disc (a cross-filled runtime or a split piece) or the entry's own "+"-joined parts; a title paired
+    to such a feature carries the note, so the review UI sees the runtime was not the listing's own.
+    `chapter_assigned` marks the titles the chapter pass placed on
     an image-only feature; those are built from the chapter counts instead of the runtime deltas.
     `swap_notes` marks the titles whose tied chapter placement the neighboring titles' groups
     exchanged; those carry the note in their evidence.

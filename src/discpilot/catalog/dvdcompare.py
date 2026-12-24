@@ -193,7 +193,7 @@ def _cache_version() -> str:
         library_version = _package_version("dvdcompare-scraper")
     except PackageNotFoundError:
         library_version = "unknown"
-    return "dvdcompare-scraper {}|shape-v3".format(library_version)
+    return "dvdcompare-scraper {}|shape-v4".format(library_version)
 
 
 # -- library models to DiscPilot's frozen copies ---------------------------------------------
@@ -259,6 +259,7 @@ def _map_feature(feature: _library_models.Feature, parent: Optional[_library_mod
     return Feature(
         title=_clean(feature.title) or "",
         runtime_seconds=feature.runtime_seconds,
+        runtime_parts_seconds=tuple(feature.runtime_parts_seconds),
         feature_type=_clean(feature.feature_type),
         image_count=_image_count(feature.feature_type),
         year=feature.year,
@@ -349,6 +350,7 @@ def _feature_from_dict(data: Dict[str, Any], parent: Optional[Dict[str, Any]] = 
     return Feature(
         title=_clean(data["title"]) or "",
         runtime_seconds=data.get("runtime_seconds"),
+        runtime_parts_seconds=tuple(data.get("runtime_parts_seconds", ())),
         feature_type=_clean(data.get("feature_type")),
         image_count=_image_count(data.get("feature_type")),
         year=data.get("year"),

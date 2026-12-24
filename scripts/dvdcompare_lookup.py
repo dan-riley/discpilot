@@ -38,7 +38,10 @@ def _format_feature(feature, indent):
     if feature.pointer_fid:
         flags.append("-> fid {:d}".format(feature.pointer_fid))
     suffix = "  [{}]".format(", ".join(flags)) if flags else ""
-    print("{:s}{:s}  {:>9}{}".format(indent, feature.title, _format_duration(feature.runtime_seconds), suffix))
+    duration = _format_duration(feature.runtime_seconds)
+    if feature.runtime_parts_seconds:
+        duration = " + ".join(_format_duration(part) for part in feature.runtime_parts_seconds)
+    print("{:s}{:s}  {:>9}{}".format(indent, feature.title, duration, suffix))
     for child in feature.children:
         _format_feature(child, indent + "    ")
 

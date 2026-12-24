@@ -237,8 +237,9 @@ class GetFilmTests(AdapterTestCase):
 
 
 class FeatureDetailTests(AdapterTestCase):
-    """The two fields the chapter pass and the grouping read: `image_count`, parsed out of the
-    feature_type text, and `parent_title`, the heading a feature is listed under."""
+    """The detail fields the mapping carries: `image_count` parsed out of the feature_type text,
+    `parent_title` the heading a feature is listed under, and `runtime_parts_seconds` the parts
+    of a "+"-joined runtime."""
 
     def _film_with(self, *features):
         return library_models.FilmComparison(
@@ -270,6 +271,19 @@ class FeatureDetailTests(AdapterTestCase):
         self.assertEqual(features[0].image_count, 16)
         self.assertEqual(features[1].image_count, 22)
         self.assertIsNone(features[2].image_count)
+
+    def test_a_plus_joined_runtime_arrives_as_parts(self):
+        film = self._film_with(
+            library_models.Feature(title="Gallery with Audio Introduction", runtime_parts_seconds=[163, 1095]),
+            library_models.Feature(title="Mask Test", runtime_seconds=203),
+        )
+        adapter = self._adapter(_ScriptedLibrary(film=film))
+
+        features = adapter.get_film(900001).releases[0].discs[0].features
+
+        self.assertEqual(features[0].runtime_parts_seconds, (163, 1095))
+        self.assertIsNone(features[0].runtime_seconds)
+        self.assertEqual(features[1].runtime_parts_seconds, ())
 
     def test_a_child_carries_the_heading_it_is_listed_under(self):
         # Timed and play-all headings group too: a piece selected on its own needs the heading's
@@ -442,6 +456,41 @@ class CacheTests(AdapterTestCase):
         self.assertEqual(trailer.parent_title, "Archives")
         self.assertEqual(first, second)
 
+    def test_runtime_parts_survive_the_round_trip(self):
+        film = library_models.FilmComparison(
+            title="Example Film",
+            year=2023,
+            format="Blu-ray",
+            film_id=900001,
+            releases=[
+                library_models.Release(
+                    name="Blu-ray ALL America - Example Studios",
+                    discs=[
+                        library_models.Disc(
+                            number=1, format="Blu-ray", is_film=True, title="Example Film",
+                            features=[
+                                library_models.Feature(
+                                    title="Gallery with Audio Introduction",
+                                    runtime_parts_seconds=[163, 1095],
+                                ),
+                            ],
+                        ),
+                    ],
+                ),
+            ],
+        )
+        script = _ScriptedLibrary(film=film)
+        cache = FileCache(Path(self._tmp.name))
+        adapter = catalog_module.DvdCompareCatalog(cache=cache, min_interval_seconds=0)
+        with patch.object(catalog_module._library, "get_film", script.get_film):
+            first = adapter.get_film(900001)
+            second = adapter.get_film(900001)
+        self.assertEqual(len(script.films), 1)
+        gallery = second.releases[0].discs[0].features[0]
+        self.assertEqual(gallery.runtime_parts_seconds, (163, 1095))
+        self.assertIsNone(gallery.runtime_seconds)
+        self.assertEqual(first, second)
+
     def test_an_entry_from_before_the_fields_rederives_them(self):
         # Entries written before image_count and parent_title existed carry neither key; the loader
         # re-derives them from the feature_type text and the tree rather than refetching.
@@ -480,6 +529,8 @@ class CacheTests(AdapterTestCase):
         features = film.releases[0].discs[0].features
         self.assertEqual(features[0].image_count, 16)
         self.assertIsNone(features[0].parent_title)
+        # An entry written before runtime_parts_seconds existed reads back with empty parts.
+        self.assertEqual(features[0].runtime_parts_seconds, ())
         trailer = features[1].children[0]
         self.assertEqual(trailer.image_count, 22)
         self.assertEqual(trailer.parent_title, "Archives")

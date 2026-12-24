@@ -51,11 +51,14 @@ class Feature:
     with a Play All function — a group heading often carries no runtime of its own. `image_count`
     is the number of images an image-only listing carries
     (storyboards, galleries), parsed from the feature_type text; `parent_title` names the heading
-    a feature is listed under, so a child can be named after its group.
+    a feature is listed under, so a child can be named after its group. A "+"-joined runtime —
+    one entry whose parts the disc carries as separate titles — arrives in `runtime_parts_seconds`,
+    with `runtime_seconds` left `None` then.
     """
 
     title: str
     runtime_seconds: Optional[int] = None
+    runtime_parts_seconds: Tuple[int, ...] = ()
     feature_type: Optional[str] = None
     image_count: Optional[int] = None
     year: Optional[int] = None
