@@ -47,8 +47,9 @@ class Feature:
     """One piece of content listed on a disc — a film, an extra, or a group heading.
 
     `children` carries grouped content (play-all collections, episode groups); `pointer_fid` marks
-    a bonus whose real home is a different film page; `is_play_all` marks a group whose runtime is
-    the sum of its children. `image_count` is the number of images an image-only listing carries
+    a bonus whose real home is a different film page; `is_play_all` marks an item the page flags
+    with a Play All function — a group heading often carries no runtime of its own. `image_count`
+    is the number of images an image-only listing carries
     (storyboards, galleries), parsed from the feature_type text; `parent_title` names the heading
     a feature is listed under, so a child can be named after its group.
     """

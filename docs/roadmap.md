@@ -569,7 +569,12 @@ DiscPilot, so DiscPilot-side grouping can only infer headings from titles and ru
 unnamed features, and image-only pieces share the heading's shape.
 
 A 2026-12-23 page confirmed the gap on a real disc, and the group prefixes a real rip added by
-hand are the grouping believing the dashes would have produced.
+hand are the grouping believing the dashes would have produced. 2026-12-24: implemented in the
+fork — nesting is depth-aware (a dash run's length is the piece's depth; a piece parents under the
+nearest shallower one), so headings of any shape become parents and depth jumps nest correctly.
+Verified against real pages including the 2026-12-23 disc and another page whose depths jump
+1→4→8. DiscPilot is wired to the fork submodule with a cache-shape bump (v3) so stale flat trees are
+discarded; commentary and Easter-egg surfacing wait on gaps one and two.
 
 The fourth is the release header. The parser flattens the whole `<h3>` with `get_text(strip=True)`, which strips
 the space between the studio name and the `<br>`-delimited edition, then removes the year span by string replacement,
