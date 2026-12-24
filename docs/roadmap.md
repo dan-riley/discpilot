@@ -341,6 +341,13 @@ Handle special characters and punctuation in catalog-supplied (DVDCompare) names
 neither break filenames nor read awkwardly. Builds on the punctuation cleaning already in the search
 paths.
 
+A 2026-12-23 rip located the corruption at its source: DVDCompare pages declare iso-8859-1 but carry
+UTF-8 replacement-character bytes (EF BF BD) where apostrophes and dashes belonged, rendering as
+"ï¿½" once decoded — the original characters are unrecoverable. A cleanup heuristic is viable and the
+rip's manual corrections validate it: a replacement between letters becomes an apostrophe (confirmed
+correct); one between words becomes a dash — the original character is unknown (hyphen, en dash, or
+em dash), and the hyphen is the safe filename choice.
+
 #### Smart grouping
 
 Grouping today follows the page's own headings: a feature listed under a heading — timed or
@@ -351,6 +358,10 @@ called, or promoting a recurring authoring-name prefix into a group — so a dis
 nothing under headings still files its extras the way the user shelves them. Design it against the
 decision log's records: the proposals against the user's final names are exactly the material that
 shows which groups a real library wants.
+
+A 2026-12-23 combo rip is concrete material: the group prefixes added by hand there are exactly
+what the parser fix would produce, and its trailers kept bare names because the heading gap blocked
+the TRAILERS classification the "Trailers - " prefix needs.
 
 #### Cut and play-all preferences
 
@@ -365,6 +376,13 @@ release-header and `Notes:` lines do not enter the model today. Surfacing the pl
 through the segment map belongs here too. The behavior is already honest — play-alls and competing
 cuts stay in review, never dropped — so this is preference polish, not correctness (decision
 2026-12-20).
+
+A 2026-12-23 rip refined when a play-all deserves review: only when the segment titles it contains
+are themselves named or matched. Play-alls that matched a page listing by runtime and got named,
+while their segments matched nothing, arrived in review and should have been kept; a play-all whose
+segments all matched correctly stayed review — and stays review once grouped naming names the
+group, because its pieces are all there. The structural path also drops the "the catalog matched
+it to …" evidence line a named match would carry.
 
 #### Default selection and output-name templates
 
@@ -447,6 +465,12 @@ answer for that disc. Whether the sibling rescue survives in demoted form (cross
 as such and ranked below the disc's own) or is dropped for isolation is the question to settle
 against the decision log: its records show which cross-disc matches a rip actually kept.
 
+A 2026-12-23 combo rip shows the mirror case: the 4K page's disc entry carried the Blu-ray's listing
+inline as merged text, which dropped the image counters the Blu-ray's own page carries — storyboard
+and gallery titles surfaced from the merge but could not pair by chapter count. Pointer resolution
+follows only placeholder discs, so an entry carrying both a pointer and its own merged listing never
+reaches the disc's authoritative page.
+
 #### Linking a disc across sessions
 
 Deferred from `auto-naming-plan.md` step 8 (decision 2026-12-20), the plan's last unbuilt step. A
@@ -458,6 +482,11 @@ always able to switch format or release by hand. The deferral rests on the searc
 2026-12-19/20 — the TheDiscDB title search, the tail drop, manual search, punctuation cleaning — which
 already let a combo's second disc find the same film page from its own label; what remains is the tie
 that saves the user a manual search on discs whose labels differ.
+
+A 2026-12-23 combo rip is the scenario in miniature: the Blu-ray was ripped in a later session and
+its main feature deliberately unchecked, the 4K session having already ripped the film. A link that
+recognized the existing rip could pre-uncheck the main feature with an evidence note — today the rip
+record shows the uncheck with no way to tell intent from accident.
 
 #### Fingerprinting ISO images
 
@@ -480,6 +509,14 @@ user-facing decision:
   review UI is where the default and the alternatives are shown.
 
 How this should look in the UI is still open; design it when the review UI is built.
+
+#### Matching disc comment names
+
+Disc-authored names often carry tokens that clue which catalog label they are: an authored segment
+name and the label it matches share distinctive words. Extras pair by runtime today; a token-overlap
+signal between the disc's comment names and the page's labels would confirm runtime guesses or
+create matches runtime alone cannot make — most valuable where a page lists no runtime for a piece
+at all (2026-12-23 rip).
 
 #### TMDb enrichment
 
@@ -524,6 +561,9 @@ already reads those dashes — it only drops them when no heading was recognized
 believing them restores the tree with no content guesswork. The same signal never reaches
 DiscPilot, so DiscPilot-side grouping can only infer headings from titles and runtimes, where menus,
 unnamed features, and image-only pieces share the heading's shape.
+
+A 2026-12-23 page confirmed the gap on a real disc, and the group prefixes a real rip added by
+hand are the grouping believing the dashes would have produced.
 
 The Easter-egg notes item above is the same decision — patch, fork, or upstream PR, eventually.
 
