@@ -144,6 +144,9 @@ class TrackFacts:
     channels: Optional[int] = None
     # The DirectorsComments/AlternateDirectorsComments stream flags; the engine reports these per track.
     commentary: bool = False
+    # The track is the core or derived copy of another one (a DTS core inside a DTS-HD track):
+    # it belongs to its parent and never stands on its own.
+    derived: bool = False
 
 
 @dataclass(frozen=True)
@@ -207,6 +210,7 @@ def _track_facts(track: "ScannedTrack") -> TrackFacts:
         codec=track.codec,
         channels=track.channels,
         commentary=track.commentary,
+        derived=track.derived,
     )
 
 

@@ -15,6 +15,10 @@ title's name). Requests to dvdcompare.net are paced at 3+ seconds and film pages
 on Windows confirms the site is reachable, the funnel narrows to the right page, and runtime pairing
 looks right on a real disc.
 
+The classification's commentary identification runs alongside the match, and the run ends with the
+identifications it landed: which audio track of which title is a commentary, with the catalog's
+label when it has one, and the signal each identification rests on.
+
 The TheDiscDB precision layer runs alongside, and fingerprinting is its primary identification path:
 a 'file:' source carries its own folder and fingerprints it, while any other source fingerprints the
 folder given with --fingerprint ROOT (the disc's mount point on Linux, the drive-letter path on
@@ -36,6 +40,8 @@ from discpilot.catalog.base import CatalogError
 from discpilot.catalog.cache import FileCache, default_cache_dir
 from discpilot.catalog.dvdcompare import DvdCompareCatalog
 from discpilot.catalog.thediscdb import PAIRED_BY_SIZE, TheDiscDbCatalog
+from discpilot.classify import classify_disc
+from discpilot.commentary import identify_commentaries
 from discpilot.discinfo import disc_facts
 from discpilot.engine.adapter import EngineAdapter
 from discpilot.fingerprint import fingerprint_disc
@@ -202,6 +208,16 @@ def main(argv):
         print("evidence:")
         for line in match.evidence:
             print("  - {:s}".format(line))
+
+    identifications = identify_commentaries(facts, match, classify_disc(facts, match))
+    if identifications:
+        print()
+        print("commentary identifications:")
+        for title in facts.titles:
+            for item in identifications.get(title.scan_local_key, ()):
+                print("  title {:d} ({:s}): track {:d} — {:s} [{:s}]".format(
+                    title.make_mkv_number, title.original_name, item.track_number,
+                    item.label or "(unlabelled)", item.basis))
     return 0
 
 

@@ -71,8 +71,8 @@ def _disc_entry(number=1, features=(), is_film=True, format="Blu-ray"):
     return Disc(number=number, format=format, is_film=is_film, title="", features=tuple(features))
 
 
-def _release(name="Blu-ray ALL America - Test", discs=()):
-    return Release(name=name, discs=tuple(discs))
+def _release(name="Blu-ray ALL America - Test", discs=(), year=None):
+    return Release(name=name, discs=tuple(discs), year=year)
 
 
 def _film(film_id=1, title="Test Movie", year=2020, format="Blu-ray", releases=()):
@@ -1989,6 +1989,31 @@ class ManualSelectionTests(unittest.TestCase):
 
         self.assertEqual(result.release.name, "Blu-ray ALL Germany - Test")
         self.assertTrue(any("user chose the release" in line for line in result.evidence))
+
+    def test_two_pressings_sharing_a_release_name_are_told_apart_by_the_year(self):
+        # The page lists a 2013 and a 2022 pressing under one name: the pick's year narrows the
+        # name to that pressing, and the evidence cites which one was chosen.
+        first = _release(
+            name="Blu-ray ALL America - Test", year=2013,
+            discs=[_disc_entry(features=[_feature("Movie", 7200)])],
+        )
+        second = _release(
+            name="Blu-ray ALL America - Test", year=2022,
+            discs=[_disc_entry(features=[_feature("Movie", 7200)])],
+        )
+        film = _film(film_id=1, releases=[first, second])
+        catalog = _FakeCatalog([], {1: film})
+
+        result = match_disc(
+            make_disc([make_title(0, "Movie", duration=7200)]),
+            catalog,
+            selection=MatchSelection(page_id=1, release="Blu-ray ALL America - Test", release_year=2022),
+        )
+
+        self.assertEqual(result.release.year, 2022)
+        self.assertTrue(
+            any("user chose the release: Blu-ray ALL America - Test (2022)" in line for line in result.evidence)
+        )
 
     def test_a_release_the_page_no_longer_lists_falls_back_citing_it(self):
         american = _release(name="Blu-ray ALL America - Test", discs=[_disc_entry(features=[_feature("Movie", 7200)])])

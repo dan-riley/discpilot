@@ -53,7 +53,10 @@ class Feature:
     (storyboards, galleries), parsed from the feature_type text; `parent_title` names the heading
     a feature is listed under, so a child can be named after its group. A "+"-joined runtime —
     one entry whose parts the disc carries as separate titles — arrives in `runtime_parts_seconds`,
-    with `runtime_seconds` left `None` then.
+    with `runtime_seconds` left `None` then. A parenthetical naming an audio commentary —
+    "(with optional commentary by …)" — is an audio fact, not part of the name: the source layer
+    strips it from the title or the feature_type text and carries it in `commentary`, stated as
+    DiscPilot states commentary — leading fillers gone, the phrase starting "Commentary …".
     """
 
     title: str
@@ -65,6 +68,7 @@ class Feature:
     technical_notes: Optional[str] = None
     is_play_all: bool = False
     parent_title: Optional[str] = None
+    commentary: Optional[str] = None
     children: Tuple["Feature", ...] = ()
     pointer_fid: Optional[int] = None
     pointer_url: Optional[str] = None
@@ -79,17 +83,31 @@ class Disc:
     is_film: bool = False
     title: str = ""
     features: Tuple[Feature, ...] = ()
+    # The commentaries this disc's Extras listing states — plus a single-disc release's
+    # "Commentaries:" section entries — in DiscPilot's commentary phrasing; section entries
+    # of a release with several or no discs state no disc and stay on the release.
+    commentaries: Tuple[Feature, ...] = ()
     pointer_fid: Optional[int] = None
     pointer_url: Optional[str] = None
 
 
 @dataclass(frozen=True)
 class Release:
-    """One regional release (e.g. "Blu-ray ALL America - ...") of a film."""
+    """One regional release (e.g. "Blu-ray ALL America - ...") of a film.
+
+    `commentaries` carries the release's stated commentary entries — a release with several or no
+    discs' "Commentaries:" section entries, which state no disc; a single-disc release's section entries
+    and any Extras-stated ones ride the discs (Disc.commentaries) — tracks of the main feature,
+    audio or a text commentary riding a subtitle, never disc titles, each stated in DiscPilot's
+    commentary phrasing — and `sections` the page's other labeled sections ("Soundtrack(s)",
+    "Notes", …) as ordered (label, text) pairs.
+    """
 
     name: str
     year: Optional[int] = None
     discs: Tuple[Disc, ...] = ()
+    commentaries: Tuple[Feature, ...] = ()
+    sections: Tuple[Tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True)

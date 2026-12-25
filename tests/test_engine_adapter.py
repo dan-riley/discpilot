@@ -255,6 +255,11 @@ class EngineAdapterTests(unittest.TestCase):
         self.assertTrue(tracks[0].commentary)
         self.assertTrue(tracks[1].commentary)
         self.assertFalse(tracks[2].commentary)
+        # The info pane's Flags row says what the flags mean; the tree's Type annotation does not —
+        # the stock GUI shows commentary in its info pane only.
+        self.assertIn(("Flags", "Commentary"), tracks[0].details)
+        self.assertIn(("Flags", "Alternate commentary"), tracks[1].details)
+        self.assertNotIn("Commentary", tracks[0].type)
 
     def test_track_label_mirrors_tree_info_without_the_name(self):
         # The engine's TreeInfo is "<codec short> <Name> <language>"; the

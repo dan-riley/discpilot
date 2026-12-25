@@ -162,6 +162,19 @@ enough exact pairings, or one on a single-title disc — and its pairings must
 carry a real share of the disc's bytes, so the clutter a studio's discs share
 cannot carry a match.
 
+**Commentary identification.** A commentary is a track of a title, never a title
+of its own, and a scan rarely says which. Identification is tiered by signal
+strength — the engine's own word, a feature's commentary note plus position,
+catalog entries deconflicted against the page's Soundtrack(s) section, and bare
+two-track shape on an extra. Entries arrive from the library per disc: an
+Extras-listed commentary rides the disc that lists it; a "Commentaries:"
+section's, which states no discs, rides a single-disc release's disc or stands
+on the release itself. Only the ripped disc's entries apply — they pair with
+its unexplained audio leftovers in track order, stereo winning, and a count
+mismatch stands down. A text commentary is a subtitle track: the main feature's
+last English subtitle. The identified track's Name becomes the catalog's label,
+and the selection default keeps it.
+
 ## Main window and workflows
 
 ### Source and idle state

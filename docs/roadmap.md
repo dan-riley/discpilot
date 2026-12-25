@@ -377,11 +377,11 @@ parts above that, disc-dependent, which is why it is a setting. Which cut to pre
 extended, director's, or all — DiscPilot should not silently drop a cut the user wants. The
 work-level edition, which `WorkInfo.edition` does not carry yet: release selection ranks editions by
 their listings' runtimes rather than by name, and the sources to investigate are TheDiscDB's item
-data, TMDb, and dvdcompare-scraper — the last likely needing the scraper's parser fix, since
-release-header and `Notes:` lines do not enter the model today. Surfacing the play-all ↔ piece linkage
-through the segment map belongs here too. The behavior is already honest — play-alls and competing
-cuts stay in review, never dropped — so this is preference polish, not correctness (decision
-2026-12-20).
+data, TMDb, and dvdcompare-scraper — the last's parser fix landed 2026-12-24, so release-header
+editions and `Notes:` lines now enter the model (the parser-gaps entry below). Surfacing the
+play-all ↔ piece linkage through the segment map belongs here too. The behavior is already honest —
+play-alls and competing cuts stay in review, never dropped — so this is preference polish, not
+correctness (decision 2026-12-20).
 
 A 2026-12-23 rip refined when a play-all deserves review: only when the segment titles it contains
 are themselves named or matched. Play-alls that matched a page listing by runtime and got named,
@@ -477,6 +477,8 @@ and gallery titles surfaced from the merge but could not pair by chapter count. 
 follows only placeholder discs, so an entry carrying both a pointer and its own merged listing never
 reaches the disc's authoritative page.
 
+**Done 2026-12-24** — commentary entries for each type of page entry.
+
 #### Linking a disc across sessions
 
 Deferred from `auto-naming-plan.md` step 8 (decision 2026-12-20), the plan's last unbuilt step. A
@@ -540,9 +542,10 @@ on the style record but unused — plus episode runtimes from TMDb for discs no 
 #### Surfacing Easter-egg notes
 
 Easter eggs are content DiscPilot keeps, but DVDCompare pages usually bury them in an `Easter eggs:`
-/ `Notes:` section the scraper does not parse (gaps surveyed in `auto-naming-plan.md`), and whether
-TheDiscDB labels them is unknown. Surfacing them likely means patching or forking `dvdcompare-scraper`
-— a parser decision rather than a classification rule; until then the clutter regex must not guess at
+/ `Notes:` section (gaps surveyed in `auto-naming-plan.md`; the fork parses every labeled section
+since 2026-12-24 — the parser-gaps entry below), and whether TheDiscDB labels them is unknown.
+Carrying the sections through the catalog adapter is done (2026-12-24, same entry); what remains is
+deciding what review and naming do with them. Until then the clutter regex must not guess at
 easter-egg names, and easter-egg titles reach DiscPilot only through whatever a match does name.
 
 #### The scraper's parser gaps
@@ -553,6 +556,12 @@ commentary sitting solely in the standalone `Commentaries:` section is lost — 
 on this. And a multi-runtime entry ("(2:43 + 18:15)") parses to no runtime, leaving its part titles
 unmatched — the fix should expose a parts list, not a sum or a first-part pick. The fix is additive:
 parse every labeled section and expose the `+`-joined runtimes as parts.
+
+2026-12-24: gaps one and two implemented in the fork — every labeled section enters the model
+(`Commentaries:` as its own feature list, the rest as raw text keyed by label), and a `+`-joined
+runtime entry exposes its parts with `runtime_seconds` left `None`. Verified against a
+pre-change baseline over six real pages. DiscPilot is wired with a cache-shape bump, and the
+commentary naming and part-title matching the gaps waited on are built.
 
 The third is heading detection. The parser calls a line a group heading only when it ends with ":" or carries
 "Play All" wording and a runtime inside the same parenthesis. Headings in other forms — a plain "Production",

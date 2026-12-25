@@ -295,7 +295,7 @@ class SelectionComboTests(_WindowHarness):
         self._open_analyzed(match)
         self.assertEqual(self.window.page_combo.currentData(), _COMBINED_ITEM)
         # The release combo stands at the release the analysis settled on.
-        self.assertEqual(self.window.release_combo.currentData(), "Blu-ray ALL Germany - Test")
+        self.assertEqual(self.window.release_combo.currentText(), "Blu-ray ALL Germany - Test")
 
     def test_a_page_pick_stands_at_its_page(self):
         film = _film(8, "Blu-ray ALL America - Test", "Blu-ray ALL Germany - Test")
@@ -413,6 +413,42 @@ class SelectionComboTests(_WindowHarness):
         )
         self.window.release_combo.setCurrentIndex(1)
         self.assertEqual(self.picked, [MatchSelection(page_id=8, release="Blu-ray ALL Germany - Test")])
+
+    def test_pressings_sharing_a_release_name_carry_their_year_and_pick_exactly(self):
+        # A page listing a 2013 and a 2022 pressing under one name: the identical labels carry
+        # their years to tell them apart, and the pick carries the year so the re-match pairs
+        # against that pressing and not the first of the name.
+        disc = Disc(number=1, format="Blu-ray", is_film=True, title="", features=())
+        film = FilmComparison(
+            title="The Example Movie",
+            year=1999,
+            format="Blu-ray",
+            film_id=8,
+            releases=(
+                Release(name="Blu-ray ALL America - Test", year=2013, discs=(disc,)),
+                Release(name="Blu-ray ALL America - Test", year=2022, discs=(disc,)),
+            ),
+        )
+        self._open_analyzed(
+            DiscMatch(
+                query="q",
+                candidates=_candidates(7, 8),
+                film=film,
+                release=film.releases[0],
+                disc=None,
+                title_matches=(),
+                confidence=CONF_MEDIUM,
+                evidence=(),
+            )
+        )
+        self.assertEqual(
+            [self.window.release_combo.itemText(index) for index in (0, 1)],
+            ["Blu-ray ALL America - Test (2013)", "Blu-ray ALL America - Test (2022)"],
+        )
+        self.window.release_combo.setCurrentIndex(1)
+        self.assertEqual(
+            self.picked, [MatchSelection(release="Blu-ray ALL America - Test", release_year=2022)]
+        )
 
     # -- the TheDiscDB entry -------------------------------------------------------------------------
 
@@ -762,7 +798,7 @@ class ReleaseChainTests(_WindowHarness):
         first = self._first_analysis(catalog, _ChainDiscDb(), messages)
         assert first.match is not None
         self.assertEqual(first.match.release.name, self.AMERICAN)
-        self.assertEqual(self.window.release_combo.currentData(), self.AMERICAN)
+        self.assertEqual(self.window.release_combo.currentText(), self.AMERICAN)
 
         self.window.release_combo.setCurrentIndex(1)
         self.assertEqual(self.picked, [MatchSelection(release=self.GERMAN)])
@@ -772,7 +808,7 @@ class ReleaseChainTests(_WindowHarness):
         # The bias lands: the re-run funnel prefers the chosen release, pairs against its listing,
         # and the window stands under it.
         self.assertEqual(second.match.release.name, self.GERMAN)
-        self.assertEqual(self.window.release_combo.currentData(), self.GERMAN)
+        self.assertEqual(self.window.release_combo.currentText(), self.GERMAN)
         self.assertEqual(second.match.title_matches[0].selected.label, "Der Feature")
         self.assertIn("release '{:s}'".format(self.GERMAN), messages[-1])
         # The status line carries the pick too, so the re-match reads as honored without the log.
@@ -793,7 +829,7 @@ class ReleaseChainTests(_WindowHarness):
         second = self._re_match(catalog, _ChainDiscDb(winner), first, self.picked[0], messages, precision=(winner,))
         assert first.match is not None and second.match is not None
         self.assertEqual(second.match.release.name, self.GERMAN)
-        self.assertEqual(self.window.release_combo.currentData(), self.GERMAN)
+        self.assertEqual(self.window.release_combo.currentText(), self.GERMAN)
         self.assertEqual(
             [proposal.display_name for proposal in second.naming.proposals],
             [proposal.display_name for proposal in first.naming.proposals],

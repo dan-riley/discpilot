@@ -67,7 +67,8 @@ FLAG_DERIVED_STREAM = 2048
 FLAG_FORCED_SUBTITLES = 4096
 FLAG_PROFILE_SECONDARY_STREAM = 16384
 # The commentary flags, for the facts model (discinfo.TrackFacts); the stock GUI shows
-# these in its info pane, not as tree annotations, so they stay out of FLAG_LABELS.
+# these in its info pane, not as tree annotations, so they join the info pane's Flags row
+# (COMMENTARY_FLAGS, ahead of the stock-GUI words) and stay out of FLAG_LABELS.
 FLAG_DIRECTORS_COMMENTS = 1
 FLAG_ALTERNATE_DIRECTORS_COMMENTS = 2
 
@@ -77,6 +78,13 @@ FLAG_LABELS = (
     (FLAG_CORE_AUDIO, "Core audio"),
     (FLAG_SECONDARY_AUDIO, "Secondary audio"),
     (FLAG_FORCED_SUBTITLES, "Forced"),
+)
+
+# The commentary flags' words for the info pane's Flags row. The stock GUI's own strings live in
+# its compiled translation table; these say what the flags mean in DiscPilot's terms.
+COMMENTARY_FLAGS = (
+    (FLAG_DIRECTORS_COMMENTS, "Commentary"),
+    (FLAG_ALTERNATE_DIRECTORS_COMMENTS, "Alternate commentary"),
 )
 
 
@@ -144,6 +152,9 @@ class ScannedTrack:
     codec: str = ""
     channels: Optional[int] = None
     commentary: bool = False
+    # The CoreAudio/DerivedStream bits: this track is the core or derived copy of another one (a
+    # DTS core inside a DTS-HD track), so it belongs to its parent, never stands on its own.
+    derived: bool = False
     # Video-track only, like the facts they feed (discinfo.VideoFacts).
     resolution: str = ""
     aspect_ratio: str = ""
@@ -302,7 +313,7 @@ def _track_details(track: "_EngineTrack", flags: int) -> Tuple[Tuple[str, str], 
     for attribute, label in TRACK_DETAIL_ATTRIBUTES:
         if attribute == ATTR_STREAM_FLAGS:
             value = ", ".join(
-                text for bit, text in FLAG_LABELS if flags & bit
+                text for bit, text in COMMENTARY_FLAGS + FLAG_LABELS if flags & bit
             )
         else:
             value = track.info(attribute)
@@ -344,6 +355,7 @@ def _scanned_tracks(tracks: Dict[int, "_EngineTrack"]) -> List[ScannedTrack]:
                 codec=track.info(ATTR_CODEC_SHORT),
                 channels=_count(track.info(ATTR_AUDIO_CHANNELS)),
                 commentary=bool(flags & (FLAG_DIRECTORS_COMMENTS | FLAG_ALTERNATE_DIRECTORS_COMMENTS)),
+                derived=bool(flags & (FLAG_CORE_AUDIO | FLAG_DERIVED_STREAM)),
                 resolution=track.info(ATTR_VIDEO_SIZE),
                 aspect_ratio=track.info(ATTR_VIDEO_ASPECT_RATIO),
                 frame_rate=track.info(ATTR_VIDEO_FRAME_RATE),

@@ -13,11 +13,14 @@ duration heuristic stands only for discs the catalog could not place.
 """
 
 import re
-from dataclasses import dataclass
-from typing import Dict, FrozenSet, List, Optional, Sequence, Tuple
+from dataclasses import dataclass, replace
+from typing import Dict, FrozenSet, List, Optional, Sequence, Tuple, TYPE_CHECKING
 
 from .discinfo import DiscFacts, TitleFacts
 from .matcher import DiscMatch, MatchCandidate, TitleMatch
+
+if TYPE_CHECKING:
+    from .commentary import CommentaryIdentification
 
 # -- categories and selection recommendations ---------------------------------------
 
@@ -103,7 +106,12 @@ class TitleAssessment:
     `selection_recommendation` is keep, skip or review; `evidence` is human-readable strings for
     the review UI; `match_candidates`/`selected_match` carry the catalog's pairing for the title.
     `confidence` is "high" when a TheDiscDB pairing identifies the main feature, "medium" when the
-    duration heuristic chose it, None otherwise.
+    duration heuristic chose it, None otherwise. `commentary` is the matched feature's audio
+    commentary note when the page names one — an audio fact about the title, never part of its
+    name; a play-all's note inherits down to its parts, which play the same commentary track.
+    `commentary_tracks` are the identifications the commentary rules landed on this title
+    (commentary.py): which track is the commentary and with what label — empty when the rules
+    identified none.
     """
 
     scan_local_key: str
@@ -113,6 +121,8 @@ class TitleAssessment:
     confidence: Optional[str] = None
     match_candidates: Tuple[MatchCandidate, ...] = ()
     selected_match: Optional[MatchCandidate] = None
+    commentary: Optional[str] = None
+    commentary_tracks: Tuple["CommentaryIdentification", ...] = ()
 
 
 # -- the structural rules -------------------------------------------------------------------
@@ -351,9 +361,23 @@ def _version_split(features: Dict[int, int], allow_shortest: bool = True) -> Tup
     return main, frozenset(candidates), episode_like
 
 
+def _feature_note(match: Optional[TitleMatch]) -> Optional[str]:
+    """The matched feature's commentary note, when the pairing landed on the piece the selected
+    evidence names: a runtime pairing can swap same-named pieces, and then the note describes
+    the other one — the category rule's own caveat, applied to the note the same way. The note is
+    an audio fact about the pairing whatever classification the title lands on, so every
+    assessment path carries it."""
+    if match is None or match.feature is None:
+        return None
+    if match.selected is not None and match.feature.title.casefold() != match.selected.label.casefold():
+        return None
+    return match.feature.commentary
+
+
 def _assess(index: int, title: TitleFacts, ctx: _Context) -> TitleAssessment:
     match = ctx.matches.get(title.scan_local_key)
     selected = match.selected if match is not None else None
+    commentary = _feature_note(match)
     evidence: List[str] = []
     if selected is not None:
         evidence.append('the catalog matched it to "{:s}"'.format(selected.label))
@@ -442,6 +466,7 @@ def _assess(index: int, title: TitleFacts, ctx: _Context) -> TitleAssessment:
         confidence=confidence,
         match_candidates=match.candidates if match is not None else (),
         selected_match=selected,
+        commentary=commentary,
     )
 
 
@@ -463,6 +488,7 @@ def _assess_structural(index: int, title: TitleFacts, duplicates: Dict[int, Tupl
             evidence=(evidence,),
             match_candidates=candidates,
             selected_match=selected,
+            commentary=_feature_note(match),
         )
     if index in play_alls:
         parts = ", ".join(str(disc.titles[part].make_mkv_number) for part in play_alls[index])
@@ -475,6 +501,7 @@ def _assess_structural(index: int, title: TitleFacts, duplicates: Dict[int, Tupl
             evidence=(evidence,),
             match_candidates=candidates,
             selected_match=selected,
+            commentary=_feature_note(match),
         )
     if index in clutter:
         return TitleAssessment(
@@ -484,6 +511,7 @@ def _assess_structural(index: int, title: TitleFacts, duplicates: Dict[int, Tupl
             evidence=clutter[index],
             match_candidates=candidates,
             selected_match=selected,
+            commentary=_feature_note(match),
         )
     return None
 
@@ -496,9 +524,9 @@ def classify_disc(disc: DiscFacts, match: Optional[DiscMatch] = None) -> Tuple[T
     unnamed — both yield to the identification. Several MainMovie pairings are competing cuts at
     the same runtime: the first in title order stands as the keep and the rest go to review; pairings
     at different runtimes are different cuts and all stand as keeps. The structural rules run
-    first: an identical copy is a
-    duplicate to skip, a title whose runtime is the sum of other titles is a play-all left as an
-    extra for review, and clutter (very short titles, authored clutter names) is skipped among the
+    first: an identical copy is a duplicate to skip, a title whose runtime is the sum of other
+    titles is a play-all left as an extra for review — its page's commentary note inheriting down
+    to its parts — and clutter (very short titles, authored clutter names) is skipped among the
     titles duplicate and play-all left — parts included, the structural rule having already
     considered those content segments. A catalog match then names what it can: a named match keeps
     its extra and gives it the category the page or the pairing names, an unnamed pairing names
@@ -573,4 +601,14 @@ def classify_disc(disc: DiscFacts, match: Optional[DiscMatch] = None) -> Tuple[T
         tm = matches.get(title.scan_local_key)
         structural_assessment = _assess_structural(index, title, duplicates, play_alls, clutter, disc, tm)
         assessments.append(structural_assessment or _assess(index, title, ctx))
+    # The play-all's page note is an audio fact about the playlist and its parts alike — the page
+    # carries no note of its own on the parts, which play the same commentary track — so the note
+    # the play-all's match carries inherits down to every part that has none.
+    for play_all_index, part_indices in play_alls.items():
+        note = _feature_note(matches.get(titles[play_all_index].scan_local_key))
+        if note is None:
+            continue
+        for part in part_indices:
+            if assessments[part].commentary is None:
+                assessments[part] = replace(assessments[part], commentary=note)
     return tuple(assessments)

@@ -23,6 +23,7 @@ from PySide6.QtGui import (
     QCloseEvent,
     QFont,
     QFontMetrics,
+    QIcon,
     QPainter,
 )
 from PySide6.QtWidgets import (
@@ -51,7 +52,7 @@ from PySide6.QtWidgets import (
 
 from discpilot.analysis import DiscAnalysis
 from discpilot.application.worker import CatalogWorker, EngineWorker, RipRequest
-from discpilot.catalog.base import SearchResult
+from discpilot.catalog.base import Release, SearchResult
 from discpilot.catalog.thediscdb import TheDiscDbMatch
 from discpilot.classify import (
     BEHIND_THE_SCENES,
@@ -70,7 +71,8 @@ from discpilot.classify import (
     TitleAssessment,
 )
 from discpilot.decision_log import RipRow, RipTrackRow, append_record, build_rip_record, find_rip_record, log_path_for
-from discpilot.matcher import MatchCandidate, MatchSelection, SOURCE_DVDIGNORE, first_title
+from discpilot.discinfo import TitleFacts
+from discpilot.matcher import DiscMatch, MatchCandidate, MatchSelection, SOURCE_DVDIGNORE, first_title
 from discpilot.naming import (
     DiscNaming,
     NameProposal,
@@ -188,9 +190,11 @@ def _selection_from_record(record: Dict[str, Any]) -> MatchSelection:
     pick = record.get("pick")
     if not isinstance(pick, dict):
         return MatchSelection()
+    year = pick.get("release_year")
     return MatchSelection(
         page_id=pick.get("page_id"),
         release=pick.get("release") or None,
+        release_year=year if isinstance(year, int) else None,
         thediscdb=bool(pick.get("thediscdb")),
     )
 
@@ -657,6 +661,7 @@ _PANE_FIELD_ORDER = (
     "Classification",
     "Comment",
     "Matches",
+    "Commentary",
     "Filename",
     "Output path",
 )
@@ -751,10 +756,119 @@ def _analysis_pairs(
         entries = _match_entries(assessment)
         if entries:
             pairs.append(("Matches", "\n".join(line for line, _tip in entries)))
+        if assessment.commentary:
+            # The text alone: which track carries the commentary is the tree's business now — the
+            # identified track carries its label as the track Name.
+            pairs.append(("Commentary", assessment.commentary))
     if proposal is not None:
         if proposal.filename_stem:
             pairs.append(("Filename", proposal.filename_stem + ".mkv"))
     return tuple(pairs)
+
+
+def _release_audio_pairs(match: Optional[DiscMatch]) -> Tuple[Tuple[str, str], ...]:
+    """The chosen release's commentary entries as a pane row, scoped to the ripped disc: the
+    section's entries plus the matched disc's own, never a sibling disc's. A commentary is an
+    audio track of the main feature's title, not a separate disc title, so it rides the main
+    feature's rows; the Soundtrack(s) section stays model data for the deconfliction, never a
+    pane row."""
+    if match is None:
+        return ()
+    sources = (
+        match.release.commentaries if match.release is not None else (),
+        match.disc.commentaries if match.disc is not None else (),
+    )
+    commentaries = [feature.title for entries in sources for feature in entries if feature.title]
+    if not commentaries:
+        return ()
+    return (("Commentary", "; ".join(commentaries)),)
+
+
+def _with_release_audio(
+    pairs: Tuple[Tuple[str, str], ...], release_pairs: Tuple[Tuple[str, str], ...]
+) -> Tuple[Tuple[str, str], ...]:
+    """The title's own pane rows with the release's audio facts appended; a field both carry — a
+    feature's own commentary note beside the release's commentary entries — joins them."""
+    if not release_pairs:
+        return pairs
+    values = dict(pairs)
+    for field, value in release_pairs:
+        values[field] = "{}; {}".format(values[field], value) if field in values else value
+    return tuple(values.items())
+
+
+# The title row's tooltip base: the Name-writing note the indicator appends to.
+_TITLE_NAME_TOOLTIP = "This name is written as the title metadata; DiscPilot also derives an output filename from it."
+
+
+def _audio_indicator(title: TitleFacts, assessment: TitleAssessment) -> int:
+    """The English audio track count that earns an extra title the indicator, 0 when it does not:
+    two or more English audio tracks means a commentary candidate or duplicates worth a look. The
+    main feature and the structural skips are out — features almost all carry several tracks, and
+    duplicates and clutter take no selection defaults. A derived core is a copy of its parent
+    track, not a track of its own, and does not count."""
+    if assessment.classification in (MAIN_FEATURE, DUPLICATE, CLUTTER):
+        return 0
+    count = sum(
+        1
+        for track in title.audio_tracks
+        if not track.derived and track.language.strip().casefold() == "english"
+    )
+    return count if count >= 2 else 0
+
+
+def _apply_audio_defaults(item: QTreeWidgetItem, assessment: TitleAssessment, title: TitleFacts) -> None:
+    """What the analysis leaves on a title's rows: the audio indicator (icon and tooltip) on the
+    title row when an extra carries two or more English audio tracks; the identified commentary
+    tracks' catalog labels as their track Names — the engine's generic name notwithstanding; and,
+    on an indicated extra, the first audio track plus any identified commentary as the only
+    checked audio, the rest being duplicate junk. The engine's name stays in the row's data, the
+    baseline comparisons and tooltips read."""
+    count = _audio_indicator(title, assessment)
+    if count:
+        item.setIcon(0, kind_icon("Audio"))
+        item.setToolTip(
+            0, "{} {:d} English audio tracks — expand to look further.".format(_TITLE_NAME_TOOLTIP, count)
+        )
+    else:
+        item.setIcon(0, QIcon())
+        item.setToolTip(0, _TITLE_NAME_TOOLTIP)
+    # The track Names stand at the engine's again before the labels land: a re-render under another
+    # analysis must not leave a previous identification's label on a track that lost it, and a fresh
+    # analysis stands at a fresh review session, so no edit of the rows survives to weigh against it.
+    for descendant in _all_descendants(item):
+        if descendant.data(0, Qt.ItemDataRole.UserRole + 1) is not None:
+            descendant.setText(1, str(descendant.data(0, Qt.ItemDataRole.UserRole + 4) or ""))
+    identified = {ident.track_number for ident in assessment.commentary_tracks if not ident.text}
+    labels = {ident.track_number: ident.label for ident in assessment.commentary_tracks if ident.label}
+    audio_rows: List[QTreeWidgetItem] = []
+    subtitle_rows: List[QTreeWidgetItem] = []
+    for index in range(item.childCount()):
+        child = item.child(index)
+        if child is None:
+            continue
+        kind = str(child.data(0, _TRACK_KIND_ROLE) or "")
+        if kind == "Audio":
+            audio_rows.append(child)
+        elif kind.casefold().startswith("subtitle"):
+            subtitle_rows.append(child)
+    for position, row in enumerate(audio_rows):
+        number = row.data(0, Qt.ItemDataRole.UserRole + 1)
+        if labels.get(number):
+            row.setText(1, labels[number])
+        if count:
+            keep = position == 0 or number in identified
+            row.setCheckState(0, Qt.CheckState.Checked if keep else Qt.CheckState.Unchecked)
+            if not keep:
+                # A derived stream separated from its parent track would make no sense in the rip.
+                for descendant in _all_descendants(row):
+                    descendant.setCheckState(0, Qt.CheckState.Unchecked)
+    # A text commentary rides a subtitle track: its label lands on that row's Name like an audio
+    # commentary's does. The check states stand — the other subtitles are real subtitles.
+    for row in subtitle_rows:
+        number = row.data(0, Qt.ItemDataRole.UserRole + 1)
+        if labels.get(number):
+            row.setText(1, labels[number])
 
 
 def _all_descendants(item: QTreeWidgetItem):
@@ -962,12 +1076,16 @@ class MainWindow(QMainWindow):
         movie_row.addWidget(self.page_combo, 1)
         self.release_combo = QComboBox()
         self.release_combo.setToolTip(
-            "The release on the film page the titles paired against; pick another to re-match against it."
+            "The release on the film page the titles paired against; pick another to re-match against it. "
+            "Pressings sharing a release name carry their year to tell them apart."
         )
         self.release_combo.setFixedWidth(_RELEASE_COMBO_WIDTH)
         self.release_combo.currentIndexChanged.connect(self._release_chosen)
         self.release_combo.setVisible(False)
         movie_row.addWidget(self.release_combo)
+        # The combo's items stand at positions into this list: two pressings can share a name, and
+        # the name alone cannot say which one the pick meant.
+        self._release_options: Tuple[Release, ...] = ()
         # The manual search: the Movie field's text goes to DVDCompare as a fresh search, and the
         # disc re-matches against the results. The scan's titles ride along and a TheDiscDB hit the
         # scan found is reused as-is; a search with no hit re-runs the TheDiscDB lookup, so the
@@ -1615,10 +1733,7 @@ class MainWindow(QMainWindow):
             )
             item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsEditable)
             item.setCheckState(0, Qt.CheckState.Checked if title.selected else Qt.CheckState.Unchecked)
-            item.setToolTip(
-                0,
-                "This name is written as the title metadata; DiscPilot also derives an output filename from it.",
-            )
+            item.setToolTip(0, _TITLE_NAME_TOOLTIP)
             # Track rows nest like the stock GUI: a derived stream (a DTS core inside a DTS-HD track, for
             # example) becomes a child of its parent track instead of a sibling.
             track_items: Dict[int, QTreeWidgetItem] = {}
@@ -1731,7 +1846,9 @@ class MainWindow(QMainWindow):
         the verdict visible. Titles
         are matched by their MakeMKV number, which is what the rows carry; the analysis keys its
         titles by a scan id of its own that the pane never sees. A rescan rebuilds the rows and so
-        drops the old analysis with them.
+        drops the old analysis with them. The rows' audio follows the commentary identification:
+        the identified track carries its label as the track Name, and an extra with two or more
+        English audio tracks arrives with the indicator and its first-track selection defaults.
         """
         # The analysis's catalog lookups are over: the busy bar stands down — unless an engine
         # operation owns it, a rip's progress riding on through the render.
@@ -1743,6 +1860,7 @@ class MainWindow(QMainWindow):
             self._precision = analysis.match.precision
         self._populate_selection_combos(analysis)
         keys = {title.make_mkv_number: title.scan_local_key for title in analysis.facts.titles}
+        facts_by_key = {title.scan_local_key: title for title in analysis.facts.titles}
         assessments = {assessment.scan_local_key: assessment for assessment in analysis.assessments}
         # Settings changed while the scan ran leave the analysis under the old style: the rows
         # stand under the current one.
@@ -1772,6 +1890,9 @@ class MainWindow(QMainWindow):
         self.movie_edit.setText(seed)
         self._rendered_movie = self.movie_edit.text().strip()
         self.movie_edit.setEnabled(True)
+        # The chosen release's commentary entries ride the main feature's rows: a commentary is an
+        # audio track of that title, not a disc title of its own.
+        release_pairs = _release_audio_pairs(analysis.match)
         classified = 0
         self._applying_analysis = True
         try:
@@ -1782,10 +1903,15 @@ class MainWindow(QMainWindow):
                 key = keys.get(item.data(0, Qt.ItemDataRole.UserRole))
                 if key is None:
                     continue
-                item.setData(0, _ANALYSIS_ROLE, _analysis_pairs(assessments.get(key), proposals.get(key)))
-                item.setData(0, _REVIEW_KEY_ROLE, key)
-                item.setData(0, _MATCH_LABELS_ROLE, _candidate_labels(assessments.get(key), naming.style))
                 assessment = assessments.get(key)
+                pairs = _analysis_pairs(assessment, proposals.get(key))
+                # The release's commentary entries ride the main feature's rows; which track carries
+                # the commentary is the tree's business — the track Name and the audio defaults.
+                if assessment is not None and assessment.classification == MAIN_FEATURE:
+                    pairs = _with_release_audio(pairs, release_pairs)
+                item.setData(0, _ANALYSIS_ROLE, pairs)
+                item.setData(0, _REVIEW_KEY_ROLE, key)
+                item.setData(0, _MATCH_LABELS_ROLE, _candidate_labels(assessment, naming.style))
                 # The row's look follows the assessment: the verdict tints the row (the checked state
                 # strengthens the tint), and a title the catalog named nothing paints its text dimmed.
                 item.setData(
@@ -1798,6 +1924,9 @@ class MainWindow(QMainWindow):
                     # too, the row tint making both verdicts visible without a check.
                     checked = assessment.selection_recommendation == KEEP
                     item.setCheckState(0, Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked)
+                    title_facts = facts_by_key.get(key)
+                    if title_facts is not None:
+                        _apply_audio_defaults(item, assessment, title_facts)
                 proposal = proposals.get(key)
                 if proposal is not None:
                     item.setText(0, proposal.display_name)
@@ -1969,9 +2098,16 @@ class MainWindow(QMainWindow):
             self.page_combo.setVisible(bool(precision_title) or bool(candidates))
 
             self.release_combo.clear()
-            for release in releases:
-                self.release_combo.addItem(release.name, release.name)
-            chosen = self.release_combo.findData(matched_release)
+            self._release_options = tuple(releases)
+            names = [release.name for release in releases]
+            for position, release in enumerate(releases):
+                # Two pressings can share a release name — a page listing a 2013 and a 2022
+                # pressing under one title — and the year tells the identical labels apart.
+                label = release.name
+                if names.count(release.name) > 1 and release.year:
+                    label += " ({:d})".format(release.year)
+                self.release_combo.addItem(label, position)
+            chosen = names.index(matched_release) if matched_release in names else -1
             self.release_combo.setCurrentIndex(chosen if chosen >= 0 else 0)
             self.release_combo.setVisible(len(releases) > 1)
         finally:
@@ -1991,6 +2127,7 @@ class MainWindow(QMainWindow):
 
     def _clear_selection_combos(self) -> None:
         self._pick = None
+        self._release_options = ()
         self._applying_selection = True
         try:
             self.page_combo.clear()
@@ -2020,14 +2157,15 @@ class MainWindow(QMainWindow):
         match's release choice; on a film page it re-pairs against that release alone."""
         if self._applying_selection or index < 0:
             return
-        release = self.release_combo.itemData(index)
-        if release is None:
+        position = self.release_combo.itemData(index)
+        if not isinstance(position, int) or position >= len(self._release_options):
             return
+        release = self._release_options[position]
         data = self.page_combo.currentData()
         if data == _COMBINED_ITEM:
-            self._select_version(MatchSelection(release=str(release)))
+            self._select_version(MatchSelection(release=release.name, release_year=release.year))
         elif isinstance(data, int):
-            self._select_version(MatchSelection(page_id=data, release=str(release)))
+            self._select_version(MatchSelection(page_id=data, release=release.name, release_year=release.year))
 
     def _select_version(self, selection: MatchSelection) -> None:
         """Show the version the user picked. One already computed — the combined match, the
@@ -2683,10 +2821,7 @@ class MainWindow(QMainWindow):
                 except ValueError:
                     item.setToolTip(0, "Enter a non-empty title name to generate a filename.")
                 else:
-                    item.setToolTip(
-                        0,
-                        "This name is written as the title metadata; DiscPilot also derives an output filename from it.",
-                    )
+                    item.setToolTip(0, _TITLE_NAME_TOOLTIP)
                 # A renamed title reads as identified: the dim lifts with the new name. The analysis's
                 # own proposed names never lift it — only an edit outside the analysis does.
                 if not self._applying_analysis and item.data(0, _UNIDENTIFIED_ROLE):

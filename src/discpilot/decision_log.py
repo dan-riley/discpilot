@@ -251,7 +251,12 @@ def _pick_dict(pick: Optional[MatchSelection]) -> Optional[Dict[str, Any]]:
     """The user's re-match pick, or None when the scan never left the combined default."""
     if pick is None:
         return None
-    return {"page_id": pick.page_id, "release": pick.release, "thediscdb": pick.thediscdb}
+    return {
+        "page_id": pick.page_id,
+        "release": pick.release,
+        "release_year": pick.release_year,
+        "thediscdb": pick.thediscdb,
+    }
 
 
 def _match_dict(match: Any, precision: Optional["TheDiscDbMatch"]) -> Optional[Dict[str, Any]]:

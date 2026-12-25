@@ -197,13 +197,16 @@ class MatchSelection:
     and the precision layer does not ride on top: the page's own pairing stands alone so the raw
     source result can be compared against the combined match. `release` is a release name — on a
     pinned page it skips the American-first preference; with no page it biases the combined
-    match's release choice instead, the ranking still deciding per title. `thediscdb` matches on
-    the TheDiscDB pairing alone — no film page at all — for discs TheDiscDB knows exactly and the
-    pages do not serve. All exist so the review UI can correct a wrong automatic choice
+    match's release choice instead, the ranking still deciding per title. `release_year` tells two
+    pressings sharing a release name apart, the year narrowing the name to one pressing.
+    `thediscdb` matches on the TheDiscDB pairing alone — no film page at all — for discs TheDiscDB
+    knows exactly and the pages do not serve. All exist so the review UI can correct a wrong
+    automatic choice
     """
 
     page_id: Optional[int] = None
     release: Optional[str] = None
+    release_year: Optional[int] = None
     thediscdb: bool = False
 
 
@@ -349,8 +352,10 @@ def _match_via_catalog(
     ranked = _rank_candidates(results, disc_format, search_query, work=work)
 
     preferred = selection.release if selection is not None else None
+    preferred_year = selection.release_year if selection is not None else None
     outcome, failure = _pair_best_page(
-        disc, catalog, ranked, work, preferred_release=preferred, disc_format=disc_format, report=report
+        disc, catalog, ranked, work, preferred_release=preferred,
+        preferred_year=preferred_year, disc_format=disc_format, report=report
     )
     if outcome is None:
         return _none_match(disc, searched, ranked, failure)
@@ -864,6 +869,7 @@ def _pair_best_page(
     ranked: Sequence[SearchResult],
     work: Optional[DiscDbItem],
     preferred_release: Optional[str] = None,
+    preferred_year: Optional[int] = None,
     disc_format: Optional[str] = None,
     report: Optional[Callable[[str], None]] = None,
 ) -> Tuple[Optional[_PageOutcome], Tuple[str, ...]]:
@@ -905,7 +911,7 @@ def _pair_best_page(
         except CatalogMiss:
             evidence.append("candidate page {} no longer exists; trying the next".format(result.film_id))
             continue
-        pool, basis = _release_candidates(film, preferred_release)
+        pool, basis = _release_candidates(film, preferred_release, preferred_year)
         outcome = _pair_best_release(disc, film, pool, basis, longest_key)
         outcome = replace(
             outcome,
@@ -969,7 +975,7 @@ def _match_pinned(
         film = catalog.get_film(page_id)
     except CatalogMiss:
         return _none_match(disc, query, candidates, ("the chosen film page {:d} no longer exists".format(page_id),))
-    pool, basis = _release_candidates(film, preferred=selection.release)
+    pool, basis = _release_candidates(film, preferred=selection.release, preferred_year=selection.release_year)
     outcome = _pair_best_release(disc, film, pool, basis, _longest_key(disc))
     confidence = _disc_confidence(_resolve_disc_format(disc, None), film, outcome.title_matches)
     chosen = "user chose film page {:d} ({:s})".format(film.film_id or page_id, film.title)
@@ -1014,19 +1020,23 @@ def _longest_key(disc: DiscFacts) -> Optional[str]:
 
 
 def _release_candidates(
-    film: FilmComparison, preferred: Optional[str] = None
+    film: FilmComparison, preferred: Optional[str] = None, preferred_year: Optional[int] = None
 ) -> Tuple[Tuple[Optional[Release], ...], Tuple[str, ...]]:
     """The releases the pairing is tried against, in page order: the user's pick when the page lists
     it, else the page's American releases, else every release. A single candidate is cited here;
     several are ranked by the pairing they place. A preferred name the page no longer lists falls
-    back to that pool, cited in the evidence rather than silently dropped."""
+    back to that pool, cited in the evidence rather than silently dropped. Two pressings can share
+    a name — the year narrows the pick to the one pressing when it is given."""
     releases = film.releases
     if not releases:
         return (None,), ("the film page lists no releases",)
     if preferred:
-        for release in releases:
-            if release.name.casefold() == preferred.casefold():
-                return (release,), ("user chose the release: {:s}".format(release.name),)
+        named = [release for release in releases if release.name.casefold() == preferred.casefold()]
+        if named:
+            exact = [release for release in named if preferred_year is not None and release.year == preferred_year]
+            chosen = (exact or named)[0]
+            cited = chosen.name + (" ({:d})".format(chosen.year) if chosen.year else "")
+            return (chosen,), ("user chose the release: {:s}".format(cited),)
         american = [release for release in releases if _PREFERRED_RELEASE_WORD in release.name.casefold()]
         pool = tuple(american or releases)
         return pool, (

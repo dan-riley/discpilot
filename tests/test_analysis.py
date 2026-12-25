@@ -11,7 +11,8 @@ import unittest
 from dataclasses import replace
 from typing import List, Optional, Tuple
 
-from discpilot.analysis import DEFAULT_STYLE, DiscAnalysis, analyze_disc
+from builders import make_disc, make_title
+from discpilot.analysis import DEFAULT_STYLE, DiscAnalysis, _attach_commentaries, analyze_disc
 from discpilot.catalog.base import (
     CatalogMiss,
     CatalogUnavailable,
@@ -32,7 +33,9 @@ from discpilot.catalog.thediscdb import (
     TheDiscDbMatch,
     TitlePairing,
 )
-from discpilot.classify import BEHIND_THE_SCENES, MAIN_FEATURE
+from discpilot.classify import BEHIND_THE_SCENES, EXTRA, KEEP, MAIN_FEATURE, REVIEW, TitleAssessment
+from discpilot.commentary import BASIS_SHAPE, CommentaryIdentification
+from discpilot.discinfo import TrackFacts
 from discpilot.engine.adapter import ScannedTitle, ScannedTrack
 from discpilot.matcher import CONF_HIGH, CONF_MEDIUM, SOURCE_DVDIGNORE, SOURCE_THEDISCDB, MatchSelection
 
@@ -481,6 +484,27 @@ class AnalyzeDiscTests(unittest.TestCase):
         self.assertIsNone(analysis.match.film)
         self.assertIs(analysis.match.precision, winner)
         self.assertEqual(analysis.match.confidence, CONF_HIGH)
+
+
+class CommentaryAttachmentTests(unittest.TestCase):
+    def test_the_analysis_attaches_the_identifications_to_the_assessments(self):
+        # The rules run on the classification's output whatever the match brought: with no catalog
+        # the two-track shape still identifies the extra's commentary, unlabeled.
+        facts = make_disc(
+            [
+                make_title(0, "Movie", duration=7200, audio_tracks=(TrackFacts(1, "Audio"),)),
+                make_title(1, "Scenes", audio_tracks=(TrackFacts(1, "Audio"), TrackFacts(2, "Audio"))),
+            ]
+        )
+        assessments = (
+            TitleAssessment("scan-1:0", MAIN_FEATURE, KEEP),
+            TitleAssessment("scan-1:1", EXTRA, REVIEW),
+        )
+        attached = _attach_commentaries(facts, None, assessments)
+        self.assertEqual(attached[0].commentary_tracks, ())
+        self.assertEqual(
+            attached[1].commentary_tracks, (CommentaryIdentification(2, None, BASIS_SHAPE),)
+        )
 
 
 def _discdb_row(index, description):

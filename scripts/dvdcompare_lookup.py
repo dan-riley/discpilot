@@ -35,6 +35,8 @@ def _format_feature(feature, indent):
         flags.append("play-all")
     if feature.feature_type:
         flags.append(feature.feature_type)
+    if feature.commentary:
+        flags.append("commentary: {:s}".format(feature.commentary))
     if feature.pointer_fid:
         flags.append("-> fid {:d}".format(feature.pointer_fid))
     suffix = "  [{}]".format(", ".join(flags)) if flags else ""
@@ -53,11 +55,17 @@ def _print_film(film):
         print("  imdb: {}".format(film.imdb_id))
     for release in film.releases:
         print("  release: {} [{}]".format(release.name, release.year if release.year is not None else "????"))
+        for commentary in release.commentaries:
+            print("    commentary: {:s}".format(commentary.title))
+        for label, text in release.sections:
+            print("    {:s}: {:s}".format(label, text.replace("\n", " | ")))
         for disc in release.discs:
             film_marker = " [film]" if disc.is_film else ""
             print("    disc {} ({}){:s}".format(disc.number, disc.format, film_marker))
             for feature in disc.features:
                 _format_feature(feature, "      ")
+            for commentary in disc.commentaries:
+                print("      commentary: {:s}".format(commentary.title))
 
 
 def main(argv):

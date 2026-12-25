@@ -238,8 +238,9 @@ class GetFilmTests(AdapterTestCase):
 
 class FeatureDetailTests(AdapterTestCase):
     """The detail fields the mapping carries: `image_count` parsed out of the feature_type text,
-    `parent_title` the heading a feature is listed under, and `runtime_parts_seconds` the parts
-    of a "+"-joined runtime."""
+    `parent_title` the heading a feature is listed under, `runtime_parts_seconds` the parts
+    of a "+"-joined runtime, and `commentary` the audio note stripped out of a title and stated
+    as DiscPilot states it."""
 
     def _film_with(self, *features):
         return library_models.FilmComparison(
@@ -285,6 +286,71 @@ class FeatureDetailTests(AdapterTestCase):
         self.assertIsNone(features[0].runtime_seconds)
         self.assertEqual(features[1].runtime_parts_seconds, ())
 
+    def test_a_commentary_parenthetical_leaves_the_title_and_rides_in_commentary(self):
+        # The pages run the note in the title or append it to the feature_type text; naming wants
+        # the bare name and the commentary matching reads the note. The word must sit inside the
+        # parentheses: a parenthetical about something else stays where it is.
+        film = self._film_with(
+            library_models.Feature(title="Interview (with optional commentary by Casey Mercer)", runtime_seconds=203),
+            library_models.Feature(
+                title="Alternate Scenes (with commentary by director Casey Mercer on 10 scenes)",
+                runtime_seconds=1399,
+            ),
+            library_models.Feature(
+                title="Making Of", feature_type="featurette (with optional Mercer commentary)", runtime_seconds=327
+            ),
+            library_models.Feature(
+                title="Screen Tests", feature_type="(with optional Mercer commentary)", runtime_seconds=624
+            ),
+            library_models.Feature(title="Finale (on both Theatrical and Extended Versions)", runtime_seconds=1785),
+            library_models.Feature(
+                title="Archives (with optional commentary by Casey Mercer)",
+                children=[library_models.Feature(title="Teaser Trailer", runtime_seconds=101)],
+            ),
+        )
+        adapter = self._adapter(_ScriptedLibrary(film=film))
+
+        features = adapter.get_film(900001).releases[0].discs[0].features
+
+        self.assertEqual(features[0].title, "Interview")
+        self.assertEqual(features[0].commentary, "Commentary by Casey Mercer")
+        self.assertEqual(features[1].title, "Alternate Scenes")
+        self.assertEqual(features[1].commentary, "Commentary by director Casey Mercer on 10 scenes")
+        self.assertEqual(features[2].title, "Making Of")
+        self.assertEqual(features[2].feature_type, "featurette")
+        # The fillers do not run straight into the word here: the note loses them and stands as
+        # the rest reads.
+        self.assertEqual(features[2].commentary, "Mercer commentary")
+        self.assertEqual(features[3].title, "Screen Tests")
+        self.assertIsNone(features[3].feature_type)
+        self.assertEqual(features[3].commentary, "Mercer commentary")
+        self.assertEqual(features[4].title, "Finale (on both Theatrical and Extended Versions)")
+        self.assertIsNone(features[4].commentary)
+        # A heading's note strips from the heading too, so the pieces' parent_title matches it.
+        self.assertEqual(features[5].title, "Archives")
+        self.assertEqual(features[5].children[0].parent_title, "Archives")
+
+    def test_commentary_phrasing_loses_its_leading_fillers(self):
+        # "Audio", "with" and "optional" say nothing the word "commentary" does not: a note's
+        # leading filler run goes and the phrase starts "Commentary". A disc feature's own title
+        # is never restated — only commentary text is.
+        film = self._film_with(
+            library_models.Feature(title="Interview", feature_type="(optional audio commentary by Casey Mercer)"),
+            library_models.Feature(title="Q&A", feature_type="(audio commentary by Casey Mercer)"),
+            library_models.Feature(title="Intro", feature_type="(Commentary by Casey Mercer)"),
+            library_models.Feature(title="Audio commentary by Casey Mercer", runtime_seconds=60),
+        )
+        adapter = self._adapter(_ScriptedLibrary(film=film))
+
+        features = adapter.get_film(900001).releases[0].discs[0].features
+
+        self.assertEqual(features[0].commentary, "Commentary by Casey Mercer")
+        self.assertEqual(features[1].commentary, "Commentary by Casey Mercer")
+        self.assertEqual(features[2].commentary, "Commentary by Casey Mercer")
+        # The disc lists the commentary itself as a title: carried faithfully, not restated.
+        self.assertEqual(features[3].title, "Audio commentary by Casey Mercer")
+        self.assertIsNone(features[3].commentary)
+
     def test_a_child_carries_the_heading_it_is_listed_under(self):
         # Timed and play-all headings group too: a piece selected on its own needs the heading's
         # name to say what group it belongs to ("Deleted Scenes - Deleted scene #1").
@@ -314,6 +380,63 @@ class FeatureDetailTests(AdapterTestCase):
         self.assertEqual(features[2].children[0].parent_title, "Deleted Scenes")
         # The heading itself carries no parent of its own at the top level.
         self.assertIsNone(features[0].parent_title)
+
+
+class ReleaseSectionTests(AdapterTestCase):
+    """The release-level data: the standalone "Commentaries:" entries as features, and the page's
+    other labeled sections as ordered (label, text) pairs — the soundtrack list among them."""
+
+    def test_commentaries_and_sections_arrive_on_the_release(self):
+        film = library_models.FilmComparison(
+            title="Example Film",
+            year=2023,
+            format="Blu-ray",
+            film_id=900001,
+            releases=[
+                library_models.Release(
+                    name="Blu-ray ALL America - Example Studios",
+                    year=2023,
+                    discs=[
+                        library_models.Disc(
+                            number=1, format="Blu-ray", is_film=True, title="Example Film",
+                            features=[library_models.Feature(title="Example Film", runtime_seconds=7200)],
+                            commentaries=[library_models.Feature(title="Audio commentary by composer Robin Vale")],
+                        ),
+                    ],
+                    commentaries=[
+                        library_models.Feature(title="Audio commentary by director Casey Mercer"),
+                        library_models.Feature(title="Audio commentary by the cast (on the Extended Version)"),
+                    ],
+                    sections={
+                        "Subtitles": "English\nSpanish",
+                        "Soundtrack(s)": "English DTS-HD Master Audio 5.1\nGerman Dolby Digital 5.1",
+                    },
+                ),
+            ],
+        )
+        adapter = self._adapter(_ScriptedLibrary(film=film))
+
+        release = adapter.get_film(900001).releases[0]
+
+        # The entries' titles stand as DiscPilot states commentary: the leading "Audio" goes and
+        # the phrase starts "Commentary"; a parenthetical without the word stays where it is.
+        self.assertEqual(
+            [commentary.title for commentary in release.commentaries],
+            ["Commentary by director Casey Mercer", "Commentary by the cast (on the Extended Version)"],
+        )
+        # The disc's own Extras entries stay on the disc that lists them, phrasing restated too.
+        self.assertEqual(
+            [commentary.title for commentary in release.discs[0].commentaries],
+            ["Commentary by composer Robin Vale"],
+        )
+        # Page order is kept: the pairs arrive as the section tuple, text with its line breaks.
+        self.assertEqual(
+            release.sections,
+            (
+                ("Subtitles", "English\nSpanish"),
+                ("Soundtrack(s)", "English DTS-HD Master Audio 5.1\nGerman Dolby Digital 5.1"),
+            ),
+        )
 
 
 class TextCleanupTests(AdapterTestCase):
@@ -491,6 +614,48 @@ class CacheTests(AdapterTestCase):
         self.assertIsNone(gallery.runtime_seconds)
         self.assertEqual(first, second)
 
+    def test_commentaries_and_sections_survive_the_round_trip(self):
+        film = library_models.FilmComparison(
+            title="Example Film",
+            year=2023,
+            format="Blu-ray",
+            film_id=900001,
+            releases=[
+                library_models.Release(
+                    name="Blu-ray ALL America - Example Studios",
+                    discs=[
+                        library_models.Disc(
+                            number=1, format="Blu-ray", is_film=True, title="Example Film",
+                            features=[
+                                library_models.Feature(
+                                    title="Interview (with optional commentary by Casey Mercer)",
+                                    runtime_seconds=203,
+                                ),
+                            ],
+                            commentaries=[library_models.Feature(title="Audio commentary by composer Robin Vale")],
+                        ),
+                    ],
+                    commentaries=[library_models.Feature(title="Audio commentary by director Casey Mercer")],
+                    sections={"Soundtrack(s)": "English DTS-HD Master Audio 5.1\nGerman Dolby Digital 5.1"},
+                ),
+            ],
+        )
+        script = _ScriptedLibrary(film=film)
+        cache = FileCache(Path(self._tmp.name))
+        adapter = catalog_module.DvdCompareCatalog(cache=cache, min_interval_seconds=0)
+        with patch.object(catalog_module._library, "get_film", script.get_film):
+            first = adapter.get_film(900001)
+            second = adapter.get_film(900001)
+        self.assertEqual(len(script.films), 1)
+        release = second.releases[0]
+        feature = release.discs[0].features[0]
+        self.assertEqual(feature.title, "Interview")
+        self.assertEqual(feature.commentary, "Commentary by Casey Mercer")
+        self.assertEqual([c.title for c in release.commentaries], ["Commentary by director Casey Mercer"])
+        self.assertEqual([c.title for c in release.discs[0].commentaries], ["Commentary by composer Robin Vale"])
+        self.assertEqual(release.sections, (("Soundtrack(s)", "English DTS-HD Master Audio 5.1\nGerman Dolby Digital 5.1"),))
+        self.assertEqual(first, second)
+
     def test_an_entry_from_before_the_fields_rederives_them(self):
         # Entries written before image_count and parent_title existed carry neither key; the loader
         # re-derives them from the feature_type text and the tree rather than refetching.
@@ -512,6 +677,9 @@ class CacheTests(AdapterTestCase):
                                 {"title": "Archives", "children": [
                                     {"title": "Teaser Trailer", "feature_type": "(22 images)"},
                                 ]},
+                                {"title": "Bloopers (with optional Mercer commentary)"},
+                                {"title": "Making Of", "feature_type": "featurette (with optional Mercer commentary)"},
+                                {"title": "Screening", "commentary": "with optional commentary by Casey Mercer"},
                             ],
                         },
                     ],
@@ -534,6 +702,18 @@ class CacheTests(AdapterTestCase):
         trailer = features[1].children[0]
         self.assertEqual(trailer.image_count, 22)
         self.assertEqual(trailer.parent_title, "Archives")
+        # An entry written before commentary/commentaries/sections existed reads back with the
+        # note re-derived from the title or the feature_type text and the commentary data empty.
+        self.assertEqual(features[2].title, "Bloopers")
+        self.assertEqual(features[2].commentary, "Mercer commentary")
+        self.assertEqual(features[3].title, "Making Of")
+        self.assertEqual(features[3].feature_type, "featurette")
+        self.assertEqual(features[3].commentary, "Mercer commentary")
+        # A stored note written before the phrasing rule is restated on read.
+        self.assertEqual(features[4].commentary, "Commentary by Casey Mercer")
+        self.assertEqual(film.releases[0].commentaries, ())
+        self.assertEqual(film.releases[0].discs[0].commentaries, ())
+        self.assertEqual(film.releases[0].sections, ())
 
     def test_corrupt_cache_entry_is_refetched(self):
         script = _ScriptedLibrary()

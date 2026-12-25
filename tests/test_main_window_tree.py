@@ -23,7 +23,9 @@ from discpilot.classify import (
     TitleAssessment,
     classify_disc,
 )
-from discpilot.catalog.base import Release
+from discpilot.catalog.base import Disc, Feature, Release
+from discpilot.commentary import BASIS_FEATURE_NOTE, BASIS_RELEASE_COMMENTARY, BASIS_SHAPE, CommentaryIdentification
+from discpilot.discinfo import TrackFacts
 from discpilot.matcher import CONF_HIGH, SOURCE_DVDIGNORE, SOURCE_THEDISCDB, DiscMatch, MatchCandidate
 from discpilot.naming import propose_names
 from discpilot.ui.main_window import (
@@ -32,6 +34,8 @@ from discpilot.ui.main_window import (
     _VERDICT_ROLE,
     _analysis_pairs,
     _match_entries,
+    _release_audio_pairs,
+    _with_release_audio,
 )
 from discpilot.ui.theme import verdict_tint
 from builders import details_pairs, details_tooltips, make_disc, make_title
@@ -642,6 +646,525 @@ class MainWindowTreeTests(unittest.TestCase):
             window._allow_close = True
             window.close()
 
+    def test_the_pane_shows_the_release_commentary_under_the_match(self):
+        # The release's standalone commentary entries ride the main feature's row — a commentary is
+        # an audio track of that title, not a disc title of its own — while a feature's own
+        # commentary note rides the title it was stripped from. The Soundtrack(s) section stays
+        # model data for the deconfliction and never prints.
+        app = QApplication.instance() or QApplication([])
+        window = MainWindow(auto_scan_drives=False)
+        try:
+            window.show()
+            window._show_titles(
+                [
+                    ScannedTitle(
+                        number=0,
+                        name="Fake movie",
+                        duration="1:30:00",
+                        size="20 GB",
+                        chapters="8",
+                        source="00502.mpls",
+                        output_name="Fake movie.mkv",
+                        selected=True,
+                        tracks=[],
+                        tree_info="Title 0: Fake movie",
+                    ),
+                    ScannedTitle(
+                        number=1,
+                        name="Fake scenes",
+                        duration="0:23:00",
+                        size="1 GB",
+                        chapters="10",
+                        source="00501.mpls",
+                        output_name="Fake scenes.mkv",
+                        selected=True,
+                        tracks=[],
+                        tree_info="Title 1: Fake scenes",
+                    ),
+                ]
+            )
+            facts = make_disc(
+                [
+                    make_title(0, "Fake movie", duration=5400),
+                    make_title(1, "Fake scenes", duration=1380),
+                ]
+            )
+            assessments = (
+                TitleAssessment(
+                    scan_local_key="scan-1:0",
+                    classification=MAIN_FEATURE,
+                    selection_recommendation=KEEP,
+                    selected_match=MatchCandidate(source=SOURCE_DVDIGNORE, label="Fake movie"),
+                ),
+                TitleAssessment(
+                    scan_local_key="scan-1:1",
+                    classification=DELETED_SCENES,
+                    selection_recommendation=KEEP,
+                    selected_match=MatchCandidate(source=SOURCE_DVDIGNORE, label="Alternate Scenes"),
+                    commentary="Commentary by Casey Mercer",
+                ),
+            )
+            analysis = DiscAnalysis(
+                facts=facts,
+                match=DiscMatch(
+                    query="Fake movie",
+                    candidates=(),
+                    film=None,
+                    release=Release(
+                        name="Blu-ray ALL America - Fake Studios",
+                        commentaries=(Feature(title="Commentary by director Casey Mercer"),),
+                        sections=(("Soundtrack(s)", "English DTS-HD Master Audio 5.1\nGerman Dolby Digital 5.1"),),
+                    ),
+                    disc=None,
+                    title_matches=(),
+                    confidence=CONF_HIGH,
+                    evidence=(),
+                ),
+                assessments=assessments,
+                naming=propose_names(facts, assessments, DEFAULT_STYLE),
+            )
+            window._show_analysis(analysis)
+            app.processEvents()
+
+            window.title_tree.setCurrentItem(window.title_tree.topLevelItem(0))
+            app.processEvents()
+            main = dict(details_pairs(window))
+            self.assertEqual(main["Commentary"], "Commentary by director Casey Mercer")
+            self.assertNotIn("Soundtracks", main)
+
+            window.title_tree.setCurrentItem(window.title_tree.topLevelItem(1))
+            app.processEvents()
+            extra = dict(details_pairs(window))
+            self.assertEqual(extra["Commentary"], "Commentary by Casey Mercer")
+            self.assertNotIn("Soundtracks", extra)
+        finally:
+            window._thread.quit()
+            self.assertTrue(window._thread.wait(2000))
+            window._allow_close = True
+            window.close()
+
+
+    def test_the_pane_keeps_the_commentary_text_while_the_track_carries_the_label(self):
+        # The identified commentary track carries the catalog's label as its Name in the tree; the
+        # pane keeps the release's entry text without the track number. The main feature takes no
+        # indicator and no selection defaults — its tracks stand as the engine left them.
+        app = QApplication.instance() or QApplication([])
+        window = MainWindow(auto_scan_drives=False)
+        try:
+            window.show()
+            window._show_titles(
+                [
+                    ScannedTitle(
+                        number=0,
+                        name="Fake movie",
+                        duration="1:30:00",
+                        size="20 GB",
+                        chapters="8",
+                        source="00502.mpls",
+                        output_name="Fake movie.mkv",
+                        selected=True,
+                        tracks=[
+                            ScannedTrack(
+                                number=0, kind="Video", name="Main movie", selected=True,
+                                tree_info="Video: AVC 1080p", label="AVC English", type="Video",
+                                stream_flags=0, details=(("Type", "Video"),),
+                            ),
+                            ScannedTrack(
+                                number=1, kind="Audio", name="English", selected=True,
+                                tree_info="Audio: English, DTS-HD MA 5.1", label="DTS-HD MA English",
+                                type="Audio", stream_flags=1024, details=(("Type", "Audio"),),
+                            ),
+                            ScannedTrack(
+                                number=2, kind="Audio", name="English", selected=True,
+                                tree_info="Audio: English, DD 5.1", label="DD English",
+                                type="Audio", stream_flags=1024, details=(("Type", "Audio"),),
+                            ),
+                            ScannedTrack(
+                                number=3, kind="Audio", name="German", selected=True,
+                                tree_info="Audio: German, DD 5.1", label="DD German",
+                                type="Audio", stream_flags=1024, details=(("Type", "Audio"),),
+                            ),
+                            ScannedTrack(
+                                number=4, kind="Audio", name="Stereo", selected=True,
+                                tree_info="Audio: English, DD 2.0", label="DD English",
+                                type="Audio", stream_flags=1024, details=(("Type", "Audio"),),
+                            ),
+                        ],
+                        tree_info="Title 0: Fake movie",
+                    ),
+                ]
+            )
+            facts = make_disc([make_title(0, "Fake movie", duration=5400)])
+            assessments = (
+                TitleAssessment(
+                    scan_local_key="scan-1:0",
+                    classification=MAIN_FEATURE,
+                    selection_recommendation=KEEP,
+                    selected_match=MatchCandidate(source=SOURCE_DVDIGNORE, label="Fake movie"),
+                    commentary_tracks=(
+                        CommentaryIdentification(
+                            track_number=4,
+                            label="Commentary by director Casey Mercer",
+                            basis=BASIS_RELEASE_COMMENTARY,
+                        ),
+                    ),
+                ),
+            )
+            analysis = DiscAnalysis(
+                facts=facts,
+                match=DiscMatch(
+                    query="Fake movie",
+                    candidates=(),
+                    film=None,
+                    release=Release(
+                        name="Blu-ray ALL America - Fake Studios",
+                        commentaries=(Feature(title="Commentary by director Casey Mercer"),),
+                    ),
+                    disc=None,
+                    title_matches=(),
+                    confidence=CONF_HIGH,
+                    evidence=(),
+                ),
+                assessments=assessments,
+                naming=propose_names(facts, assessments, DEFAULT_STYLE),
+            )
+            window._show_analysis(analysis)
+            app.processEvents()
+            window.title_tree.setCurrentItem(window.title_tree.topLevelItem(0))
+            app.processEvents()
+            self.assertEqual(dict(details_pairs(window))["Commentary"], "Commentary by director Casey Mercer")
+            title_item = window.title_tree.topLevelItem(0)
+            self.assertIsNotNone(title_item)
+            self.assertTrue(title_item.icon(0).isNull())
+            track_item = title_item.child(4)
+            self.assertIsNotNone(track_item)
+            self.assertEqual(track_item.text(1), "Commentary by director Casey Mercer")
+            # The engine's name stays the comparison baseline and the tooltip, and the track keeps
+            # the engine's check: a feature takes no selection defaults.
+            self.assertEqual(track_item.data(0, Qt.ItemDataRole.UserRole + 4), "Stereo")
+            self.assertEqual(track_item.toolTip(1), "Stereo")
+            self.assertEqual(track_item.checkState(0), Qt.CheckState.Checked)
+        finally:
+            window._thread.quit()
+            self.assertTrue(window._thread.wait(2000))
+            window._allow_close = True
+            window.close()
+
+    def _audio_row(self, number, name="Stereo"):
+        return ScannedTrack(
+            number=number, kind="Audio", name=name, selected=True,
+            tree_info="Audio: English, DD 2.0", label="DD English",
+            type="Audio", stream_flags=1024, details=(("Type", "Audio"),),
+        )
+
+    def _video_row(self):
+        return ScannedTrack(
+            number=0, kind="Video", name="Main movie", selected=True,
+            tree_info="Video: AVC 1080p", label="AVC English", type="Video",
+            stream_flags=0, details=(("Type", "Video"),),
+        )
+
+    def _english_track(self, number):
+        return TrackFacts(number=number, kind="Audio", name="Stereo", language="English", codec="DD", channels=2)
+
+    def _subtitle_row(self, number, name="English"):
+        return ScannedTrack(
+            number=number, kind="Subtitles", name=name, selected=True,
+            tree_info="Subtitles: English", label="PGS English",
+            type="Subtitles", stream_flags=1024, details=(("Type", "Subtitles"),),
+        )
+
+    def _english_subtitle(self, number):
+        return TrackFacts(number=number, kind="Subtitles", name="English", language="English", codec="PGS")
+
+    def test_an_indicated_extra_puts_the_label_on_the_identified_track(self):
+        # An extra carrying two English audio tracks arrives with the indicator, and the identified
+        # commentary track carries the catalog's label as its Name. Both tracks stay checked: the
+        # first plus the identified commentary is what the rip keeps.
+        app = QApplication.instance() or QApplication([])
+        window = MainWindow(auto_scan_drives=False)
+        try:
+            window.show()
+            window._show_titles(
+                [
+                    ScannedTitle(
+                        number=0,
+                        name="Fake scenes",
+                        duration="0:03:00",
+                        size="200 MB",
+                        chapters="2",
+                        source="00712.mpls",
+                        output_name="fake_scenes.mkv",
+                        selected=True,
+                        tracks=[self._video_row(), self._audio_row(1), self._audio_row(2)],
+                        tree_info="Title 0: Fake scenes",
+                    ),
+                ]
+            )
+            facts = make_disc(
+                [make_title(0, "Fake scenes", duration=180, audio_tracks=(self._english_track(1), self._english_track(2)))]
+            )
+            assessments = (
+                TitleAssessment(
+                    scan_local_key="scan-1:0",
+                    classification=EXTRA,
+                    selection_recommendation=KEEP,
+                    commentary="Commentary by Casey Mercer",
+                    commentary_tracks=(
+                        CommentaryIdentification(2, "Commentary by Casey Mercer", BASIS_FEATURE_NOTE),
+                    ),
+                ),
+            )
+            analysis = DiscAnalysis(
+                facts=facts,
+                match=None,
+                assessments=assessments,
+                naming=propose_names(facts, assessments, DEFAULT_STYLE),
+            )
+            window._show_analysis(analysis)
+            app.processEvents()
+            title_item = window.title_tree.topLevelItem(0)
+            self.assertIsNotNone(title_item)
+            self.assertFalse(title_item.icon(0).isNull())
+            self.assertIn("2 English audio tracks", title_item.toolTip(0))
+            first, second = title_item.child(1), title_item.child(2)
+            self.assertEqual(first.text(1), "Stereo")
+            self.assertEqual(second.text(1), "Commentary by Casey Mercer")
+            self.assertEqual(first.checkState(0), Qt.CheckState.Checked)
+            self.assertEqual(second.checkState(0), Qt.CheckState.Checked)
+        finally:
+            window._thread.quit()
+            self.assertTrue(window._thread.wait(2000))
+            window._allow_close = True
+            window.close()
+
+    def test_an_indicated_extra_keeps_only_its_first_track_when_nothing_is_identified(self):
+        # The duplicate case the indicator exists for: a stack of identical English tracks with no
+        # commentary identified keeps the first alone, the rest standing unchecked.
+        app = QApplication.instance() or QApplication([])
+        window = MainWindow(auto_scan_drives=False)
+        try:
+            window.show()
+            window._show_titles(
+                [
+                    ScannedTitle(
+                        number=0,
+                        name="Fake scenes",
+                        duration="0:03:00",
+                        size="200 MB",
+                        chapters="2",
+                        source="00712.mpls",
+                        output_name="fake_scenes.mkv",
+                        selected=True,
+                        tracks=[self._video_row(), self._audio_row(1), self._audio_row(2), self._audio_row(3)],
+                        tree_info="Title 0: Fake scenes",
+                    ),
+                ]
+            )
+            facts = make_disc(
+                [
+                    make_title(
+                        0,
+                        "Fake scenes",
+                        duration=180,
+                        audio_tracks=(self._english_track(1), self._english_track(2), self._english_track(3)),
+                    )
+                ]
+            )
+            assessments = (
+                TitleAssessment(
+                    scan_local_key="scan-1:0",
+                    classification=EXTRA,
+                    selection_recommendation=REVIEW,
+                ),
+            )
+            analysis = DiscAnalysis(
+                facts=facts,
+                match=None,
+                assessments=assessments,
+                naming=propose_names(facts, assessments, DEFAULT_STYLE),
+            )
+            window._show_analysis(analysis)
+            app.processEvents()
+            title_item = window.title_tree.topLevelItem(0)
+            self.assertIsNotNone(title_item)
+            self.assertFalse(title_item.icon(0).isNull())
+            rows = [title_item.child(index) for index in (1, 2, 3)]
+            self.assertTrue(all(row is not None for row in rows))
+            self.assertEqual(rows[0].checkState(0), Qt.CheckState.Checked)
+            self.assertEqual(rows[1].checkState(0), Qt.CheckState.Unchecked)
+            self.assertEqual(rows[2].checkState(0), Qt.CheckState.Unchecked)
+            self.assertEqual([row.text(1) for row in rows], ["Stereo", "Stereo", "Stereo"])
+        finally:
+            window._thread.quit()
+            self.assertTrue(window._thread.wait(2000))
+            window._allow_close = True
+            window.close()
+
+    def test_a_derived_core_does_not_earn_the_indicator(self):
+        # An extra carrying DTS-HD MA and its derived core is one real English track: no indicator,
+        # and the rows stand at their built selection.
+        app = QApplication.instance() or QApplication([])
+        window = MainWindow(auto_scan_drives=False)
+        try:
+            window.show()
+            window._show_titles(
+                [
+                    ScannedTitle(
+                        number=0,
+                        name="Fake scenes",
+                        duration="0:03:00",
+                        size="200 MB",
+                        chapters="2",
+                        source="00712.mpls",
+                        output_name="fake_scenes.mkv",
+                        selected=True,
+                        tracks=[self._video_row(), self._audio_row(1), self._audio_row(2)],
+                        tree_info="Title 0: Fake scenes",
+                    ),
+                ]
+            )
+            facts = make_disc(
+                [
+                    make_title(
+                        0,
+                        "Fake scenes",
+                        duration=180,
+                        audio_tracks=(
+                            TrackFacts(
+                                number=1, kind="Audio", name="Surround 5.1", language="English",
+                                codec="DTS-HD MA", channels=6,
+                            ),
+                            TrackFacts(
+                                number=2, kind="Audio", name="Surround 5.1", language="English",
+                                codec="DTS", channels=6, derived=True,
+                            ),
+                        ),
+                    )
+                ]
+            )
+            assessments = (
+                TitleAssessment(
+                    scan_local_key="scan-1:0",
+                    classification=EXTRA,
+                    selection_recommendation=KEEP,
+                ),
+            )
+            analysis = DiscAnalysis(
+                facts=facts,
+                match=None,
+                assessments=assessments,
+                naming=propose_names(facts, assessments, DEFAULT_STYLE),
+            )
+            window._show_analysis(analysis)
+            app.processEvents()
+            title_item = window.title_tree.topLevelItem(0)
+            self.assertIsNotNone(title_item)
+            self.assertTrue(title_item.icon(0).isNull())
+            self.assertNotIn("English audio tracks", title_item.toolTip(0))
+            rows = [title_item.child(index) for index in (1, 2)]
+            self.assertTrue(all(row is not None for row in rows))
+            self.assertEqual(rows[0].checkState(0), Qt.CheckState.Checked)
+            self.assertEqual(rows[1].checkState(0), Qt.CheckState.Checked)
+        finally:
+            window._thread.quit()
+            self.assertTrue(window._thread.wait(2000))
+            window._allow_close = True
+            window.close()
+
+    def test_a_text_commentary_labels_its_subtitle_row(self):
+        # A text commentary identified on the main feature's last English subtitle lands the
+        # catalog's label on that subtitle row's Name; the audio rows and every check state stand.
+        app = QApplication.instance() or QApplication([])
+        window = MainWindow(auto_scan_drives=False)
+        try:
+            window.show()
+            window._show_titles(
+                [
+                    ScannedTitle(
+                        number=0,
+                        name="Fake movie",
+                        duration="1:30:00",
+                        size="20 GB",
+                        chapters="10",
+                        source="00800.mpls",
+                        output_name="fake_movie.mkv",
+                        selected=True,
+                        tracks=[
+                            self._video_row(),
+                            self._audio_row(1),
+                            self._audio_row(2),
+                            self._subtitle_row(3),
+                            self._subtitle_row(4),
+                        ],
+                        tree_info="Title 0: Fake movie",
+                    ),
+                ]
+            )
+            facts = make_disc(
+                [
+                    make_title(
+                        0,
+                        "Fake movie",
+                        duration=5400,
+                        audio_tracks=(self._english_track(1), self._english_track(2)),
+                        subtitle_tracks=(self._english_subtitle(3), self._english_subtitle(4)),
+                    )
+                ]
+            )
+            assessments = (
+                TitleAssessment(
+                    scan_local_key="scan-1:0",
+                    classification=MAIN_FEATURE,
+                    selection_recommendation=KEEP,
+                    commentary_tracks=(
+                        CommentaryIdentification(
+                            4, "Text Commentary by Casey Mercer", BASIS_RELEASE_COMMENTARY, text=True
+                        ),
+                    ),
+                ),
+            )
+            analysis = DiscAnalysis(
+                facts=facts,
+                match=DiscMatch(
+                    query="Fake movie",
+                    candidates=(),
+                    film=None,
+                    release=Release(
+                        name="Blu-ray ALL America - Fake Studios",
+                        commentaries=(Feature(title="Text Commentary by Casey Mercer"),),
+                    ),
+                    disc=None,
+                    title_matches=(),
+                    confidence=CONF_HIGH,
+                    evidence=(),
+                ),
+                assessments=assessments,
+                naming=propose_names(facts, assessments, DEFAULT_STYLE),
+            )
+            window._show_analysis(analysis)
+            app.processEvents()
+            window.title_tree.setCurrentItem(window.title_tree.topLevelItem(0))
+            app.processEvents()
+            self.assertEqual(dict(details_pairs(window))["Commentary"], "Text Commentary by Casey Mercer")
+            title_item = window.title_tree.topLevelItem(0)
+            self.assertIsNotNone(title_item)
+            first_subtitle, last_subtitle = title_item.child(3), title_item.child(4)
+            self.assertIsNotNone(first_subtitle)
+            self.assertIsNotNone(last_subtitle)
+            self.assertEqual(first_subtitle.text(1), "English")
+            self.assertEqual(last_subtitle.text(1), "Text Commentary by Casey Mercer")
+            # The engine's name stays the baseline and the tooltip, and the check stands: the
+            # other subtitles are real subtitles and the rip keeps them as the engine left them.
+            self.assertEqual(last_subtitle.data(0, Qt.ItemDataRole.UserRole + 4), "English")
+            self.assertEqual(last_subtitle.toolTip(1), "English")
+            self.assertEqual(last_subtitle.checkState(0), Qt.CheckState.Checked)
+        finally:
+            window._thread.quit()
+            self.assertTrue(window._thread.wait(2000))
+            window._allow_close = True
+            window.close()
+
 
 class CheckStateColorTests(unittest.TestCase):
     """The keep/review color coding and the unmatched dimming: what the rows carry after the
@@ -1124,6 +1647,80 @@ class AnalysisRowTests(unittest.TestCase):
             dict(_analysis_pairs(assessment, None))["Matches"],
             "• Credits, 4:00\n• Interviews, 5:00",
         )
+
+    def test_the_pane_carries_a_feature_note_as_its_own_field(self):
+        assessment = TitleAssessment(
+            scan_local_key="scan-1:1",
+            classification=DELETED_SCENES,
+            selection_recommendation=KEEP,
+            commentary="Commentary by Casey Mercer",
+        )
+        self.assertEqual(dict(_analysis_pairs(assessment, None))["Commentary"], "Commentary by Casey Mercer")
+
+    def test_release_audio_pairs_carry_the_commentaries_only(self):
+        # The commentary entries ride the main feature's row; the sections — soundtrack listing
+        # included — stay model data for the deconfliction and never print.
+        match = DiscMatch(
+            query="Fake movie",
+            candidates=(),
+            film=None,
+            release=Release(
+                name="Blu-ray ALL America - Fake Studios",
+                commentaries=(Feature(title="Commentary by Casey Mercer"), Feature(title="")),
+                sections=(("Subtitles", "English"), ("Soundtrack(s)", "English DTS-HD 5.1\nGerman DD 5.1")),
+            ),
+            disc=None,
+            title_matches=(),
+            confidence=CONF_HIGH,
+            evidence=(),
+        )
+        self.assertEqual(_release_audio_pairs(match), (("Commentary", "Commentary by Casey Mercer"),))
+        self.assertEqual(_release_audio_pairs(None), ())
+
+    def test_release_audio_pairs_scope_to_the_matched_disc(self):
+        # The row carries the section's entries beside the ripped disc's own, never a sibling
+        # disc's: which disc states which is the page's own attribution.
+        matched = Disc(
+            number=2, format="Blu-ray", is_film=True,
+            commentaries=(Feature(title="Commentary by the cast"),),
+        )
+        sibling = Disc(
+            number=1, format="Blu-ray 4K", is_film=True,
+            commentaries=(Feature(title="Commentary by Casey Mercer"),),
+        )
+        match = DiscMatch(
+            query="Fake movie",
+            candidates=(),
+            film=None,
+            release=Release(
+                name="Blu-ray ALL America - Fake Studios",
+                discs=(sibling, matched),
+                commentaries=(Feature(title="Commentary by director Ash Lindqvist"),),
+            ),
+            disc=matched,
+            title_matches=(),
+            confidence=CONF_HIGH,
+            evidence=(),
+        )
+        self.assertEqual(
+            _release_audio_pairs(match),
+            (("Commentary", "Commentary by director Ash Lindqvist; Commentary by the cast"),),
+        )
+
+    def test_release_audio_joins_a_field_the_title_also_carries(self):
+        joined = _with_release_audio(
+            (("Matches", "• Scenes"), ("Commentary", "Commentary by Casey Mercer")),
+            (("Commentary", "Commentary by the cast"),),
+        )
+        self.assertEqual(
+            joined,
+            (
+                ("Matches", "• Scenes"),
+                ("Commentary", "Commentary by Casey Mercer; Commentary by the cast"),
+            ),
+        )
+        appended = _with_release_audio((("Matches", "• Scenes"),), (("Commentary", "Commentary by the cast"),))
+        self.assertEqual(appended, (("Matches", "• Scenes"), ("Commentary", "Commentary by the cast")))
 
 
 def _analysis_for():

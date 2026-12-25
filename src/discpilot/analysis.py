@@ -7,7 +7,7 @@ through on_message, never presented as a confident match (docs/naming-integratio
 """
 
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Callable, Dict, List, Optional, Sequence, Tuple
 
 from .catalog.base import CatalogError, CatalogSource, SearchResult
@@ -15,6 +15,7 @@ from .catalog.cache import FileCache, default_cache_dir
 from .catalog.dvdcompare import DvdCompareCatalog
 from .catalog.thediscdb import TheDiscDbCatalog, TheDiscDbMatch
 from .classify import TitleAssessment, classify_disc
+from .commentary import identify_commentaries
 from .discinfo import DiscFacts, disc_facts
 from .fingerprint import fingerprint_disc
 from .matcher import DiscMatch, MatchSelection, first_title, match_disc
@@ -33,7 +34,8 @@ class DiscAnalysis:
 
     `match` is None when the catalog could not be reached — classification and naming then ran on
     the scan alone. `assessments` and `naming.proposals` align with `facts.titles` one per title,
-    keyed by scan_local_key; `naming.style` is the preset the proposals were built for.
+    keyed by scan_local_key; each assessment carries the commentary identifications the rules
+    landed on its title. `naming.style` is the preset the proposals were built for.
     """
 
     facts: DiscFacts
@@ -105,7 +107,7 @@ def analyze_disc(
         group_features=naming_style.group_features,
         progress=progress,
     )
-    assessments = classify_disc(facts, match)
+    assessments = _attach_commentaries(facts, match, classify_disc(facts, match))
     work = _work_info(match)
     naming = propose_names(facts, assessments, naming_style, work=work)
     report(_summary(match, assessments, naming))
@@ -183,6 +185,23 @@ def _run_match(
     except CatalogError as error:
         report("catalog match failed: {:s} — classifying without the match".format(str(error)))
         return None
+
+
+def _attach_commentaries(
+    facts: DiscFacts, match: Optional[DiscMatch], assessments: Sequence[TitleAssessment]
+) -> Tuple[TitleAssessment, ...]:
+    """The assessments with each title's commentary identifications attached: which audio track is
+    the commentary, and with what label. The rules rest on the scan alone when the catalog is
+    absent, so this runs whatever the match brought."""
+    identifications = identify_commentaries(facts, match, assessments)
+    if not identifications:
+        return tuple(assessments)
+    return tuple(
+        replace(assessment, commentary_tracks=identifications[assessment.scan_local_key])
+        if assessment.scan_local_key in identifications
+        else assessment
+        for assessment in assessments
+    )
 
 
 def _work_info(match: Optional[DiscMatch]) -> Optional[WorkInfo]:

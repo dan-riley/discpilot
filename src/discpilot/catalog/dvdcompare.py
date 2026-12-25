@@ -188,7 +188,8 @@ def _run_paced(operation: Callable[[], T], min_interval: float) -> T:
 
 
 def _cache_version() -> str:
-    """Library version plus DiscPilot's serialization shape, so either changing invalidates."""
+    """Library version plus DiscPilot's mapping, so either changing invalidates: a cached entry
+    is what the mapper produced, and a mapping change makes older entries stale."""
     try:
         library_version = _package_version("dvdcompare-scraper")
     except PackageNotFoundError:
@@ -255,20 +256,67 @@ def _image_count(feature_type: Optional[str]) -> Optional[int]:
     return int(match.group(1)) if match else None
 
 
-def _map_feature(feature: _library_models.Feature, parent: Optional[_library_models.Feature] = None) -> Feature:
+# A parenthetical naming an audio commentary — "(with optional commentary by …)", "(with optional
+# Crowe commentary)", "(with commentary by director … on 10 scenes)" — is an audio fact about the
+# feature, not part of its name: the pages run the note in the title or append it to the feature_type
+# text, naming wants the bare name, and the commentary↔track matching reads the note. The word must
+# sit inside the parentheses, so a parenthetical about something else — "(on both Theatrical and
+# Alternate Ending Versions)" — stays where it is.
+_COMMENTARY_NOTE_RE = re.compile(r"\s*\(([^()]*\bcommentary\b[^()]*)\)", re.IGNORECASE)
+
+
+def _strip_commentary_note(text: str) -> Tuple[str, Optional[str]]:
+    """The text without its commentary parenthetical(s), and the first note's text."""
+    note_match = _COMMENTARY_NOTE_RE.search(text)
+    if note_match is None:
+        return text, None
+    return _COMMENTARY_NOTE_RE.sub("", text).strip(), _clean(note_match.group(1))
+
+
+# The phrasing a commentary stands in as DiscPilot states it: the leading fillers — "Audio",
+# "with optional" — say nothing the word "commentary" does not, so they go and the phrase starts
+# "Commentary …". A run that does not lead straight into the word ("with optional Mercer
+# commentary") loses its fillers and stands as the rest reads; a disc feature's own title is never
+# restated — only commentary text is.
+_COMMENTARY_FILLER_RE = re.compile(r"^(?:(?:audio|with|optional)\s+)+", re.IGNORECASE)
+_COMMENTARY_LEAD_RE = re.compile(r"^commentary\b", re.IGNORECASE)
+
+
+def _normalize_commentary(text: Optional[str]) -> Optional[str]:
+    """The commentary phrasing with its leading fillers gone: "Audio commentary by X" and
+    "with optional commentary by X" both state as "Commentary by X". Idempotent."""
+    if text is None:
+        return None
+    stripped = _COMMENTARY_FILLER_RE.sub("", text).strip()
+    return _COMMENTARY_LEAD_RE.sub("Commentary", stripped, count=1)
+
+
+def _stated_commentary_entry(feature: Feature) -> Feature:
+    """A standalone commentary entry with its title in DiscPilot's phrasing."""
+    title = _normalize_commentary(feature.title)
+    if not title or title == feature.title:
+        return feature
+    return dataclasses.replace(feature, title=title)
+
+
+def _map_feature(feature: _library_models.Feature, parent_title: Optional[str] = None) -> Feature:
+    title, title_note = _strip_commentary_note(_clean(feature.title) or "")
+    feature_type, type_note = _strip_commentary_note(_clean(feature.feature_type) or "")
+    note = _normalize_commentary(title_note or type_note)
     return Feature(
-        title=_clean(feature.title) or "",
+        title=title,
         runtime_seconds=feature.runtime_seconds,
         runtime_parts_seconds=tuple(feature.runtime_parts_seconds),
-        feature_type=_clean(feature.feature_type),
-        image_count=_image_count(feature.feature_type),
+        feature_type=feature_type or None,
+        image_count=_image_count(feature_type),
         year=feature.year,
         technical_notes=_clean(feature.technical_notes),
         is_play_all=feature.is_play_all,
         # A child carries the heading it is listed under, timed or not: the heading is the only
         # thing telling a bare piece ("Deleted scene #1") which group it belongs to.
-        parent_title=_clean(parent.title) if parent is not None else None,
-        children=tuple(_map_feature(child, feature) for child in feature.children),
+        parent_title=parent_title,
+        commentary=note,
+        children=tuple(_map_feature(child, title) for child in feature.children),
         pointer_fid=feature.pointer_fid,
         pointer_url=feature.pointer_url,
     )
@@ -281,16 +329,29 @@ def _map_disc(disc: _library_models.Disc) -> Disc:
         is_film=disc.is_film,
         title=_clean(disc.title) or "",
         features=tuple(_map_feature(feature) for feature in disc.features),
+        commentaries=tuple(_stated_commentary_entry(_map_feature(feature)) for feature in disc.commentaries),
         pointer_fid=disc.pointer_fid,
         pointer_url=disc.pointer_url,
     )
 
 
+def _clean_multiline(text: str) -> str:
+    """`_clean` per line: a section's text is line-structured (a soundtrack list can carry cut
+    headings), so the collapse repairs mojibake without flattening the line breaks away."""
+    return "\n".join(_repair_mojibake(line) for line in text.split("\n"))
+
+
 def _map_release(release: _library_models.Release) -> Release:
+    # The library delivers each disc's commentaries on it, and the section entries of a release
+    # with several or no discs — which state no disc — on the release; the mapping restates the
+    # phrasing on both.
+    stated = tuple(_stated_commentary_entry(_map_feature(feature)) for feature in release.commentaries)
     return Release(
         name=_clean(release.name) or "",
         year=release.year,
         discs=tuple(_map_disc(disc) for disc in release.discs),
+        commentaries=stated,
+        sections=tuple((_clean(label) or "", _clean_multiline(text)) for label, text in release.sections.items()),
     )
 
 
@@ -328,6 +389,10 @@ def _release_from_dict(data: Dict[str, Any]) -> Release:
         name=_clean(data["name"]) or "",
         year=data.get("year"),
         discs=tuple(_disc_from_dict(item) for item in data.get("discs", ())),
+        commentaries=tuple(
+            _stated_commentary_entry(_feature_from_dict(item)) for item in data.get("commentaries", ())
+        ),
+        sections=tuple((str(label), str(text)) for label, text in data.get("sections", ())),
     )
 
 
@@ -338,6 +403,9 @@ def _disc_from_dict(data: Dict[str, Any]) -> Disc:
         is_film=bool(data.get("is_film", False)),
         title=_clean(data.get("title")) or "",
         features=tuple(_feature_from_dict(item) for item in data.get("features", ())),
+        commentaries=tuple(
+            _stated_commentary_entry(_feature_from_dict(item)) for item in data.get("commentaries", ())
+        ),
         pointer_fid=data.get("pointer_fid"),
         pointer_url=data.get("pointer_url"),
     )
@@ -345,18 +413,24 @@ def _disc_from_dict(data: Dict[str, Any]) -> Disc:
 
 def _feature_from_dict(data: Dict[str, Any], parent: Optional[Dict[str, Any]] = None) -> Feature:
     # image_count and parent_title are re-derived from the cached text and tree rather than read
-    # back, so a cache entry written before the fields existed still carries them.
+    # back, so a cache entry written before the fields existed still carries them; a commentary
+    # note is re-derived the same way when an entry predates the stored field, and a stored note is
+    # restated in DiscPilot's phrasing on read — normalization is idempotent, so a note written
+    # after it never changes a second time.
     parent_title = _clean(parent.get("title")) if parent is not None else None
+    title, title_note = _strip_commentary_note(_clean(data["title"]) or "")
+    feature_type, type_note = _strip_commentary_note(_clean(data.get("feature_type")) or "")
     return Feature(
-        title=_clean(data["title"]) or "",
+        title=title,
         runtime_seconds=data.get("runtime_seconds"),
         runtime_parts_seconds=tuple(data.get("runtime_parts_seconds", ())),
-        feature_type=_clean(data.get("feature_type")),
-        image_count=_image_count(data.get("feature_type")),
+        feature_type=feature_type or None,
+        image_count=_image_count(feature_type),
         year=data.get("year"),
         technical_notes=_clean(data.get("technical_notes")),
         is_play_all=bool(data.get("is_play_all", False)),
         parent_title=parent_title,
+        commentary=_normalize_commentary(data.get("commentary") or title_note or type_note),
         children=tuple(_feature_from_dict(item, data) for item in data.get("children", ())),
         pointer_fid=data.get("pointer_fid"),
         pointer_url=data.get("pointer_url"),

@@ -598,6 +598,101 @@ class MatchConsumingTests(unittest.TestCase):
 
         self.assertEqual(by_key["scan-1:1"].classification, TRAILERS)
 
+    def test_the_matched_feature_carries_its_commentary_note(self):
+        # A commentary note is an audio fact about the title: it rides the assessment for the
+        # review UI, never the name.
+        by_key = _assessments(
+            [make_title(0, "Movie", duration=7200),
+             make_title(1, "Scenes", duration=188, source="00712.mpls")],
+            _disc_match(replace(
+                _title_match("scan-1:1", "Alternate Scenes"),
+                feature=Feature(title="Alternate Scenes", commentary="Commentary by Casey Mercer"),
+            )),
+        )
+
+        self.assertEqual(by_key["scan-1:1"].commentary, "Commentary by Casey Mercer")
+        self.assertIsNone(by_key["scan-1:0"].commentary)
+
+    def test_a_displaced_feature_carries_no_commentary_note(self):
+        # The swap caveat applies to the note the same way as the category words: a runtime
+        # pairing that landed on another piece carries no note of its own.
+        row = MatchCandidate(source=SOURCE_THEDISCDB, label="Deleted Outtakes", confidence=0.9)
+        by_key = _assessments(
+            [make_title(0, "Movie", duration=7200),
+             make_title(1, "Reel", duration=188, source="00712.mpls")],
+            _disc_match(replace(
+                _title_match("scan-1:1", "Stunt Reel"),
+                feature=Feature(title="Stunt Reel", commentary="Commentary by Casey Mercer"),
+                selected=row,
+            )),
+        )
+
+        self.assertIsNone(by_key["scan-1:1"].commentary)
+
+    def test_a_play_all_keeps_the_matched_feature_note(self):
+        # The structural rules claim the title as a play-all, but the note is an audio fact about
+        # its pairing whatever classification lands on it — it rides the assessment the same way.
+        titles = [
+            make_title(0, "Movie", duration=7200, size=8_000_000_000, source="00800.mpls", segment_map="99"),
+            make_title(1, "Deleted Scenes Play All", duration=1000, size=9_000_000_000,
+                       source="00731.mpls", segment_map="1,2,3"),
+            make_title(2, "DS 1", duration=400, size=1_000_000_000, source="00700.mpls", segment_map="1"),
+            make_title(3, "DS 2", duration=350, size=1_000_000_001, source="00701.mpls", segment_map="2"),
+            make_title(4, "DS 3", duration=240, size=1_000_000_002, source="00702.mpls", segment_map="3"),
+        ]
+        noted = replace(
+            _title_match("scan-1:1", "Deleted Scenes"),
+            feature=Feature(title="Deleted Scenes", commentary="Commentary by Casey Mercer"),
+        )
+        by_key = _assessments(titles, _disc_match(noted))
+        self.assertEqual(by_key["scan-1:1"].classification, EXTRA)
+        self.assertEqual(by_key["scan-1:1"].selection_recommendation, REVIEW)
+        self.assertEqual(by_key["scan-1:1"].commentary, "Commentary by Casey Mercer")
+
+    def test_the_play_alls_parts_inherit_its_commentary_note(self):
+        # The page carries the note on the play-all's feature, not on the parts it plays: the parts
+        # carry the same commentary track, so the note inherits down to every part that has none.
+        titles = [
+            make_title(0, "Movie", duration=7200, size=8_000_000_000, source="00800.mpls", segment_map="99"),
+            make_title(1, "Deleted Scenes Play All", duration=1000, size=9_000_000_000,
+                       source="00731.mpls", segment_map="1,2,3"),
+            make_title(2, "DS 1", duration=400, size=1_000_000_000, source="00700.mpls", segment_map="1"),
+            make_title(3, "DS 2", duration=350, size=1_000_000_001, source="00701.mpls", segment_map="2"),
+            make_title(4, "DS 3", duration=240, size=1_000_000_002, source="00702.mpls", segment_map="3"),
+        ]
+        noted = replace(
+            _title_match("scan-1:1", "Deleted Scenes"),
+            feature=Feature(title="Deleted Scenes", commentary="Commentary by Casey Mercer"),
+        )
+        by_key = _assessments(titles, _disc_match(noted))
+        for key in ("scan-1:2", "scan-1:3", "scan-1:4"):
+            self.assertEqual(by_key[key].commentary, "Commentary by Casey Mercer")
+        self.assertIsNone(by_key["scan-1:0"].commentary)
+
+    def test_a_part_with_its_own_note_keeps_it(self):
+        # Inheritance fills a part that carries no note of its own; a part the page noted directly
+        # stands at its own note.
+        titles = [
+            make_title(0, "Movie", duration=7200, size=8_000_000_000, source="00800.mpls", segment_map="99"),
+            make_title(1, "Deleted Scenes Play All", duration=1000, size=9_000_000_000,
+                       source="00731.mpls", segment_map="1,2,3"),
+            make_title(2, "DS 1", duration=400, size=1_000_000_000, source="00700.mpls", segment_map="1"),
+            make_title(3, "DS 2", duration=350, size=1_000_000_001, source="00701.mpls", segment_map="2"),
+            make_title(4, "DS 3", duration=240, size=1_000_000_002, source="00702.mpls", segment_map="3"),
+        ]
+        noted = replace(
+            _title_match("scan-1:1", "Deleted Scenes"),
+            feature=Feature(title="Deleted Scenes", commentary="Commentary by Casey Mercer"),
+        )
+        own = replace(
+            _title_match("scan-1:2", "DS 1"),
+            feature=Feature(title="DS 1", commentary="Commentary by the cast"),
+        )
+        by_key = _assessments(titles, _disc_match(noted, own))
+        self.assertEqual(by_key["scan-1:2"].commentary, "Commentary by the cast")
+        self.assertEqual(by_key["scan-1:3"].commentary, "Commentary by Casey Mercer")
+        self.assertEqual(by_key["scan-1:4"].commentary, "Commentary by Casey Mercer")
+
     def test_a_precision_pairing_lifts_the_main_feature_confidence(self):
         by_key = _assessments(
             [make_title(0, "Movie", duration=7200, source="00001.mpls")],

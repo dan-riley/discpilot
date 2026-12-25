@@ -263,7 +263,7 @@ class RecordBuildingTests(unittest.TestCase):
             pick=MatchSelection(page_id=14806, release="Blu-ray ALL America - Example Studio"),
             movie_override="The Example Movie II",
         )
-        self.assertEqual(record["pick"], {"page_id": 14806, "release": "Blu-ray ALL America - Example Studio", "thediscdb": False})
+        self.assertEqual(record["pick"], {"page_id": 14806, "release": "Blu-ray ALL America - Example Studio", "release_year": None, "thediscdb": False})
         self.assertEqual(record["movie_override"], "The Example Movie II")
 
     def test_the_users_side_of_every_choice_stands_beside_the_engines(self):
