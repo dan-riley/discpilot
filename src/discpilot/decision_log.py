@@ -255,6 +255,7 @@ def _pick_dict(pick: Optional[MatchSelection]) -> Optional[Dict[str, Any]]:
         "page_id": pick.page_id,
         "release": pick.release,
         "release_year": pick.release_year,
+        "disc": pick.disc,
         "thediscdb": pick.thediscdb,
     }
 

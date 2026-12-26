@@ -25,6 +25,11 @@ listing does not already cover by name. The targeted page stays authoritative, a
 overwritten, and siblings that disagree leave the feature unfilled and flagged rather than silently
 merged.
 
+Sibling combining reaches only as far as the user's navigation: a pinned disc isolates to its own
+listing — no cross-fill, split, or rescue — a pinned release confines to that release's discs, and
+the combined match spans the page's releases. In every case a scan combines only with siblings of its
+own disc type: a 4K scan's runtimes fill from the page's 4K discs alone.
+
 Parts expansion: a "+"-joined runtime — "(2:43 + 18:15)" — names one entry whose parts the disc
 carries as separate titles. Such an entry expands into one feature per part on the listing itself,
 ahead of any sibling fill or split; each part keeps the entry's full title (per-title naming is the
@@ -219,14 +224,17 @@ class MatchSelection:
     pinned page it skips the American-first preference; with no page it biases the combined
     match's release choice instead, the ranking still deciding per title. `release_year` tells two
     pressings sharing a release name apart, the year narrowing the name to one pressing.
-    `thediscdb` matches on the TheDiscDB pairing alone — no film page at all — for discs TheDiscDB
-    knows exactly and the pages do not serve. All exist so the review UI can correct a wrong
-    automatic choice
+    `disc` is a disc number within the chosen release — it stands only on a pinned page whose
+    release the page lists, and isolates the match to that disc's own listing: no sibling cross-fill,
+    group split, or rescue, so a disc's titles answer only for that disc. `thediscdb` matches on
+    the TheDiscDB pairing alone — no film page at all — for discs TheDiscDB knows exactly and the
+    pages do not serve. All exist so the review UI can correct a wrong automatic choice
     """
 
     page_id: Optional[int] = None
     release: Optional[str] = None
     release_year: Optional[int] = None
+    disc: Optional[int] = None
     thediscdb: bool = False
 
 
@@ -968,8 +976,10 @@ def _pair_best_page(
         except CatalogMiss:
             evidence.append("candidate page {} no longer exists; trying the next".format(result.film_id))
             continue
-        pool, basis = _release_candidates(film, preferred_release, preferred_year)
-        outcome = _pair_best_release(disc, film, pool, basis, longest_key, names_by_key or {}, disc_format)
+        pool, basis, user_picked = _release_candidates(film, preferred_release, preferred_year)
+        outcome = _pair_best_release(
+            disc, film, pool, basis, longest_key, names_by_key or {}, disc_format, confine_to_release=user_picked
+        )
         outcome = replace(
             outcome,
             evidence=tuple(
@@ -1016,8 +1026,10 @@ def _match_pinned(
     """Pair the scan against the film page the user chose, with no search and no ranking.
 
     The pinned page is fetched directly — a miss is a no-match result, like every other miss — and
-    the release is the user's pick when the page still lists it, else the automatic preference.
-    CatalogUnavailable is not caught: an unreachable source is a failure the pipeline reports.
+    the release is the user's pick when the page still lists it, else the automatic preference. A
+    release pick confines sibling combining to that release's discs; a disc pick isolates the match
+    to that disc's own listing. CatalogUnavailable is not caught: an unreachable source is a failure
+    the pipeline reports.
     """
     query = derive_query(disc)
     if selection.thediscdb:
@@ -1037,8 +1049,14 @@ def _match_pinned(
         film = catalog.get_film(page_id)
     except CatalogMiss:
         return _none_match(disc, query, candidates, ("the chosen film page {:d} no longer exists".format(page_id),))
-    pool, basis = _release_candidates(film, preferred=selection.release, preferred_year=selection.release_year)
-    outcome = _pair_best_release(disc, film, pool, basis, _longest_key(disc), {}, _resolve_disc_format(disc, None))
+    pool, basis, user_picked = _release_candidates(
+        film, preferred=selection.release, preferred_year=selection.release_year
+    )
+    outcome = _pair_best_release(
+        disc, film, pool, basis, _longest_key(disc), {}, _resolve_disc_format(disc, None),
+        pinned_disc=selection.disc if user_picked else None,
+        confine_to_release=user_picked,
+    )
     confidence = _disc_confidence(_resolve_disc_format(disc, None), film, outcome.title_matches)
     chosen = "user chose film page {:d} ({:s})".format(film.film_id or page_id, film.title)
     return DiscMatch(
@@ -1083,35 +1101,37 @@ def _longest_key(disc: DiscFacts) -> Optional[str]:
 
 def _release_candidates(
     film: FilmComparison, preferred: Optional[str] = None, preferred_year: Optional[int] = None
-) -> Tuple[Tuple[Optional[Release], ...], Tuple[str, ...]]:
+) -> Tuple[Tuple[Optional[Release], ...], Tuple[str, ...], bool]:
     """The releases the pairing is tried against, in page order: the user's pick when the page lists
     it, else the page's American releases, else every release. A single candidate is cited here;
     several are ranked by the pairing they place. A preferred name the page no longer lists falls
     back to that pool, cited in the evidence rather than silently dropped. Two pressings can share
-    a name — the year narrows the pick to the one pressing when it is given."""
+    a name — the year narrows the pick to the one pressing when it is given. The flag says whether
+    the pool's pick is the user's own — the release a pin isolates combining to — or the app's
+    automatic preference."""
     releases = film.releases
     if not releases:
-        return (None,), ("the film page lists no releases",)
+        return (None,), ("the film page lists no releases",), False
     if preferred:
         named = [release for release in releases if release.name.casefold() == preferred.casefold()]
         if named:
             exact = [release for release in named if preferred_year is not None and release.year == preferred_year]
             chosen = (exact or named)[0]
             cited = chosen.name + (" ({:d})".format(chosen.year) if chosen.year else "")
-            return (chosen,), ("user chose the release: {:s}".format(cited),)
+            return (chosen,), ("user chose the release: {:s}".format(cited),), True
         american = [release for release in releases if _PREFERRED_RELEASE_WORD in release.name.casefold()]
         pool = tuple(american or releases)
         return pool, (
             "the release '{:s}' is no longer on the page; ranked the {:d} {:s}".format(
                 preferred, len(pool), "American release(s)" if american else "release(s)"
             ),
-        )
+        ), False
     american = [release for release in releases if _PREFERRED_RELEASE_WORD in release.name.casefold()]
     if len(american) == 1:
-        return tuple(american), ("chose the American release: {:s}".format(american[0].name),)
+        return tuple(american), ("chose the American release: {:s}".format(american[0].name),), False
     if not american and len(releases) == 1:
-        return releases, ("no American release listed; chose the first: {:s}".format(releases[0].name),)
-    return tuple(american or releases), ()
+        return releases, ("no American release listed; chose the first: {:s}".format(releases[0].name),), False
+    return tuple(american or releases), (), False
 
 
 def _pair_best_release(
@@ -1122,17 +1142,22 @@ def _pair_best_release(
     longest_key: Optional[str],
     names_by_key: Dict[str, Set[str]],
     disc_format: Optional[str],
+    pinned_disc: Optional[int] = None,
+    confine_to_release: bool = False,
 ) -> _PageOutcome:
     """Pair the scan against each candidate release and keep the one placing the most titles at the
     closest runtimes — the fit the pages rank on — ties to the earlier release on the page. A page
     listing one release pairs against it as it always did; several cite the comparison the way the
-    pages do, so the record says why one edition beat another."""
+    pages do, so the record says why one edition beat another. `pinned_disc` and `confine_to_release`
+    carry the user's navigation into the pairing: how far sibling combining reaches (see
+    `_match_against_release`)."""
     best: Optional[_PageOutcome] = None
     best_key: Optional[Tuple[int, int, int, int]] = None
     verdicts: List[str] = []
     for position, release in enumerate(candidates):
         matched_disc, title_matches, match_evidence = _match_against_release(
-            disc, release, film, names_by_key, disc_format
+            disc, release, film, names_by_key, disc_format,
+            pinned_disc=pinned_disc, confine_to_release=confine_to_release,
         )
         placed, paired, delta = _page_fit(longest_key, title_matches)
         verdicts.append(
@@ -1178,7 +1203,7 @@ def _pair_best_release(
 
 def _match_against_release(
     disc: DiscFacts, release: Optional[Release], film: FilmComparison, names_by_key: Dict[str, Set[str]],
-    disc_format: Optional[str],
+    disc_format: Optional[str], pinned_disc: Optional[int] = None, confine_to_release: bool = False,
 ) -> Tuple[Optional[Disc], Tuple[TitleMatch, ...], Tuple[str, ...]]:
     """Pair the scan's titles against the release, on the disc that fits them best.
 
@@ -1187,10 +1212,18 @@ def _match_against_release(
     carrying the film beats a busier one that is not — then by carrying the disc's own format (a 4K
     scan wants the 4K disc's listing even where the page files the extras under a sibling), then by
     how many titles it pairs, then by how close, and film-ness breaks the last ties. The score is on
-    the disc's own listing, before any rescue. Each candidate's missing feature runtimes are cross-filled from the page's sibling discs
+    the disc's own listing, before any rescue. Each candidate's missing feature runtimes are cross-filled from its sibling discs
     first, so a disc whose page lists a feature without a runtime — or only as a group — can still
     pair (Approach 3); after the winner is chosen, the titles its listing left unresolved are
     matched from the sibling features it does not cover.
+
+    The user's navigation sets how far that sibling combining reaches. `pinned_disc` — a disc pick —
+    narrows the candidates to that disc and isolates it: no siblings at all, so its titles answer
+    only for its own listing. `confine_to_release` — a release pick without a disc — confines the
+    siblings to that release's own discs. Neither set (the combined match, a page pick) spans the
+    page's releases. A disc number the release no longer lists falls back to the release's discs,
+    confined, cited in the evidence. Siblings of another disc type never combine in: see
+    `_collect_siblings`.
     """
     if release is None:
         return None, tuple(_unmatched(title) for title in disc.titles), ("no release to match against",)
@@ -1198,10 +1231,31 @@ def _match_against_release(
         return None, tuple(_unmatched(title) for title in disc.titles), ("the release lists no discs",)
 
     longest_key = _longest_key(disc)
+    candidates = release.discs
+    scope_notes: List[str] = []
+    isolated = False
+    if pinned_disc is not None:
+        chosen = tuple(candidate for candidate in release.discs if candidate.number == pinned_disc)
+        if chosen:
+            candidates = chosen
+            isolated = True
+            scope_notes.append("isolated to disc {:d} — paired against its own listing only".format(pinned_disc))
+        else:
+            scope_notes.append(
+                "the release lists no disc {:d} — the release's own discs stand".format(pinned_disc)
+            )
+            confine_to_release = True
     best_score: Optional[Tuple[int, bool, int, int, bool]] = None
-    best = _Pairing(release.discs[0], tuple(_unmatched(t) for t in disc.titles), (), (), {}, {}, ())
-    for candidate in release.discs:
-        siblings = _collect_siblings(film, release, candidate.number)
+    best = _Pairing(candidates[0], tuple(_unmatched(t) for t in disc.titles), (), (), {}, {}, ())
+    for candidate in candidates:
+        siblings = (
+            ()
+            if isolated
+            else _collect_siblings(
+                film, release, candidate.number,
+                disc_format=disc_format, same_release_only=confine_to_release,
+            )
+        )
         features, notes, crossfill_evidence = _cross_fill(_flatten_features(candidate.features), siblings)
         assigned, deltas, chapter_assigned, name_assigned, cut_assigned, swap_notes = _assign_titles(
             disc.titles, features, names_by_key
@@ -1224,6 +1278,7 @@ def _match_against_release(
         disc.titles, best.features, best.matches, best.deltas, best.assigned, best.siblings
     )
     evidence = ["paired against disc {:d} of the release".format(best.disc.number)]
+    evidence.extend(scope_notes)
     evidence.extend(best.crossfill_evidence)
     evidence.extend(rescue_evidence)
     return best.disc, rescued_matches, tuple(evidence)
@@ -1257,17 +1312,32 @@ def _feature_identity(title: str) -> str:
     return re.sub(r"\s+", " ", text.casefold()).strip()
 
 
-def _collect_siblings(film: FilmComparison, release: Release, exclude_disc_number: int) -> Tuple[_Sibling, ...]:
-    """The page's features closest-first: the chosen release's other discs, then its other releases.
+def _collect_siblings(
+    film: FilmComparison,
+    release: Release,
+    exclude_disc_number: int,
+    disc_format: Optional[str] = None,
+    same_release_only: bool = False,
+) -> Tuple[_Sibling, ...]:
+    """The features closest-first that combining may draw on: the chosen release's other discs, then
+    — when combining reaches past the release — the page's other releases.
 
     The page was fetched already, so siblings cost no extra requests. The disc being cross-filled is
-    excluded — a feature never fills itself.
+    excluded — a feature never fills itself. `same_release_only` confines the pool to the paired
+    release's own discs — the reach a release pick isolates to. A scan of a known disc type combines
+    only with siblings of that type: a 4K scan's runtimes fill from the page's 4K discs alone, and a
+    sibling of another type — or of no stated type — stands out. A scan of unknown type has no basis
+    to filter on and keeps every sibling.
     """
     same_release: List[_Sibling] = []
     other_releases: List[_Sibling] = []
     for candidate_release in film.releases:
+        if same_release_only and candidate_release is not release:
+            continue
         for candidate in candidate_release.discs:
             if candidate_release is release and candidate.number == exclude_disc_number:
+                continue
+            if disc_format is not None and _normalize_format(candidate.format) != disc_format:
                 continue
             bucket = same_release if candidate_release is release else other_releases
             for feature in _flatten_features(candidate.features):
@@ -1388,7 +1458,7 @@ def _cross_fill(
             else:
                 enriched.append(feature)
     if filled:
-        evidence.insert(0, "{:d} feature runtime(s) cross-filled from sibling discs of the page".format(filled))
+        evidence.insert(0, "{:d} feature runtime(s) cross-filled from sibling discs".format(filled))
     return tuple(enriched), notes, tuple(evidence)
 
 
@@ -1546,7 +1616,7 @@ def _rescue_unmatched(
     evidence: Tuple[str, ...] = ()
     if paired:
         evidence = (
-            "{:d} title(s) matched from sibling discs of the page — features the chosen disc does not list".format(paired),
+            "{:d} title(s) matched from sibling discs — features the chosen disc does not list".format(paired),
         )
     return tuple(enriched), evidence
 

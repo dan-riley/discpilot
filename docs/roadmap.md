@@ -477,7 +477,16 @@ and gallery titles surfaced from the merge but could not pair by chapter count. 
 follows only placeholder discs, so an entry carrying both a pointer and its own merged listing never
 reaches the disc's authoritative page.
 
-**Done 2026-12-24** — commentary entries for each type of page entry.
+2026-12-25: implemented. The review UI's Movie row now navigates page → release → disc: the disc
+combo names the release's discs and stands at the disc the analysis paired against, and picking one
+pins page, release, and disc to re-match isolated to that disc's own listing — no sibling fill,
+split, or rescue. A release pick confines combining to that release's discs; the combined match
+spans the page's releases but only siblings of the scan's own disc type, a 4K scan filling from 4K
+discs alone. The demote-or-drop question settled as both: navigation isolates, and combining keeps
+the rescue confined and type-filtered. TheDiscDB needed no change — a pinned page's result stands
+alone without the precision layer, and the combined match's precision identifies the disc itself.
+What remains is the mirror case above: pointer resolution for an entry carrying both a pointer and
+its own merged listing.
 
 #### Linking a disc across sessions
 

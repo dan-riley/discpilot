@@ -191,10 +191,12 @@ def _selection_from_record(record: Dict[str, Any]) -> MatchSelection:
     if not isinstance(pick, dict):
         return MatchSelection()
     year = pick.get("release_year")
+    disc = pick.get("disc")
     return MatchSelection(
         page_id=pick.get("page_id"),
         release=pick.get("release") or None,
         release_year=year if isinstance(year, int) else None,
+        disc=disc if isinstance(disc, int) else None,
         thediscdb=bool(pick.get("thediscdb")),
     )
 
@@ -1042,11 +1044,13 @@ class MainWindow(QMainWindow):
         layout.addLayout(output_row)
 
         # The work's name over every title: the detected main-feature name, editable. Changing it
-        # re-renders the library folder and every row still standing at its proposal. The two
-        # combos beside it are the manual movie/release selection: the page combo appears whenever
-        # a DVDCompare page or a TheDiscDB entry exists to compare against the combined match, and
-        # picking one re-matches against it. The field doubles as a search input: the Search button
-        # at the row's end (or Enter in the field) takes its text to the catalog afresh.
+        # re-renders the library folder and every row still standing at its proposal. The combos
+        # beside it are the manual movie/release/disc selection: the page combo appears whenever a
+        # DVDCompare page or a TheDiscDB entry exists to compare against the combined match, and
+        # picking one re-matches against it; the disc combo appears when the release holds more than
+        # one disc, and picking a disc isolates the match to that disc's own listing. The field
+        # doubles as a search input: the Search button at the row's end (or Enter in the field)
+        # takes its text to the catalog afresh.
         movie_row = QHBoxLayout()
         movie_row.addWidget(QLabel("Movie"))
         self.movie_edit = QLineEdit()
@@ -1083,6 +1087,14 @@ class MainWindow(QMainWindow):
         self.release_combo.currentIndexChanged.connect(self._release_chosen)
         self.release_combo.setVisible(False)
         movie_row.addWidget(self.release_combo)
+        self.disc_combo = QComboBox()
+        self.disc_combo.setToolTip(
+            "The disc of this release the titles paired against; pick another to re-match isolated to "
+            "that disc's own listing — no other disc's or release's runtimes or extras stand in for it."
+        )
+        self.disc_combo.currentIndexChanged.connect(self._disc_chosen)
+        self.disc_combo.setVisible(False)
+        movie_row.addWidget(self.disc_combo)
         # The combo's items stand at positions into this list: two pressings can share a name, and
         # the name alone cannot say which one the pick meant.
         self._release_options: Tuple[Release, ...] = ()
@@ -2059,16 +2071,18 @@ class MainWindow(QMainWindow):
         self.progress_bar.setFormat("")
 
     def _populate_selection_combos(self, analysis: DiscAnalysis) -> None:
-        """Fill the Movie row's page and release combos from the analysis, and show them only when
-        the analysis left a choice to compare: the TheDiscDB entry beside the pages, or more than
-        one page, or two or more releases on the page it matched.
+        """Fill the Movie row's page, release and disc combos from the analysis, and show them only
+        when the analysis left a choice to compare: the TheDiscDB entry beside the pages, or more
+        than one page, or two or more releases on the page it matched, or more than one disc on the
+        release it matched.
 
         The page combo leads with the combined match — the default matching that rolls the precision
         layer and the DVDCompare funnel together — then the TheDiscDB entry when the scan's retained
         hit names one (the entry survives a page pin: the pinned result carries no precision but the
         disc's hit is still the disc's), then the candidate film pages. It stands at the pick that
         produced this analysis, so a pinned source's raw result and the combined match sit one click
-        apart for comparison. The release combo stands at the release the analysis settled on. The
+        apart for comparison. The release combo stands at the release the analysis settled on, by
+        name and year; the disc combo stands at the disc it paired against. The
         search titles already carry their year (and often their format), so the page label is the
         title as-is; appending either would double it.
         """
@@ -2078,7 +2092,7 @@ class MainWindow(QMainWindow):
             if candidate.film_id is not None:
                 candidates.setdefault(candidate.film_id, candidate)
         releases = match.film.releases if match is not None and match.film is not None else ()
-        matched_release = match.release.name if match is not None and match.release is not None else None
+        matched = match.release if match is not None else None
         precision = self._precision
         precision_title = precision.item.title if precision is not None else ""
         self._applying_selection = True
@@ -2107,11 +2121,45 @@ class MainWindow(QMainWindow):
                 if names.count(release.name) > 1 and release.year:
                     label += " ({:d})".format(release.year)
                 self.release_combo.addItem(label, position)
-            chosen = names.index(matched_release) if matched_release in names else -1
+            chosen = self._release_position(releases, matched)
             self.release_combo.setCurrentIndex(chosen if chosen >= 0 else 0)
             self.release_combo.setVisible(len(releases) > 1)
+
+            self.disc_combo.clear()
+            matched_discs = matched.discs if matched is not None else ()
+            for disc in matched_discs:
+                label = "Disc {:d}".format(disc.number)
+                if disc.format:
+                    label += " — {:s}".format(disc.format)
+                if disc.title:
+                    label += " — {:s}".format(disc.title)
+                self.disc_combo.addItem(label, disc.number)
+            standing = -1
+            if matched is not None and match is not None and match.disc is not None:
+                standing = next(
+                    (position for position, disc in enumerate(matched_discs) if disc.number == match.disc.number),
+                    -1,
+                )
+            self.disc_combo.setCurrentIndex(standing if standing >= 0 else 0)
+            # A single-disc release has nothing to switch to, and the evidence already names the
+            # disc it paired against; the combo appears when the release holds more than one.
+            self.disc_combo.setVisible(len(matched_discs) > 1)
         finally:
             self._applying_selection = False
+
+    @staticmethod
+    def _release_position(releases: Tuple[Release, ...], matched: Optional[Release]) -> int:
+        """Where the release combo stands for an analysis: the release it settled on, by name and
+        year — two pressings can share a name, and the year is what tells them apart, so the combo
+        stands at the pressing the pairing actually used. The name alone falls back to the first
+        of that name when the year matches none (the page changed under the pick)."""
+        if matched is None:
+            return -1
+        positions = [position for position, release in enumerate(releases) if release.name == matched.name]
+        if not positions:
+            return -1
+        exact = [position for position in positions if releases[position].year == matched.year]
+        return (exact or positions)[0]
 
     def _pick_index(self) -> int:
         """Where the page combo stands: the pick that produced the current analysis — a TheDiscDB
@@ -2134,6 +2182,8 @@ class MainWindow(QMainWindow):
             self.page_combo.setVisible(False)
             self.release_combo.clear()
             self.release_combo.setVisible(False)
+            self.disc_combo.clear()
+            self.disc_combo.setVisible(False)
         finally:
             self._applying_selection = False
 
@@ -2166,6 +2216,29 @@ class MainWindow(QMainWindow):
             self._select_version(MatchSelection(release=release.name, release_year=release.year))
         elif isinstance(data, int):
             self._select_version(MatchSelection(page_id=data, release=release.name, release_year=release.year))
+
+    @Slot(int)
+    def _disc_chosen(self, index: int) -> None:
+        """The user picked a different disc: re-match isolated to that disc of the release this
+        analysis paired against — page and release pinned, the match confined to the disc's own
+        listing. The pin names the analysis's film and release, whatever the page combo stands at:
+        the disc belongs to them, not to the entry currently displayed."""
+        if self._applying_selection or index < 0:
+            return
+        number = self.disc_combo.itemData(index)
+        match = self._analysis.match if self._analysis is not None else None
+        if not isinstance(number, int) or match is None or match.film is None or match.release is None:
+            return
+        if match.film.film_id is None:
+            return
+        self._select_version(
+            MatchSelection(
+                page_id=match.film.film_id,
+                release=match.release.name,
+                release_year=match.release.year,
+                disc=number,
+            )
+        )
 
     def _select_version(self, selection: MatchSelection) -> None:
         """Show the version the user picked. One already computed — the combined match, the
@@ -2219,6 +2292,8 @@ class MainWindow(QMainWindow):
         if selection.thediscdb:
             return "Re-matching against the TheDiscDB pairing…"
         if selection.page_id is not None:
+            if selection.disc is not None:
+                return "Re-matching against film page {:d}, disc {:d}…".format(selection.page_id, selection.disc)
             return "Re-matching against film page {:d}…".format(selection.page_id)
         if selection.release is not None:
             return "Re-running the combined match, release '{:s}' preferred…".format(selection.release)
@@ -2886,6 +2961,7 @@ class MainWindow(QMainWindow):
         # The selection combos only carry a choice while an analysis stands to re-match against.
         self.page_combo.setEnabled(self._analysis is not None)
         self.release_combo.setEnabled(self._analysis is not None)
+        self.disc_combo.setEnabled(self._analysis is not None)
         self.select_all_button.setEnabled(self._has_scan)
         self.select_none_button.setEnabled(self._has_scan)
         self.expand_all_button.setEnabled(self._has_scan)

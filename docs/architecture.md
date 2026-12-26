@@ -175,6 +175,20 @@ mismatch stands down. A text commentary is a subtitle track: the main feature's
 last English subtitle. The identified track's Name becomes the catalog's label,
 and the selection default keeps it.
 
+**Matching scope.** A scanned disc is one physical disc; the page it matches to is
+not — a film page lists regional releases, each holding discs, and DVDCompare
+records runtimes unevenly across them. So matching combines a disc's own listing
+with sibling features: a missing runtime fills from the closest sibling, a grouped
+entry splits into the pieces a sibling lists separately, and a title the listing
+leaves unresolved matches from a sibling feature it does not cover. How far that
+combining reaches is the user's navigation, and a rip's record says which disc was
+ripped, so a match that lets another disc's content stand in risks naming a title
+with the wrong disc's extra. A disc pick isolates to that disc's own
+listing — no fill, split, or rescue. A release pick confines combining to that
+release's discs. The combined match spans the page's releases, its gaps real, but
+only across siblings of the scan's own disc type: a 4K disc's extras are not the
+Blu-ray's, and a scan of unknown type has no basis to filter on.
+
 ## Main window and workflows
 
 ### Source and idle state

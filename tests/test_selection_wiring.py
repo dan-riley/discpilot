@@ -450,6 +450,113 @@ class SelectionComboTests(_WindowHarness):
             self.picked, [MatchSelection(release="Blu-ray ALL America - Test", release_year=2022)]
         )
 
+    def test_the_combo_stands_at_the_pressing_the_analysis_settled_on(self):
+        # A re-match on the 2022 pressing pairs against it; the combo stands at 2022, not at the
+        # first of the shared name — a name-only landing made the later pressing look unselectable.
+        disc = Disc(number=1, format="Blu-ray", is_film=True, title="", features=())
+        film = FilmComparison(
+            title="The Example Movie",
+            year=1999,
+            format="Blu-ray",
+            film_id=8,
+            releases=(
+                Release(name="Blu-ray ALL America - Test", year=2013, discs=(disc,)),
+                Release(name="Blu-ray ALL America - Test", year=2022, discs=(disc,)),
+            ),
+        )
+        self._open_analyzed(
+            DiscMatch(
+                query="q",
+                candidates=_candidates(8),
+                film=film,
+                release=film.releases[1],
+                disc=None,
+                title_matches=(),
+                confidence=CONF_MEDIUM,
+                evidence=(),
+            )
+        )
+        self.assertEqual(self.window.release_combo.currentIndex(), 1)
+        self.assertEqual(self.window.release_combo.currentText(), "Blu-ray ALL America - Test (2022)")
+
+    # -- the disc combo ----------------------------------------------------------------------------
+
+    def test_the_disc_combo_appears_for_a_multi_disc_release_and_stands_at_the_matched_disc(self):
+        # A release holding more than one disc: the combo names each with its format and stands at
+        # the disc the analysis paired against — which disc you're looking at, visible.
+        disc_1 = Disc(number=1, format="4K", is_film=True, title="", features=())
+        disc_2 = Disc(number=2, format="Blu-ray", is_film=False, title="", features=())
+        film = FilmComparison(
+            title="The Example Movie",
+            year=1999,
+            format="Blu-ray",
+            film_id=8,
+            releases=(Release(name="Blu-ray ALL America - Test", year=2022, discs=(disc_1, disc_2)),),
+        )
+        self._open_analyzed(
+            DiscMatch(
+                query="q",
+                candidates=_candidates(8),
+                film=film,
+                release=film.releases[0],
+                disc=disc_2,
+                title_matches=(),
+                confidence=CONF_MEDIUM,
+                evidence=(),
+            )
+        )
+        self.assertTrue(self.window.disc_combo.isVisible())
+        self.assertEqual(
+            [self.window.disc_combo.itemText(index) for index in (0, 1)],
+            ["Disc 1 — 4K", "Disc 2 — Blu-ray"],
+        )
+        self.assertEqual(self.window.disc_combo.currentIndex(), 1)
+
+    def test_the_disc_combo_stays_hidden_for_a_single_disc_release(self):
+        # One disc has nothing to switch to, and the evidence already names it.
+        film = _film(8, "Blu-ray ALL America - Test")
+        self._open_analyzed(
+            DiscMatch(
+                query="q",
+                candidates=_candidates(8),
+                film=film,
+                release=film.releases[0],
+                disc=film.releases[0].discs[0],
+                title_matches=(),
+                confidence=CONF_MEDIUM,
+                evidence=(),
+            )
+        )
+        self.assertFalse(self.window.disc_combo.isVisible())
+
+    def test_picking_a_disc_pins_its_page_release_and_year_and_isolates_to_it(self):
+        disc_1 = Disc(number=1, format="4K", is_film=True, title="", features=())
+        disc_2 = Disc(number=2, format="Blu-ray", is_film=False, title="", features=())
+        film = FilmComparison(
+            title="The Example Movie",
+            year=1999,
+            format="Blu-ray",
+            film_id=8,
+            releases=(Release(name="Blu-ray ALL America - Test", year=2022, discs=(disc_1, disc_2)),),
+        )
+        self._open_analyzed(
+            DiscMatch(
+                query="q",
+                candidates=_candidates(8),
+                film=film,
+                release=film.releases[0],
+                disc=disc_1,
+                title_matches=(),
+                confidence=CONF_MEDIUM,
+                evidence=(),
+            )
+        )
+        self.window.disc_combo.setCurrentIndex(1)
+        self.assertEqual(
+            self.picked,
+            [MatchSelection(page_id=8, release="Blu-ray ALL America - Test", release_year=2022, disc=2)],
+        )
+
     # -- the TheDiscDB entry -------------------------------------------------------------------------
 
     def test_the_thediscdb_entry_follows_the_combined_entry_when_precision_hit(self):

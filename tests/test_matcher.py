@@ -1421,6 +1421,89 @@ class CrossFillTests(unittest.TestCase):
         self.assertIn("expanded into 2 part(s)", " ".join(result.evidence))
         self.assertNotIn("cross-filled", " ".join(result.evidence))
 
+    def test_a_known_disc_type_combines_only_with_same_type_siblings(self):
+        # A 4K scan on a combo page whose extras disc is the Blu-ray layer: the fill has no
+        # same-type sibling to draw on, so the featurette stays unresolved rather than taking the
+        # other type's runtime — a 4K disc's extras are not the Blu-ray's.
+        disc_1 = _disc_entry(
+            number=1, format="4K", features=[_feature("Test Movie", 7200), _feature("Making Of", None)]
+        )
+        disc_2 = _disc_entry(number=2, is_film=False, format="Blu-ray", features=[_feature("Making Of", 1200)])
+        film = _film(releases=[_release(discs=[disc_1, disc_2])])
+        catalog = _FakeCatalog([_search_result()], {1: film})
+
+        result = match_disc(
+            make_disc(
+                [
+                    make_title(0, "Movie", duration=7200, video="3840x2160"),
+                    make_title(1, "Making Of", duration=1200),
+                ]
+            ),
+            catalog,
+        )
+
+        by_key = {match.scan_local_key: match for match in result.title_matches}
+        self.assertEqual(result.disc.number, 1)
+        self.assertIsNone(by_key["scan-1:1"].selected)
+        self.assertNotIn("cross-filled", " ".join(result.evidence))
+        self.assertNotIn("matched from sibling discs", " ".join(result.evidence))
+
+    def test_combined_mode_fills_from_same_type_siblings_of_other_releases(self):
+        # The page's other release carries the same type's extras disc: combined mode spans the
+        # releases, so the 4K scan's missing runtime fills from the Europe release's 4K disc.
+        america = _release(
+            name="Blu-ray ALL America - Test",
+            discs=[
+                _disc_entry(
+                    number=1, format="4K",
+                    features=[_feature("Test Movie", 7200), _feature("Making Of", None)],
+                )
+            ],
+        )
+        europe = _release(
+            name="Blu-ray ALL Europe - Test",
+            discs=[_disc_entry(number=1, format="4K", is_film=False, features=[_feature("Making Of", 1200)])],
+        )
+        film = _film(releases=[europe, america])  # Europe listed first; America still preferred
+        catalog = _FakeCatalog([_search_result()], {1: film})
+
+        result = match_disc(
+            make_disc(
+                [
+                    make_title(0, "Movie", duration=7200, video="3840x2160"),
+                    make_title(1, "Making Of", duration=1200),
+                ]
+            ),
+            catalog,
+        )
+
+        by_key = {match.scan_local_key: match for match in result.title_matches}
+        self.assertEqual(result.release.name, "Blu-ray ALL America - Test")
+        self.assertEqual(by_key["scan-1:1"].feature.title, "Making Of")
+        self.assertIn("disc 1 of 'Blu-ray ALL Europe - Test'", " ".join(by_key["scan-1:1"].evidence))
+
+    def test_a_scan_of_unknown_type_keeps_every_sibling(self):
+        # No resolution and no drive type: there is no basis to filter on, so the Blu-ray sibling
+        # still fills the 4K-formatted disc's gap — the filter only stands on a known type.
+        disc_1 = _disc_entry(number=1, format="4K", features=[_feature("Test Movie", 7200), _feature("Making Of", None)])
+        disc_2 = _disc_entry(number=2, is_film=False, format="Blu-ray", features=[_feature("Making Of", 1200)])
+        film = _film(releases=[_release(discs=[disc_1, disc_2])])
+        catalog = _FakeCatalog([_search_result()], {1: film})
+
+        result = match_disc(
+            make_disc(
+                [
+                    make_title(0, "Movie", duration=7200, video=None),
+                    make_title(1, "Making Of", duration=1200, video=None),
+                ]
+            ),
+            catalog,
+        )
+
+        by_key = {match.scan_local_key: match for match in result.title_matches}
+        self.assertEqual(by_key["scan-1:1"].feature.title, "Making Of")
+        self.assertIn("cross-filled", " ".join(by_key["scan-1:1"].evidence))
+
 
 class SiblingRescueTests(unittest.TestCase):
     def test_a_title_the_release_lists_nothing_for_is_matched_from_a_sibling(self):
@@ -2577,6 +2660,92 @@ class ManualSelectionTests(unittest.TestCase):
         self.assertEqual(result.precision, precision)
         self.assertIsNotNone(result.title_matches[0].selected)
         self.assertEqual(result.title_matches[0].selected.source, SOURCE_THEDISCDB)
+
+
+class IsolationTests(unittest.TestCase):
+    """How far sibling combining reaches under the user's navigation: a disc pick isolates to the
+    disc's own listing — no fill, split, or rescue — and a release pick confines combining to that
+    release's discs. The combined match spans the page (its type filter lives in CrossFillTests)."""
+
+    def test_a_pinned_disc_isolates_to_its_own_listing(self):
+        # The user picked the extras disc: the film disc of the same release lists the featurette
+        # with a runtime, but the pinned disc's gaps stay gaps — nothing stands in for its listing.
+        film_disc = _disc_entry(
+            number=1, features=[_feature("Test Movie", 7200), _feature("Making Of", 1200)]
+        )
+        extras_disc = _disc_entry(
+            number=2, is_film=False, features=[_feature("Trailer", 300), _feature("Making Of", None)]
+        )
+        release = _release(discs=[film_disc, extras_disc])
+        film = _film(film_id=1, releases=[release])
+        catalog = _FakeCatalog([], {1: film})
+
+        result = match_disc(
+            make_disc([make_title(0, "Movie", duration=7200), make_title(1, "Making Of", duration=1200)]),
+            catalog,
+            selection=MatchSelection(page_id=1, release="Blu-ray ALL America - Test", disc=2),
+        )
+
+        by_key = {match.scan_local_key: match for match in result.title_matches}
+        self.assertEqual(result.disc.number, 2)
+        self.assertIsNone(by_key["scan-1:0"].selected)  # the film disc's listing is not this disc's
+        self.assertIsNone(by_key["scan-1:1"].selected)
+        self.assertTrue(any("isolated to disc 2" in line for line in result.evidence))
+        self.assertNotIn("cross-filled", " ".join(result.evidence))
+        self.assertNotIn("matched from sibling discs", " ".join(result.evidence))
+
+    def test_a_pinned_release_confines_combining_to_that_release(self):
+        # The pin's release lists the featurette without a runtime; the page's other release names
+        # it with one — but combining is confined to the pinned release, so the gap stays a gap.
+        america = _release(
+            name="Blu-ray ALL America - Test",
+            discs=[
+                _disc_entry(number=1, features=[_feature("Test Movie", 7200), _feature("Making Of", None)]),
+                _disc_entry(number=2, is_film=False, features=[_feature("Trailer", 300)]),
+            ],
+        )
+        europe = _release(
+            name="Blu-ray ALL Europe - Test",
+            discs=[_disc_entry(number=1, is_film=False, features=[_feature("Making Of", 1200)])],
+        )
+        film = _film(film_id=1, releases=[europe, america])
+        catalog = _FakeCatalog([], {1: film})
+
+        result = match_disc(
+            make_disc([make_title(0, "Movie", duration=7200), make_title(1, "Making Of", duration=1200)]),
+            catalog,
+            selection=MatchSelection(page_id=1, release="Blu-ray ALL America - Test"),
+        )
+
+        by_key = {match.scan_local_key: match for match in result.title_matches}
+        self.assertEqual(result.release.name, "Blu-ray ALL America - Test")
+        self.assertIsNone(by_key["scan-1:1"].selected)
+        self.assertNotIn("cross-filled", " ".join(result.evidence))
+        self.assertNotIn("matched from sibling discs", " ".join(result.evidence))
+
+    def test_a_pinned_disc_the_release_no_longer_lists_falls_back_to_the_release(self):
+        # The pick's disc number is gone from the page: the release's own discs stand, combining
+        # confined to the release, and the evidence says so rather than failing the pick.
+        release = _release(
+            discs=[
+                _disc_entry(number=1, features=[_feature("Test Movie", 7200), _feature("Making Of", None)]),
+                _disc_entry(number=2, is_film=False, features=[_feature("Making Of", 1200)]),
+            ],
+        )
+        film = _film(film_id=1, releases=[release])
+        catalog = _FakeCatalog([], {1: film})
+
+        result = match_disc(
+            make_disc([make_title(0, "Movie", duration=7200), make_title(1, "Making Of", duration=1200)]),
+            catalog,
+            selection=MatchSelection(page_id=1, release="Blu-ray ALL America - Test", disc=3),
+        )
+
+        self.assertTrue(any("lists no disc 3" in line for line in result.evidence))
+        by_key = {match.scan_local_key: match for match in result.title_matches}
+        # The release's discs stand: disc 1's gap fills from disc 2 as a confined sibling.
+        self.assertEqual(by_key["scan-1:1"].feature.title, "Making Of")
+        self.assertIn("cross-filled", " ".join(by_key["scan-1:1"].evidence))
 
 
 if __name__ == "__main__":
