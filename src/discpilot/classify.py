@@ -3,13 +3,15 @@
 Each title gets one category (main feature, a named extras category, extra, duplicate or clutter),
 a selection recommendation (keep, skip or review) and human-readable evidence for the review UI.
 The structural rules run first, from the scan alone: identical copies (duplicate), titles whose
-runtimes are the sum of other titles (play-all, kept as an extra for review — never skipped) and
-clutter (very short titles and authored clutter names, among the titles the catalog named no title
-for). A catalog match then names what it can: a named match keeps its extra and gives it the
-category the page or the pairing names; an unnamed pairing names nothing and leaves the extra for
-review; competing cuts cite what they matched; every assessment carries its pairing. The catalog's
-placement also decides the main feature: a disc placed on a non-film disc carries none, and the
-duration heuristic stands only for discs the catalog could not place.
+runtimes are the sum of other titles (play-all — never skipped, its verdict shaped by the
+selection preferences) and clutter (very short titles and authored clutter names, among the
+titles the catalog named no title for). A catalog match then names what it can: a named match
+keeps its extra and gives it the category the page or the pairing names; an unnamed pairing names
+nothing and leaves the extra for review; competing cuts cite what they matched; every assessment
+carries its pairing. The catalog's placement also decides the main feature: a disc placed on a
+non-film disc carries none, and the duration heuristic stands only for discs the catalog could
+not place. The selection preferences — which cut is preferred when a disc carries several, and
+how a play-all and its parts are selected together — run last over the assessments.
 """
 
 import re
@@ -42,6 +44,40 @@ TRAILERS = "trailers"
 KEEP = "keep"
 SKIP = "skip"
 REVIEW = "review"
+
+# The cut preferences a matched label can be read against: the words each stands for. A preference
+# other than "all" moves the crowned cuts whose label names another cut to review — never skip, so
+# no cut the user wants is silently dropped.
+CUT_PREFERENCES = ("all", "theatrical", "extended", "directors")
+_CUT_PREFERENCE_WORDS = {
+    "theatrical": ("theatrical",),
+    "extended": ("extended",),
+    "directors": ("director",),
+}
+# The preference as it reads in an evidence line.
+_CUT_PREFERENCE_LABELS = {"theatrical": "theatrical", "extended": "extended", "directors": "director's"}
+# The cut descriptors a matched label can carry: a label carrying one the preferred cut does not
+# name reads as a cut of its own, while a label naming no cut stands — the preference has nothing
+# to read on it.
+_CUT_DESCRIPTORS = (
+    "theatrical", "extended", "director", "uncut", "unrated", "uncensored",
+    "remaster", "restored", "redux", "special edition", "final cut",
+)
+
+# The play-all modes: how a playlist and the parts it plays are selected together. "auto" weighs
+# the playlist's length against `play_all_minutes`; the others select what they name outright.
+PLAY_ALL_MODES = ("auto", "both", "play_all", "parts")
+
+
+@dataclass(frozen=True)
+class SelectionPreferences:
+    """The selection preferences the review's defaults follow: which cut stands when a disc
+    carries several, and how a play-all and its parts are selected together."""
+
+    cut_preference: str = "all"
+    play_all_mode: str = "auto"
+    play_all_minutes: int = 12
+
 
 # -- thresholds ------------------------------------------------------------------------
 
@@ -548,7 +584,105 @@ def _assess_structural(index: int, title: TitleFacts, duplicates: Dict[int, Tupl
     return None
 
 
-def classify_disc(disc: DiscFacts, match: Optional[DiscMatch] = None) -> Tuple[TitleAssessment, ...]:
+def _apply_play_all_preferences(
+    assessments: Sequence[TitleAssessment], titles: Sequence[TitleFacts], play_alls: Dict[int, List[int]],
+    matches: Dict[str, TitleMatch], disc_label: str, preferences: SelectionPreferences,
+) -> Tuple[TitleAssessment, ...]:
+    """The play-all verdicts under the selection preferences.
+
+    The mode says what is selected: "both" selects the play-all and its parts together, "play_all"
+    selects the play-all and leaves its parts unselected, "parts" leaves the play-all unselected
+    and lets the parts keep their own verdicts. "auto" — the default — weighs the play-all's
+    length: one at or below `play_all_minutes` is selected as a single file and its named parts
+    left unselected, one above leaves its named parts selected and waits in review itself. A
+    play-all whose parts are all unnamed is selected on its own in auto, both and play_all — there
+    is nothing to choose between.
+    """
+    mode = preferences.play_all_mode if preferences.play_all_mode in PLAY_ALL_MODES else "auto"
+    if not play_alls or mode == "parts":
+        return tuple(assessments)
+    updated = list(assessments)
+    demoted: Dict[int, str] = {}
+    for index, parts in play_alls.items():
+        named_parts = [
+            part for part in parts
+            if _is_named(titles[part], disc_label) or _named_selected(matches.get(titles[part].scan_local_key))
+        ]
+        duration = titles[index].duration_seconds
+        if mode == "both":
+            selected_line = "selected together with its parts"
+            demote = False
+        elif mode == "play_all":
+            selected_line = "selected on its own, its parts left unselected"
+            demote = True
+        elif not named_parts:
+            selected_line = "its parts are unnamed, so the play-all is selected"
+            demote = False
+        elif duration is not None and duration <= preferences.play_all_minutes * 60:
+            selected_line = ("at {:d} min it is short enough to select as one file, so its parts "
+                             "are left unselected").format(_minutes(duration))
+            demote = True
+        else:
+            # The named parts make the choice real: the play-all waits in review and its parts keep
+            # their own verdicts.
+            continue
+        updated[index] = replace(
+            updated[index], selection_recommendation=KEEP,
+            evidence=updated[index].evidence + (selected_line,),
+        )
+        if demote:
+            for part in named_parts:
+                if updated[part].selection_recommendation == KEEP and updated[part].classification != MAIN_FEATURE:
+                    demoted[part] = "the play-all is selected; title {:d} is one of its parts".format(
+                        titles[index].make_mkv_number)
+    for part, reason in demoted.items():
+        updated[part] = replace(
+            updated[part], selection_recommendation=REVIEW, evidence=updated[part].evidence + (reason,),
+        )
+    return tuple(updated)
+
+
+def _apply_cut_preference(
+    assessments: Sequence[TitleAssessment], titles: Sequence[TitleFacts], matches: Dict[str, TitleMatch],
+    main_indexes: FrozenSet[int], preferences: SelectionPreferences,
+) -> Tuple[TitleAssessment, ...]:
+    """Move crowned cuts the cut preference does not name out of the default selection.
+
+    Only a label that names a cut can be moved: one carrying a descriptor other than the preferred
+    one reads as a different cut, while a label naming no cut at all is left alone — the preference
+    has nothing to read on it. A moved cut is left unchecked rather than skipped: the user can
+    still select it.
+    """
+    words = _CUT_PREFERENCE_WORDS.get(preferences.cut_preference)
+    if words is None or len(main_indexes) <= 1:
+        return tuple(assessments)
+    preferred = _CUT_PREFERENCE_LABELS.get(preferences.cut_preference, preferences.cut_preference)
+    updated = list(assessments)
+    for index in sorted(main_indexes):
+        assessment = updated[index]
+        if assessment.selection_recommendation != KEEP:
+            continue
+        match = matches.get(titles[index].scan_local_key)
+        selected = match.selected if match is not None else None
+        label = selected.label if selected is not None and selected.named else ""
+        lowered = label.casefold()
+        if not any(descriptor in lowered for descriptor in _CUT_DESCRIPTORS):
+            continue
+        if any(word in lowered for word in words):
+            continue
+        updated[index] = replace(
+            assessment, selection_recommendation=REVIEW,
+            evidence=assessment.evidence + (
+                'you preferred the {:s} cut; the matched label "{:s}" is a different cut'.format(preferred, label),
+            ),
+        )
+    return tuple(updated)
+
+
+def classify_disc(
+    disc: DiscFacts, match: Optional[DiscMatch] = None,
+    preferences: Optional[SelectionPreferences] = None,
+) -> Tuple[TitleAssessment, ...]:
     """Classify every title of one scan, in title order.
 
     A title the catalog's precision pairing names the main movie is the main feature itself: the
@@ -557,8 +691,9 @@ def classify_disc(disc: DiscFacts, match: Optional[DiscMatch] = None) -> Tuple[T
     the same runtime: the first in title order stands as the keep and the rest go to review; pairings
     at different runtimes are different cuts and all stand as keeps. The structural rules run
     first: an identical copy is a duplicate to skip, a title whose runtime is the sum of other
-    titles is a play-all left as an extra for review — its page's commentary note inheriting down
-    to its parts — and clutter (very short titles, authored clutter names) is skipped among the
+    titles is a play-all extra — the selection preferences shape its verdict, and its page's
+    commentary note inherits down to its parts — and clutter (very short titles, authored
+    clutter names) is skipped among the
     titles duplicate and play-all left — parts included, the structural rule having already
     considered those content segments. A catalog match then names what it can: a named match keeps
     its extra and gives it the category the page or the pairing names, an unnamed pairing names
@@ -569,8 +704,11 @@ def classify_disc(disc: DiscFacts, match: Optional[DiscMatch] = None) -> Tuple[T
     and cuts at distinct runtimes are different cuts and each stands as a keep; everything else is
     an extra. The duration heuristic runs on every disc the catalog matched; a non-film placement
     stands down only its below-floor fallback, so a bonus disc's longest short stays an extra while
-    a feature-length title crowns wherever it stands.
+    a feature-length title crowns wherever it stands. The selection preferences run last: which
+    cut is preferred among the crowned cuts, and how a play-all and its parts are selected
+    together.
     """
+    prefs = preferences if preferences is not None else SelectionPreferences()
     titles = disc.titles
     matches = {tm.scan_local_key: tm for tm in match.title_matches} if match is not None else {}
     duplicates = _find_duplicates(titles, disc.disc_label)
@@ -658,4 +796,5 @@ def classify_disc(disc: DiscFacts, match: Optional[DiscMatch] = None) -> Tuple[T
         for part in part_indices:
             if assessments[part].commentary is None:
                 assessments[part] = replace(assessments[part], commentary=note)
-    return tuple(assessments)
+    preferred = _apply_play_all_preferences(assessments, titles, play_alls, matches, disc.disc_label, prefs)
+    return _apply_cut_preference(preferred, titles, matches, main_indexes, prefs)

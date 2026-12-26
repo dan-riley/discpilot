@@ -14,7 +14,7 @@ from .catalog.base import CatalogError, CatalogSource, SearchResult
 from .catalog.cache import FileCache, default_cache_dir
 from .catalog.dvdcompare import DvdCompareCatalog
 from .catalog.thediscdb import TheDiscDbCatalog, TheDiscDbMatch
-from .classify import TitleAssessment, classify_disc
+from .classify import SelectionPreferences, TitleAssessment, classify_disc
 from .commentary import identify_commentaries
 from .discinfo import DiscFacts, disc_facts
 from .fingerprint import fingerprint_disc
@@ -53,6 +53,7 @@ def analyze_disc(
     catalog: Optional[CatalogSource] = None,
     thediscdb: Optional[TheDiscDbCatalog] = None,
     style: Optional[NamingStyle] = None,
+    preferences: Optional[SelectionPreferences] = None,
     query: Optional[str] = None,
     disc_label: str = "",
     on_message: Optional[Callable[[str], None]] = None,
@@ -84,8 +85,10 @@ def analyze_disc(
     `candidates` carries the search results the pick came from into the result. `precision` skips
     the TheDiscDB lookup entirely and uses the given candidates as-is — an empty tuple means "no
     precision layer, do not look one up", which is how a re-match reuses the scan's earlier hit
-    without another round trip. `scan_id` keeps the scan's identity across a re-match: a reused
-    precision candidate's pairings are keyed by scan_local_key ("scan_id:title number"), so a
+    without another round trip. `preferences` carries the selection preferences — which cut is
+    preferred when a disc carries several, and how a play-all and its parts are selected — that
+    classification's defaults follow. `scan_id` keeps the scan's identity across a re-match: a reused precision
+    candidate's pairings are keyed by scan_local_key ("scan_id:title number"), so a
     re-match under a fresh id would drop every pairing.
     """
     report = on_message if on_message is not None else lambda message: None
@@ -107,7 +110,7 @@ def analyze_disc(
         group_features=naming_style.group_features,
         progress=progress,
     )
-    assessments = _attach_commentaries(facts, match, classify_disc(facts, match))
+    assessments = _attach_commentaries(facts, match, classify_disc(facts, match, preferences=preferences))
     work = _work_info(match)
     naming = propose_names(facts, assessments, naming_style, work=work)
     report(_summary(match, assessments, naming))

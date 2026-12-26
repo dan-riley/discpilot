@@ -1,4 +1,4 @@
-"""The settings dialog: Metadata / Naming / Output tabs.
+"""The settings dialog: Metadata / Naming / Selection / Output tabs.
 
 The dialog edits a copy of the app settings and hands the result back through `settings()`;
 nothing is written until the main window accepts the dialog. The combos only offer the registered
@@ -8,6 +8,10 @@ an empty one anyway, and rejecting it here keeps the mistake where the user made
 The Naming tab carries the customization knobs on top of the selected preset and a live preview:
 the library folder, the main file and an extras path, rebuilt from the current widget values through
 `naming.preview()`, so the knobs show what they do without a scan.
+
+The Selection tab carries the selection preferences: which cut to prefer when a disc carries
+several, how a play-all playlist and its parts are selected, and the length under which a
+play-all counts as short.
 
 The knobs follow the selected preset until the user touches one: each checkbox shows the preset's
 effective value and pins it when toggled. The follow-preset entries name the selected server
@@ -33,6 +37,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QMessageBox,
     QPushButton,
+    QSpinBox,
     QTabWidget,
     QVBoxLayout,
     QWidget,
@@ -49,7 +54,7 @@ from discpilot.naming import (
     STYLES,
     SUFFIX,
 )
-from discpilot.settings import DEFAULT_OUTPUT_FOLDER, NAMING_KNOBS, AppSettings
+from discpilot.settings import DEFAULT_OUTPUT_FOLDER, NAMING_KNOBS, PLAY_ALL_MINUTES_RANGE, AppSettings
 
 # The Extras folder combo's data for "one folder with a custom name"; the name itself lives in
 # the adjacent edit and is what gets persisted.
@@ -79,6 +84,7 @@ class SettingsDialog(QDialog):
         tabs = QTabWidget(self)
         tabs.addTab(self._metadata_tab(), "Metadata")
         tabs.addTab(self._naming_tab(), "Naming")
+        tabs.addTab(self._selection_tab(), "Selection")
         tabs.addTab(self._output_tab(), "Output")
         # After every tab exists: seeding and the preview read the dialog's widgets through settings().
         self._seed_knob_checks()
@@ -112,6 +118,9 @@ class SettingsDialog(QDialog):
             tag_separator=self._separator_pin,
             group_features=self.group_features_check.isChecked(),
             group_trailers=self.group_trailers_check.isChecked(),
+            cut_preference=self.cut_preference_combo.currentData(),
+            play_all_mode=self.play_all_mode_combo.currentData(),
+            play_all_minutes=self.play_all_spin.value(),
             output_folder=self.output_edit.text().strip(),
             **self._knob_pins,
         )
@@ -337,6 +346,58 @@ class SettingsDialog(QDialog):
         self.preview_labels["Folder"].setText(folder)
         self.preview_labels["Movie"].setText(movie)
         self.preview_labels["Extras"].setText(extras)
+
+    def _selection_tab(self) -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        form = QFormLayout()
+        self.cut_preference_combo = QComboBox()
+        self.cut_preference_combo.addItem("All cuts", "all")
+        self.cut_preference_combo.addItem("Theatrical", "theatrical")
+        self.cut_preference_combo.addItem("Extended", "extended")
+        self.cut_preference_combo.addItem("Director's", "directors")
+        self.cut_preference_combo.setCurrentIndex(
+            max(0, self.cut_preference_combo.findData(self._settings.cut_preference))
+        )
+        self.cut_preference_combo.setToolTip(
+            "Choose the cut you prefer when a disc has more than one. Cuts that don't match your "
+            "preference won't be selected for you, but you can still select them yourself."
+        )
+        form.addRow("Preferred cut", self.cut_preference_combo)
+        self.play_all_mode_combo = QComboBox()
+        self.play_all_mode_combo.addItem("Automatic (by length)", "auto")
+        self.play_all_mode_combo.addItem("Play-all and parts", "both")
+        self.play_all_mode_combo.addItem("Play-all only", "play_all")
+        self.play_all_mode_combo.addItem("Parts only", "parts")
+        self.play_all_mode_combo.setCurrentIndex(
+            max(0, self.play_all_mode_combo.findData(self._settings.play_all_mode))
+        )
+        self.play_all_mode_combo.setToolTip(
+            "How a play-all playlist (one that contains multiple segments) is selected together with "
+            "its parts. Automatic decides by length: a short play-all is selected and a long one is "
+            "left for you to decide. The other choices ignore the length and always select both, only "
+            "the playlist, or only the parts."
+        )
+        form.addRow("Play-all", self.play_all_mode_combo)
+        low, high = PLAY_ALL_MINUTES_RANGE
+        self.play_all_spin = QSpinBox()
+        self.play_all_spin.setRange(low, high)
+        self.play_all_spin.setValue(self._settings.play_all_minutes)
+        self.play_all_spin.setSuffix(" min")
+        self.play_all_spin.setToolTip(
+            "Only used by Automatic: a play-all at or below this length is selected "
+            "instead of its parts."
+        )
+        form.addRow("Short play-all up to", self.play_all_spin)
+        # The length only applies when the mode is Automatic.
+        self.play_all_mode_combo.currentIndexChanged.connect(self._on_play_all_mode_changed)
+        self._on_play_all_mode_changed()
+        layout.addLayout(form)
+        layout.addStretch(1)
+        return page
+
+    def _on_play_all_mode_changed(self) -> None:
+        self.play_all_spin.setEnabled(self.play_all_mode_combo.currentData() == "auto")
 
     def _output_tab(self) -> QWidget:
         page = QWidget()

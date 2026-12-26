@@ -1,6 +1,6 @@
 """Settings wiring tests: the main window loads the settings at startup, persists
-changes, keeps the worker's naming style current, and re-renders the scan on screen
-under a naming change without waiting for a rescan.
+changes, keeps the worker's naming style and selection preferences current, and
+re-renders the scan on screen under a naming change without waiting for a rescan.
 """
 
 import os
@@ -109,17 +109,28 @@ class SettingsWiringTests(unittest.TestCase):
             AppSettings(
                 naming_style="kodi",
                 extras_style="suffix",
+                cut_preference="theatrical",
+                play_all_mode="play_all",
+                play_all_minutes=20,
                 output_folder="/movies",
             )
         )
         self.assertEqual(window.output_edit.text(), "/movies")
         style = window._catalog_worker.naming_style
         self.assertEqual((style.key, style.extras_style), ("kodi", "suffix"))
+        preferences = window._catalog_worker.preferences
+        self.assertEqual(
+            (preferences.cut_preference, preferences.play_all_mode, preferences.play_all_minutes),
+            ("theatrical", "play_all", 20),
+        )
         self.assertEqual(
             load_settings(self.settings_path),
             AppSettings(
                 naming_style="kodi",
                 extras_style="suffix",
+                cut_preference="theatrical",
+                play_all_mode="play_all",
+                play_all_minutes=20,
                 output_folder="/movies",
             ),
         )

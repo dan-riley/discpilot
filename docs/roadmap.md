@@ -390,6 +390,16 @@ segments all matched correctly stayed review — and stays review once grouped n
 group, because its pieces are all there. The structural path also drops the "the catalog matched
 it to …" evidence line a named match would carry.
 
+**2026-12-26**: the preference side is built. The settings dialog's new Selection tab carries the
+cut preference (all cuts / theatrical / extended / director's, default all), the play-all mode
+(Automatic by length — the default / play-all and parts / play-all only / parts only) and the
+short-play-all threshold (default 15 minutes, used by Automatic only). In Automatic, a play-all
+whose parts are bare — named by neither disc nor catalog — is selected at any length; with named
+parts, at or below the threshold the play-all is selected and its parts left
+unselected, above it the named parts are selected and the play-all waits. The cut preference moves
+crowned cuts whose matched label names another cut to review and leaves a label
+naming no cut alone. What remains of the item is the work-level edition.
+
 #### Default selection and output-name templates
 
 The parity work's convenience items: what the review selects by default when it

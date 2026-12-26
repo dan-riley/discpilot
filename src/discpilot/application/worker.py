@@ -16,6 +16,7 @@ from discpilot.analysis import DiscAnalysis, analyze_disc
 from discpilot.catalog.cache import FileCache, default_cache_dir
 from discpilot.catalog.dvdcompare import DvdCompareCatalog
 from discpilot.catalog.thediscdb import TheDiscDbMatch
+from discpilot.classify import SelectionPreferences
 from discpilot.engine.adapter import EngineAdapter, ScannedTitle
 from discpilot.matcher import MatchSelection
 from discpilot.naming import JELLYFIN, NamingStyle
@@ -175,6 +176,8 @@ class CatalogWorker(QObject):
         # The naming preset analyses propose for; the main window sets it from the settings before
         # each job starts, so analyze() reads it at job start rather than at construction.
         self.naming_style: NamingStyle = JELLYFIN
+        # The selection preferences analyses follow, set from the settings the same way.
+        self.preferences: SelectionPreferences = SelectionPreferences()
 
     @Slot(str, object, str)
     def analyze(self, source: str, titles: List[ScannedTitle], disc_label: str = "") -> None:
@@ -189,6 +192,7 @@ class CatalogWorker(QObject):
                 source,
                 titles,
                 style=self.naming_style,
+                preferences=self.preferences,
                 disc_label=disc_label,
                 on_message=self.message_received.emit,
                 on_progress=self.analysis_progress.emit,
@@ -225,6 +229,7 @@ class CatalogWorker(QObject):
                     source,
                     titles,
                     style=self.naming_style,
+                    preferences=self.preferences,
                     disc_label=disc_label,
                     selection=selection,
                     query=self._last_query,
@@ -244,6 +249,7 @@ class CatalogWorker(QObject):
                         source,
                         titles,
                         style=self.naming_style,
+                        preferences=self.preferences,
                         disc_label=disc_label,
                         selection=selection,
                         query=self._last_query,
@@ -283,6 +289,7 @@ class CatalogWorker(QObject):
                 source,
                 titles,
                 style=self.naming_style,
+                preferences=self.preferences,
                 disc_label=disc_label,
                 on_message=self.message_received.emit,
                 on_progress=self.analysis_progress.emit,
@@ -324,6 +331,7 @@ class CatalogWorker(QObject):
                 source,
                 titles,
                 style=self.naming_style,
+                preferences=self.preferences,
                 disc_label=disc_label,
                 on_message=self.message_received.emit,
                 on_progress=self.analysis_progress.emit,

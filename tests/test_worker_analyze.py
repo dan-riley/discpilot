@@ -17,6 +17,7 @@ from PySide6.QtWidgets import QApplication
 
 import discpilot.application.worker as worker_module
 from discpilot.application.worker import CatalogWorker, EngineWorker
+from discpilot.classify import SelectionPreferences
 from discpilot.engine.adapter import EngineAdapter, ScannedTitle
 from discpilot.matcher import MatchSelection
 from discpilot.naming import KODI
@@ -110,7 +111,8 @@ class CatalogAnalyzeTests(unittest.TestCase):
         sentinel.match = mock.Mock(precision=None, candidates=())
         calls = []
 
-        def fake_analyze(source, titles, on_message=None, on_progress=None, style=None, disc_label=""):
+        def fake_analyze(source, titles, on_message=None, on_progress=None, style=None,
+                         disc_label="", preferences=None):
             calls.append((source, titles))
             if on_progress is not None:
                 on_progress("Checking TheDiscDB for this disc…")
@@ -130,7 +132,8 @@ class CatalogAnalyzeTests(unittest.TestCase):
         self.assertEqual(len(self.finished), 1)
 
     def test_a_pipeline_failure_reports_on_the_message_log_and_still_finishes(self):
-        def fake_analyze(source, titles, on_message=None, on_progress=None, style=None, disc_label=""):
+        def fake_analyze(source, titles, on_message=None, on_progress=None, style=None,
+                         disc_label="", preferences=None):
             raise RuntimeError("boom")
 
         with mock.patch.object(worker_module, "analyze_disc", fake_analyze):
@@ -149,6 +152,15 @@ class CatalogAnalyzeTests(unittest.TestCase):
         with mock.patch.object(worker_module, "analyze_disc") as analyze:
             self.worker.analyze("disc:0", [])
         self.assertEqual(analyze.call_args.kwargs["style"], KODI)
+
+    def test_analyze_carries_the_workers_selection_preferences(self):
+        # The main window sets the preferences from the settings before each job; analyze() carries
+        # them into the pipeline the way it carries the style.
+        preferences = SelectionPreferences(cut_preference="theatrical", play_all_minutes=15)
+        self.worker.preferences = preferences
+        with mock.patch.object(worker_module, "analyze_disc") as analyze:
+            self.worker.analyze("disc:0", [])
+        self.assertEqual(analyze.call_args.kwargs["preferences"], preferences)
 
     def test_the_drive_label_rides_into_every_pipeline_run(self):
         # analyze stores the drive-reported label with the scan; the re-match, the search, and the

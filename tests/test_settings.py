@@ -9,6 +9,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from discpilot.classify import SelectionPreferences
 from discpilot.naming import BOTH, FOLDERS, JELLYFIN, KODI, PLEX, SEPARATOR_DOT, SEPARATOR_HYPHEN, SUFFIX
 from discpilot.settings import AppSettings, load_settings, save_settings
 
@@ -63,12 +64,25 @@ class SettingsTests(unittest.TestCase):
                     "extras_style": "folders-ish",
                     "tag_separator": "slashes",
                     "output_folder": None,
+                    "cut_preference": "boxoffice",
+                    "play_all_mode": "bogus",
+                    "play_all_minutes": 999,
                 }
             ),
             encoding="utf-8",
         )
         settings = load_settings(self.path)
         self.assertEqual(settings, AppSettings())
+
+    def test_the_selection_preferences_round_trip(self):
+        settings = AppSettings(cut_preference="theatrical", play_all_mode="play_all", play_all_minutes=15)
+        save_settings(self.path, settings)
+        loaded = load_settings(self.path)
+        self.assertEqual(loaded, settings)
+        self.assertEqual(
+            loaded.selection_preferences(),
+            SelectionPreferences(cut_preference="theatrical", play_all_mode="play_all", play_all_minutes=15),
+        )
 
     def test_a_stale_collision_setting_is_ignored(self):
         self.path.write_text(

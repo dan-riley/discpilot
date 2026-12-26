@@ -66,6 +66,7 @@ from discpilot.classify import (
     MAIN_FEATURE,
     REVIEW,
     SCENES,
+    SelectionPreferences,
     SHORTS,
     TRAILERS,
     TitleAssessment,
@@ -1230,8 +1231,9 @@ class MainWindow(QMainWindow):
         self._catalog_thread = QThread(self)
         self._catalog_worker = CatalogWorker()
         self._catalog_worker.moveToThread(self._catalog_thread)
-        # The naming preset analyses propose for; _apply_settings keeps it current.
+        # The naming preset and selection preferences analyses follow; _apply_settings keeps them current.
         self._catalog_worker.naming_style = self._settings.resolved_style()
+        self._catalog_worker.preferences = self._settings.selection_preferences()
         self.scan_requested.connect(self._worker.scan, Qt.ConnectionType.QueuedConnection)
         self.rip_requested.connect(self._worker.rip, Qt.ConnectionType.QueuedConnection)
         self.rematch_requested.connect(self._catalog_worker.rematch, Qt.ConnectionType.QueuedConnection)
@@ -1389,6 +1391,7 @@ class MainWindow(QMainWindow):
         if settings.output_folder and settings.output_folder != self.output_edit.text().strip():
             self.output_edit.setText(settings.output_folder)
         self._catalog_worker.naming_style = settings.resolved_style()
+        self._catalog_worker.preferences = settings.selection_preferences()
         if settings.resolved_style() != previous:
             self._rerender_naming()
 

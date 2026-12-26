@@ -154,6 +154,17 @@ Selection recommendation and name are separate decisions: a confidently named
 extra may still be recommended for Skip, and a title can be worth ripping even
 when its name is unknown.
 
+Two user preferences shape the recommendations. The cut preference decides
+which cut is preferred when a disc carries several: cuts that don't match the
+preference move to review, so no wanted cut is silently dropped.
+The play-all mode decides between a play-all and its parts. Automatic (the
+default) uses the short-play-all threshold: a play-all whose segments are named
+by neither disc nor catalog is selected at any length; with named segments, a
+play-all at or below the threshold is selected while its parts are
+left unselected, and above it the named parts are selected and the play-all
+waits. The other modes ignore the threshold and always select both, only the
+play-all, or only the parts.
+
 ### 4. Generate names and paths
 
 Internal naming rules convert the chosen work/release, title classification,

@@ -62,6 +62,23 @@ class SettingsDialogTests(unittest.TestCase):
             ),
         )
 
+    def test_the_selection_tab_shows_and_returns_the_preferences(self):
+        dialog = SettingsDialog(AppSettings(cut_preference="extended", play_all_mode="parts", play_all_minutes=20))
+        self.addCleanup(dialog.deleteLater)
+        self.assertEqual(dialog.cut_preference_combo.currentData(), "extended")
+        self.assertEqual(dialog.play_all_mode_combo.currentData(), "parts")
+        self.assertEqual(dialog.play_all_spin.value(), 20)
+        # The length only applies to Automatic, so another mode disables the spin box.
+        self.assertFalse(dialog.play_all_spin.isEnabled())
+        dialog.cut_preference_combo.setCurrentIndex(dialog.cut_preference_combo.findData("directors"))
+        dialog.play_all_mode_combo.setCurrentIndex(dialog.play_all_mode_combo.findData("auto"))
+        dialog.play_all_spin.setValue(8)
+        edited = dialog.settings()
+        self.assertEqual(edited.cut_preference, "directors")
+        self.assertEqual(edited.play_all_mode, "auto")
+        self.assertEqual(edited.play_all_minutes, 8)
+        self.assertTrue(dialog.play_all_spin.isEnabled())
+
     def test_the_output_folder_seeds_from_the_default_so_ok_cannot_be_empty(self):
         dialog = SettingsDialog(AppSettings())
         self.addCleanup(dialog.deleteLater)

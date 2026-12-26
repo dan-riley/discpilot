@@ -15,6 +15,7 @@ from discpilot.classify import (
     MAIN_FEATURE,
     REVIEW,
     SCENES,
+    SelectionPreferences,
     SHORTS,
     SKIP,
     TRAILERS,
@@ -25,10 +26,10 @@ from discpilot.matcher import CONF_NONE, SOURCE_DVDIGNORE, SOURCE_THEDISCDB, Dis
 from builders import make_disc, make_title
 
 
-def _assessments(titles, match=None, label=""):
+def _assessments(titles, match=None, label="", preferences=None):
     """Classify one disc and index the assessments by scan-local key."""
     disc = make_disc(titles, label=label)
-    return {assessment.scan_local_key: assessment for assessment in classify_disc(disc, match)}
+    return {assessment.scan_local_key: assessment for assessment in classify_disc(disc, match, preferences)}
 
 
 def _title_match(key, label, feature_type=None, selected=True, parent_title=None):
@@ -269,10 +270,10 @@ class DuplicateTests(unittest.TestCase):
 
 
 class PlayAllTests(unittest.TestCase):
-    """A title whose runtime is the sum of other titles' is a play-all: an extra for review,
-    never a structural skip. Its parts are unnamed extras for review too; which of play-all and
-    pieces to keep stays the user's to check. A precision pairing naming the title the main movie
-    lifts the claim — the catalog's identification outranks the structural inference."""
+    """A title whose runtime is the sum of other titles' is a play-all: an extra, never a
+    structural skip. The selection preferences shape its verdict — bare parts leave it standing
+    as the selection, named parts leave it in review — and a precision pairing naming the title
+    the main movie lifts the claim: the catalog's identification outranks the structural inference."""
 
     @staticmethod
     def _disc(play_all_duration=1000, part_durations=(400, 350, 240), part_clips=("1", "2", "3"),
@@ -440,6 +441,156 @@ class PlayAllTests(unittest.TestCase):
         self.assertEqual(by_key["scan-1:3"].classification, DUPLICATE)
         self.assertEqual(by_key["scan-1:1"].classification, EXTRA)
         self.assertIn("Play All", " ".join(by_key["scan-1:1"].evidence))
+
+
+class SelectionPreferenceTests(unittest.TestCase):
+    """The selection preferences shape the review's defaults: which cut is preferred when a disc
+    carries several, and how a play-all and its parts are selected together."""
+
+    @staticmethod
+    def _play_all_disc(play_all_duration, part_durations, part_names=("DS 1", "DS 2")):
+        titles = [make_title(0, "Movie", duration=7200, size=8_000_000_000, source="00800.mpls",
+                             segment_map="99")]
+        titles.append(make_title(1, "Deleted Scenes Play All", duration=play_all_duration,
+                                 size=9_000_000_000, source="00731.mpls", segment_map="1,2"))
+        for offset, (duration, name) in enumerate(zip(part_durations, part_names)):
+            titles.append(make_title(2 + offset, name, duration=duration,
+                                     size=1_000_000_000 + offset, source="0070{:d}.mpls".format(offset),
+                                     segment_map=str(offset + 1)))
+        return titles
+
+    @staticmethod
+    def _named_parts(*labels):
+        return _disc_match(*[_title_match("scan-1:{:d}".format(2 + offset), label,
+                                          feature_type="deleted scenes")
+                             for offset, label in enumerate(labels)])
+
+    def test_a_play_all_whose_parts_are_bare_is_selected(self):
+        titles = self._play_all_disc(550, (300, 250), part_names=("", ""))
+        by_key = _assessments(titles)
+
+        play_all = by_key["scan-1:1"]
+        self.assertEqual(play_all.classification, EXTRA)
+        self.assertEqual(play_all.selection_recommendation, KEEP)
+        self.assertIn("the play-all is selected", " ".join(play_all.evidence))
+        # The bare parts stay extras for review: nothing named them.
+        for key in ("scan-1:2", "scan-1:3"):
+            self.assertEqual(by_key[key].selection_recommendation, REVIEW)
+
+    def test_a_short_play_all_is_selected_and_its_named_parts_are_left_unselected(self):
+        # 550 s is under the default 12 minutes: the play-all is selected as one file, and the
+        # named parts — keeps on their own — wait in review while it does.
+        titles = self._play_all_disc(550, (300, 250))
+        by_key = _assessments(titles, self._named_parts("DS 1", "DS 2"))
+
+        play_all = by_key["scan-1:1"]
+        self.assertEqual(play_all.selection_recommendation, KEEP)
+        self.assertIn("short enough to select as one file", " ".join(play_all.evidence))
+        for key in ("scan-1:2", "scan-1:3"):
+            part = by_key[key]
+            self.assertEqual(part.selection_recommendation, REVIEW)
+            self.assertIn("the play-all is selected", " ".join(part.evidence))
+
+    def test_a_long_play_all_with_named_parts_waits_in_review(self):
+        # Above the threshold the named parts are selected and the play-all waits for a decision.
+        titles = self._play_all_disc(750, (400, 350))
+        by_key = _assessments(titles, self._named_parts("DS 1", "DS 2"))
+
+        self.assertEqual(by_key["scan-1:1"].selection_recommendation, REVIEW)
+        for key in ("scan-1:2", "scan-1:3"):
+            self.assertEqual(by_key[key].selection_recommendation, KEEP)
+
+    def test_the_threshold_boundary_is_inclusive(self):
+        # 720 s is exactly the default 12 minutes: the play-all is selected as one file.
+        titles = self._play_all_disc(720, (400, 320))
+        by_key = _assessments(titles, self._named_parts("DS 1", "DS 2"))
+        self.assertEqual(by_key["scan-1:1"].selection_recommendation, KEEP)
+
+    def test_a_custom_threshold_selects_a_longer_play_all_too(self):
+        titles = self._play_all_disc(900, (500, 400))
+        by_key = _assessments(titles, self._named_parts("DS 1", "DS 2"),
+                              preferences=SelectionPreferences(play_all_minutes=20))
+        self.assertEqual(by_key["scan-1:1"].selection_recommendation, KEEP)
+
+    def test_the_both_mode_selects_the_play_all_and_its_parts(self):
+        titles = self._play_all_disc(750, (400, 350))
+        by_key = _assessments(titles, self._named_parts("DS 1", "DS 2"),
+                              preferences=SelectionPreferences(play_all_mode="both"))
+
+        play_all = by_key["scan-1:1"]
+        self.assertEqual(play_all.selection_recommendation, KEEP)
+        self.assertIn("selected together with its parts", " ".join(play_all.evidence))
+        for key in ("scan-1:2", "scan-1:3"):
+            self.assertEqual(by_key[key].selection_recommendation, KEEP)
+
+    def test_the_play_all_only_mode_demotes_its_parts_at_any_length(self):
+        titles = self._play_all_disc(750, (400, 350))
+        by_key = _assessments(titles, self._named_parts("DS 1", "DS 2"),
+                              preferences=SelectionPreferences(play_all_mode="play_all"))
+
+        play_all = by_key["scan-1:1"]
+        self.assertEqual(play_all.selection_recommendation, KEEP)
+        self.assertIn("selected on its own", " ".join(play_all.evidence))
+        for key in ("scan-1:2", "scan-1:3"):
+            part = by_key[key]
+            self.assertEqual(part.selection_recommendation, REVIEW)
+            self.assertIn("the play-all is selected", " ".join(part.evidence))
+
+    def test_the_parts_only_mode_leaves_the_play_all_unselected(self):
+        # Even a short play-all stays for the user when the mode says parts only.
+        titles = self._play_all_disc(550, (300, 250))
+        by_key = _assessments(titles, self._named_parts("DS 1", "DS 2"),
+                              preferences=SelectionPreferences(play_all_mode="parts"))
+
+        self.assertEqual(by_key["scan-1:1"].selection_recommendation, REVIEW)
+        for key in ("scan-1:2", "scan-1:3"):
+            self.assertEqual(by_key[key].selection_recommendation, KEEP)
+
+    @staticmethod
+    def _cut_disc(first_name, first_duration, second_name, second_duration):
+        return [
+            make_title(0, first_name, duration=first_duration, size=8_000_000_000, source="00800.mpls"),
+            make_title(1, second_name, duration=second_duration, size=8_500_000_000, source="00801.mpls"),
+        ]
+
+    def test_the_cut_preference_default_keeps_every_cut(self):
+        titles = self._cut_disc("Movie (Theatrical Cut)", 7200, "Movie (Extended Cut)", 8100)
+        match = _disc_match(_title_match("scan-1:0", "Movie (Theatrical Cut)"),
+                            _title_match("scan-1:1", "Movie (Extended Cut)"))
+        by_key = _assessments(titles, match)
+
+        for key in ("scan-1:0", "scan-1:1"):
+            self.assertEqual(by_key[key].selection_recommendation, KEEP)
+
+    def test_the_cut_preference_moves_another_cut_to_review(self):
+        titles = self._cut_disc("Movie (Theatrical Cut)", 7200, "Movie (Extended Cut)", 8100)
+        match = _disc_match(_title_match("scan-1:0", "Movie (Theatrical Cut)"),
+                            _title_match("scan-1:1", "Movie (Extended Cut)"))
+        by_key = _assessments(titles, match, preferences=SelectionPreferences(cut_preference="theatrical"))
+
+        self.assertEqual(by_key["scan-1:0"].selection_recommendation, KEEP)
+        demoted = by_key["scan-1:1"]
+        self.assertEqual(demoted.selection_recommendation, REVIEW)
+        self.assertIn("you preferred the theatrical cut", " ".join(demoted.evidence))
+
+    def test_a_label_naming_no_cut_is_left_selected(self):
+        # The preference reads only what a label names: a bare title carries no cut to demote.
+        titles = self._cut_disc("Movie", 7200, "Movie (Extended Cut)", 8100)
+        match = _disc_match(_title_match("scan-1:0", "Movie"),
+                            _title_match("scan-1:1", "Movie (Extended Cut)"))
+        by_key = _assessments(titles, match, preferences=SelectionPreferences(cut_preference="theatrical"))
+
+        self.assertEqual(by_key["scan-1:0"].selection_recommendation, KEEP)
+        self.assertEqual(by_key["scan-1:1"].selection_recommendation, REVIEW)
+
+    def test_the_directors_preference_keeps_a_directors_cut(self):
+        titles = self._cut_disc("Movie (Director's Cut)", 8100, "Movie (Theatrical Cut)", 7200)
+        match = _disc_match(_title_match("scan-1:0", "Movie (Director's Cut)"),
+                            _title_match("scan-1:1", "Movie (Theatrical Cut)"))
+        by_key = _assessments(titles, match, preferences=SelectionPreferences(cut_preference="directors"))
+
+        self.assertEqual(by_key["scan-1:0"].selection_recommendation, KEEP)
+        self.assertEqual(by_key["scan-1:1"].selection_recommendation, REVIEW)
 
 
 class MatchConsumingTests(unittest.TestCase):
