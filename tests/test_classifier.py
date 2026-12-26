@@ -332,6 +332,26 @@ class PlayAllTests(unittest.TestCase):
 
         self.assertNotIn("Play All", " ".join(by_key["scan-1:1"].evidence))
 
+    def test_a_feature_length_assembly_of_raw_clips_is_not_a_play_all(self):
+        # The disc keeps the film's raw clips beside the playlist that reassembles them, and their
+        # runtimes sum to the playlist's. A play-all is a compilation of extras: a feature-length
+        # title assembled from raw clips is the film itself, and the version split — not the
+        # play-all rule — decides what it is, so the assembly stands as the main feature instead
+        # of being demoted to an extra.
+        titles = [
+            make_title(0, "Movie", duration=6800, size=8_000_000_000, source="00590.mpls",
+                       segment_map="1,2,3"),
+            make_title(1, "Movie clip one", duration=3400, size=1_000_000_000, source="00001.m2ts",
+                       segment_map="1"),
+            make_title(2, "Movie clip two", duration=3390, size=1_000_000_001, source="00002.m2ts",
+                       segment_map="2"),
+        ]
+        by_key = _assessments(titles)
+
+        self.assertNotIn("Play All", " ".join(by_key["scan-1:0"].evidence))
+        self.assertEqual(by_key["scan-1:0"].classification, MAIN_FEATURE)
+        self.assertEqual(by_key["scan-1:0"].selection_recommendation, KEEP)
+
     def test_dvd_sources_do_not_get_play_all_detection(self):
         # DVD segment numbers are per-title, so a map match across titles means nothing there.
         titles = [
@@ -765,9 +785,10 @@ class MatchConsumingTests(unittest.TestCase):
         self.assertIsNone(by_key["scan-1:1"].selected_match)
         self.assertEqual(by_key["scan-1:1"].match_candidates, ())
 
-    def test_competing_cuts_that_matched_cite_what_they_are(self):
-        # Identification says which cut each title is; choosing between them stays a preference,
-        # so both remain main-feature candidates for review.
+    def test_named_cuts_at_distinct_runtimes_each_stand(self):
+        # Identification says which cut each title is, and cuts at distinct runtimes are different
+        # cuts: each stands as a keep, the catalog_main's own logic — the review wait is for cuts
+        # the catalog cannot tell apart.
         by_key = _assessments(
             [make_title(0, "Movie", duration=7200, source="00800.mpls"),
              make_title(1, "Movie", duration=8100, source="00801.mpls")],
@@ -775,13 +796,41 @@ class MatchConsumingTests(unittest.TestCase):
                         _title_match("scan-1:1", "The Film (Extended)")),
         )
 
-        for key, label in (("scan-1:0", "Theatrical"), ("scan-1:1", "Extended")):
+        for key in ("scan-1:0", "scan-1:1"):
+            assessment = by_key[key]
+            self.assertEqual(assessment.classification, MAIN_FEATURE)
+            self.assertEqual(assessment.selection_recommendation, KEEP)
+            self.assertEqual(assessment.confidence, "medium")
+            self.assertIn("each cut at its own runtime stands", " ".join(assessment.evidence))
+
+    def test_named_cuts_at_one_runtime_leave_the_choice_in_review(self):
+        # Two identifications at one runtime are one cut twice: which stands is a preference, and
+        # neither stands over the other.
+        by_key = _assessments(
+            [make_title(0, "Movie", duration=7200, source="00800.mpls"),
+             make_title(1, "Movie", duration=7200, source="00801.mpls")],
+            _disc_match(_title_match("scan-1:0", "The Film (Theatrical)"),
+                        _title_match("scan-1:1", "The Film (Extended)")),
+        )
+
+        for key in ("scan-1:0", "scan-1:1"):
             assessment = by_key[key]
             self.assertEqual(assessment.classification, MAIN_FEATURE)
             self.assertEqual(assessment.selection_recommendation, REVIEW)
-            evidence = " ".join(assessment.evidence)
-            self.assertIn(label, evidence)
-            self.assertIn("which to keep is a preference", evidence)
+            self.assertIn("which to keep is a preference", " ".join(assessment.evidence))
+
+    def test_one_named_cut_beside_an_unnamed_one_stays_in_review(self):
+        # A single identification crowns nothing: the pair still waits, the unnamed cut unnamed.
+        by_key = _assessments(
+            [make_title(0, "Movie", duration=7200, source="00800.mpls"),
+             make_title(1, "Movie", duration=8100, source="00801.mpls")],
+            _disc_match(_title_match("scan-1:0", "The Film (Theatrical)")),
+        )
+
+        for key in ("scan-1:0", "scan-1:1"):
+            assessment = by_key[key]
+            self.assertEqual(assessment.selection_recommendation, REVIEW)
+            self.assertIn("awaits identification", " ".join(assessment.evidence))
 
     def test_matches_are_carried_on_structural_assessments_too(self):
         # The review UI shows the pairing on every row, duplicates included.

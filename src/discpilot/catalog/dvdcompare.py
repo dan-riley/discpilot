@@ -18,7 +18,7 @@ import re
 import threading
 import time
 from importlib.metadata import PackageNotFoundError, version as _package_version
-from typing import Any, Callable, Dict, Optional, Tuple, TypeVar
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, TypeVar
 
 import httpx
 
@@ -194,7 +194,7 @@ def _cache_version() -> str:
         library_version = _package_version("dvdcompare-scraper")
     except PackageNotFoundError:
         library_version = "unknown"
-    return "dvdcompare-scraper {}|shape-v4".format(library_version)
+    return "dvdcompare-scraper {}|shape-v5".format(library_version)
 
 
 # -- library models to DiscPilot's frozen copies ---------------------------------------------
@@ -341,15 +341,113 @@ def _clean_multiline(text: str) -> str:
     return "\n".join(_repair_mojibake(line) for line in text.split("\n"))
 
 
+# The page's CUTS section states each cut's runtime where the disc's own entry names the cut and
+# lists no runtime — "The Film - Director's Cut" against "the director's cut (113:21)". The join
+# reads a cut's name and a feature's title down to their content words — articles, the cut family
+# (the section says "cut" where the disc entry says "version"), resolution notes, and joining
+# words gone — and fills a runtime only when exactly one cut and one feature name each other. A
+# release stating the same cut twice (a 4K and an HD transfer of one cut), or a cut the disc
+# carries as parts however the discs spread them, leaves the runtime where the page left it:
+# unstated — a part entry is a portion of the cut, and the section's runtime is the whole.
+_CUT_JOIN_STOPWORDS = frozenset({
+    "the", "a", "an", "of", "and", "cut", "cuts", "version", "versions", "edition", "editions",
+    "in", "4k", "hd", "uhd", "2160p", "1080p", "720p",
+})
+
+# A title saying "part" names one portion of a cut, never the whole: "The Film - Extended Version
+# Part 1" against the section's "extended cut (228:17)" must not take the sum.
+_PART_INDICATOR_RE = re.compile(r"\bpart\b", re.IGNORECASE)
+
+
+def _cut_content_tokens(text: str) -> frozenset:
+    """The content words of a cut name or a feature title: cleaned, case folded, apostrophes
+    unified (the page's two sections can spell one differently), punctuation split, the join's
+    stopwords gone."""
+    cleaned = (_clean(text) or "").casefold().replace("\u2019", "'")
+    return frozenset(
+        token for token in re.findall(r"[a-z0-9']+", cleaned) if token not in _CUT_JOIN_STOPWORDS
+    )
+
+
+def _stated_cut_runtimes(cuts: Sequence[_library_models.Cut]) -> Dict[frozenset, int]:
+    """{content tokens: stated runtime} for the cuts that state one uniquely: a cut name that
+    reduces to nothing, or two cuts reducing to the same tokens, state no usable runtime."""
+    tokens_by_cut = [_cut_content_tokens(cut.name) for cut in cuts]
+    counts: Dict[frozenset, int] = {}
+    for tokens in tokens_by_cut:
+        if tokens:
+            counts[tokens] = counts.get(tokens, 0) + 1
+    return {
+        tokens: cut.runtime_seconds
+        for tokens, cut in zip(tokens_by_cut, cuts)
+        if tokens and counts[tokens] == 1
+    }
+
+
+def _stated_cut_matches(features: Tuple[Feature, ...], runtimes: Dict[frozenset, int]) -> Dict[int, int]:
+    """{feature index: stated runtime} for the disc entries exactly one cut and one feature name
+    each other. An entry carrying a runtime, or carrying its runtime as parts, is not a candidate;
+    a cut matching several entries — or an entry matching several cuts — fills nothing."""
+    cuts_by_feature: Dict[int, List[frozenset]] = {}
+    features_by_cut: Dict[frozenset, List[int]] = {}
+    for index, feature in enumerate(features):
+        if feature.runtime_seconds is not None or feature.runtime_parts_seconds:
+            continue
+        if _PART_INDICATOR_RE.search(feature.title):
+            continue
+        tokens = _cut_content_tokens(feature.title)
+        for cut_tokens in runtimes:
+            if cut_tokens <= tokens:
+                cuts_by_feature.setdefault(index, []).append(cut_tokens)
+                features_by_cut.setdefault(cut_tokens, []).append(index)
+    filled: Dict[int, int] = {}
+    for cut_tokens, indexes in features_by_cut.items():
+        if len(indexes) != 1:
+            continue
+        index = indexes[0]
+        if len(cuts_by_feature[index]) != 1:
+            continue
+        filled[index] = runtimes[cut_tokens]
+    return filled
+
+
+def _fill_stated_cut_runtimes(discs: Tuple[Disc, ...], cuts: Sequence[_library_models.Cut]) -> Tuple[Disc, ...]:
+    """The discs with each uniquely stated cut runtime filled into the disc entry feature it
+    names — the join the comment above the stopwords states."""
+    runtimes = _stated_cut_runtimes(cuts)
+    if not runtimes:
+        return discs
+    filled_discs: List[Disc] = []
+    for disc in discs:
+        filled = _stated_cut_matches(disc.features, runtimes)
+        if not filled:
+            filled_discs.append(disc)
+            continue
+        filled_discs.append(
+            dataclasses.replace(
+                disc,
+                features=tuple(
+                    dataclasses.replace(feature, runtime_seconds=filled[index])
+                    if index in filled
+                    else feature
+                    for index, feature in enumerate(disc.features)
+                ),
+            )
+        )
+    return tuple(filled_discs)
+
+
 def _map_release(release: _library_models.Release) -> Release:
     # The library delivers each disc's commentaries on it, and the section entries of a release
     # with several or no discs — which state no disc — on the release; the mapping restates the
-    # phrasing on both.
+    # phrasing on both. The release's stated cuts fill the runtimes their disc entries name but
+    # do not state.
     stated = tuple(_stated_commentary_entry(_map_feature(feature)) for feature in release.commentaries)
+    discs = _fill_stated_cut_runtimes(tuple(_map_disc(disc) for disc in release.discs), release.cuts)
     return Release(
         name=_clean(release.name) or "",
         year=release.year,
-        discs=tuple(_map_disc(disc) for disc in release.discs),
+        discs=discs,
         commentaries=stated,
         sections=tuple((_clean(label) or "", _clean_multiline(text)) for label, text in release.sections.items()),
     )

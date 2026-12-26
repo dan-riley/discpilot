@@ -88,6 +88,26 @@ AMBIGUITY_MARGIN_SECONDS = 5
 CHAPTER_TOLERANCE = 2
 CHAPTER_AMBIGUITY_MARGIN = 1
 
+# Name pairing places titles on listings the runtime and chapter passes cannot touch: a feature with
+# neither runtime nor image count pairs on its label's content words alone. Two content words shared
+# with the title's own names (and the precision layer's row description when there is one) place it;
+# one shared word is too loose — "cut" alone fits every cut of a film.
+NAME_PAIR_MIN_OVERLAP = 2
+_NAME_STOPWORDS = frozenset({"the", "a", "an", "of", "and"})
+
+# The words a page uses for an alternate version of a film — "cut", "version" and "edition", the
+# three most common, the same thing under different names; none alone says which one.
+CUT_WORDS = frozenset({"cut", "version", "edition"})
+
+# Cut-order inference places the disc's cuts when the page lists them without runtimes: the
+# theatrical cut runs shorter than the film's other cuts, and cuts of one film run within half an
+# hour of the disc's longest title — unassigned titles in that window clustering to the page's cut
+# count place them, the shortest standing as the theatrical. The window stays tight: a featurette
+# within an hour of the film would otherwise cluster to the cut count and be labelled a cut.
+# classify's version window (VERSION_WINDOW_SECONDS) keeps the wider hour for membership: a title
+# below that floor is demoted to an extra, while one outside this window only stands the guess down.
+CUT_ORDER_WINDOW_SECONDS = 1800
+
 # A candidate page that 404s is skipped, not fatal; try this many before giving up on the search.
 MAX_PAGE_FETCHES = 3
 
@@ -355,7 +375,8 @@ def _match_via_catalog(
     preferred_year = selection.release_year if selection is not None else None
     outcome, failure = _pair_best_page(
         disc, catalog, ranked, work, preferred_release=preferred,
-        preferred_year=preferred_year, disc_format=disc_format, report=report
+        preferred_year=preferred_year, disc_format=disc_format, report=report,
+        names_by_key=_precision_names(precision)
     )
     if outcome is None:
         return _none_match(disc, searched, ranked, failure)
@@ -374,6 +395,18 @@ def _match_via_catalog(
 
 
 # -- the precision layer --------------------------------------------------------------------------------
+
+
+def _precision_names(precision: Optional[Sequence[TheDiscDbMatch]]) -> Dict[str, Set[str]]:
+    """{scan_local_key: content words} from the precision layer's row descriptions — the names a
+    runtime-less page feature can overlap with when the runtime pairing has nothing to pair on."""
+    if not precision:
+        return {}
+    return {
+        pairing.scan_local_key: name_tokens(pairing.discdb_title.description)
+        for pairing in precision[0].pairings
+        if pairing.discdb_title.description
+    }
 
 
 def _apply_precision(
@@ -819,6 +852,24 @@ def _year_distance(page_year: Optional[int], work: Optional[DiscDbItem]) -> int:
     return abs(page_year - work.year)
 
 
+def _is_the_work(page_title: str, work: Optional[DiscDbItem]) -> bool:
+    """Whether a candidate page names the precision work: any name in the page's alias chain,
+    normalized, equals the work's title exactly.
+
+    The year filter cannot see a same-year sequel, and a sequel's listings can place the disc's
+    main feature by runtime coincidence on a bonus listing — an isolated score within seconds of
+    the film's runtime. A page that does not name the work is another film however well it pairs.
+    Without a work, or without a work title, every page stands as the work: the guard demotes, and
+    demoting nothing leaves the ranking as it was.
+    """
+    if work is None or not work.title.strip():
+        return True
+    wanted = _normalize_name(work.title)
+    if not wanted:
+        return True
+    return any(part == wanted for part in _title_parts(page_title))
+
+
 def _rank_candidates(
     results: Sequence[SearchResult],
     disc_format: Optional[str],
@@ -872,6 +923,7 @@ def _pair_best_page(
     preferred_year: Optional[int] = None,
     disc_format: Optional[str] = None,
     report: Optional[Callable[[str], None]] = None,
+    names_by_key: Optional[Dict[str, Set[str]]] = None,
 ) -> Tuple[Optional[_PageOutcome], Tuple[str, ...]]:
     """Pair the scan against the best of the ranked pages rather than the first one that fetches.
 
@@ -887,6 +939,11 @@ def _pair_best_page(
     the work, so a page dated decades away is another film however well its title matches. When
     that would leave nothing to try, the ranking stands unfiltered.
 
+    The work's name guards what its year cannot: a same-year sequel is another film, and one of
+    its listings can place the disc's main feature by runtime coincidence on a bonus listing. A
+    page that does not name the work carries below every page that does, however well it pairs,
+    and does not stop the search.
+
     `preferred_release` — a release-only selection's bias — wins the release choice on each page
     it lists; the pages and titles still rank on the runtime evidence, so the combined match can
     settle on the same result whatever the bias.
@@ -898,7 +955,7 @@ def _pair_best_page(
     evidence: List[str] = []
     verdicts: List[str] = []
     best: Optional[_PageOutcome] = None
-    best_key: Optional[Tuple[int, int, int, int, int]] = None
+    best_key: Optional[Tuple[int, int, int, int, int, int]] = None
     tried = 0
     for index, result in enumerate(_fetchable(ranked, work)):
         if result.film_id is None or tried >= MAX_PAGE_FETCHES:
@@ -912,7 +969,7 @@ def _pair_best_page(
             evidence.append("candidate page {} no longer exists; trying the next".format(result.film_id))
             continue
         pool, basis = _release_candidates(film, preferred_release, preferred_year)
-        outcome = _pair_best_release(disc, film, pool, basis, longest_key)
+        outcome = _pair_best_release(disc, film, pool, basis, longest_key, names_by_key or {}, disc_format)
         outcome = replace(
             outcome,
             evidence=tuple(
@@ -921,18 +978,23 @@ def _pair_best_page(
                 + list(outcome.evidence)
             ),
         )
+        is_work = _is_the_work(film.title, work)
         format_ok = _format_matches(disc_format, result.disc_format)
         unplaced = "" if outcome.placed_main else ", main feature unplaced"
         verdicts.append(
-            "page {} placed {:d}/{:d} title(s){:s}{:s}".format(
-                film.film_id, outcome.paired, len(outcome.title_matches), unplaced,
+            "page {}{:s} placed {:d}/{:d} title(s){:s}{:s}".format(
+                film.film_id, "" if is_work else " (not the work)",
+                outcome.paired, len(outcome.title_matches), unplaced,
                 " (format match)" if format_ok else "",
             )
         )
-        key = (1 if outcome.placed_main else 0, 1 if format_ok else 0, outcome.paired, -outcome.delta, -index)
+        key = (
+            1 if is_work else 0, 1 if outcome.placed_main else 0, 1 if format_ok else 0,
+            outcome.paired, -outcome.delta, -index,
+        )
         if best_key is None or key > best_key:
             best, best_key = outcome, key
-        if outcome.placed_main:
+        if outcome.placed_main and is_work:
             break
     if best is None:
         if tried == 0:
@@ -976,7 +1038,7 @@ def _match_pinned(
     except CatalogMiss:
         return _none_match(disc, query, candidates, ("the chosen film page {:d} no longer exists".format(page_id),))
     pool, basis = _release_candidates(film, preferred=selection.release, preferred_year=selection.release_year)
-    outcome = _pair_best_release(disc, film, pool, basis, _longest_key(disc))
+    outcome = _pair_best_release(disc, film, pool, basis, _longest_key(disc), {}, _resolve_disc_format(disc, None))
     confidence = _disc_confidence(_resolve_disc_format(disc, None), film, outcome.title_matches)
     chosen = "user chose film page {:d} ({:s})".format(film.film_id or page_id, film.title)
     return DiscMatch(
@@ -1058,6 +1120,8 @@ def _pair_best_release(
     candidates: Tuple[Optional[Release], ...],
     basis: Tuple[str, ...],
     longest_key: Optional[str],
+    names_by_key: Dict[str, Set[str]],
+    disc_format: Optional[str],
 ) -> _PageOutcome:
     """Pair the scan against each candidate release and keep the one placing the most titles at the
     closest runtimes — the fit the pages rank on — ties to the earlier release on the page. A page
@@ -1067,7 +1131,9 @@ def _pair_best_release(
     best_key: Optional[Tuple[int, int, int, int]] = None
     verdicts: List[str] = []
     for position, release in enumerate(candidates):
-        matched_disc, title_matches, match_evidence = _match_against_release(disc, release, film)
+        matched_disc, title_matches, match_evidence = _match_against_release(
+            disc, release, film, names_by_key, disc_format
+        )
         placed, paired, delta = _page_fit(longest_key, title_matches)
         verdicts.append(
             "release {:s} placed {:d}/{:d} title(s){:s}".format(
@@ -1111,34 +1177,45 @@ def _pair_best_release(
 
 
 def _match_against_release(
-    disc: DiscFacts, release: Optional[Release], film: FilmComparison
+    disc: DiscFacts, release: Optional[Release], film: FilmComparison, names_by_key: Dict[str, Set[str]],
+    disc_format: Optional[str],
 ) -> Tuple[Optional[Disc], Tuple[TitleMatch, ...], Tuple[str, ...]]:
     """Pair the scan's titles against the release, on the disc that fits them best.
 
     A release can hold several discs; the scan is one physical disc, so each candidate disc is scored
-    by how many titles it pairs and the winner carries — on the disc's own listing, before any
-    rescue. Ties prefer the release's film disc. Each candidate's missing feature runtimes are
-    cross-filled from the page's sibling discs first, so a disc whose page lists a feature
-    without a runtime — or only as a group — can still pair (Approach 3); after the winner is chosen,
-    the titles its listing left unresolved are matched from the sibling features it does not cover.
+    by whether it places the scan's longest title — the page-level philosophy at disc scale: a disc
+    carrying the film beats a busier one that is not — then by carrying the disc's own format (a 4K
+    scan wants the 4K disc's listing even where the page files the extras under a sibling), then by
+    how many titles it pairs, then by how close, and film-ness breaks the last ties. The score is on
+    the disc's own listing, before any rescue. Each candidate's missing feature runtimes are cross-filled from the page's sibling discs
+    first, so a disc whose page lists a feature without a runtime — or only as a group — can still
+    pair (Approach 3); after the winner is chosen, the titles its listing left unresolved are
+    matched from the sibling features it does not cover.
     """
     if release is None:
         return None, tuple(_unmatched(title) for title in disc.titles), ("no release to match against",)
     if not release.discs:
         return None, tuple(_unmatched(title) for title in disc.titles), ("the release lists no discs",)
 
-    best_score: Optional[Tuple[int, int, bool]] = None
+    longest_key = _longest_key(disc)
+    best_score: Optional[Tuple[int, bool, int, int, bool]] = None
     best = _Pairing(release.discs[0], tuple(_unmatched(t) for t in disc.titles), (), (), {}, {}, ())
     for candidate in release.discs:
         siblings = _collect_siblings(film, release, candidate.number)
         features, notes, crossfill_evidence = _cross_fill(_flatten_features(candidate.features), siblings)
-        assigned, deltas, chapter_assigned, swap_notes = _assign_titles(disc.titles, features)
+        assigned, deltas, chapter_assigned, name_assigned, cut_assigned, swap_notes = _assign_titles(
+            disc.titles, features, names_by_key
+        )
         title_matches = _build_title_matches(
-            disc.titles, features, assigned, deltas, notes, chapter_assigned, swap_notes
+            disc.titles, features, assigned, deltas, notes, chapter_assigned, name_assigned, cut_assigned, swap_notes
         )
         matched = sum(1 for match in title_matches if match.selected is not None or match.candidates)
         total_delta = sum(match.runtime_delta for match in title_matches if match.runtime_delta is not None)
-        score = (matched, -total_delta, candidate.is_film)
+        main_placed = any(
+            match.scan_local_key == longest_key and match.feature is not None for match in title_matches
+        )
+        format_ok = _format_matches(disc_format, candidate.format)
+        score = (main_placed, format_ok, matched, -total_delta, candidate.is_film)
         if best_score is None or score > best_score:
             best_score = score
             best = _Pairing(candidate, title_matches, crossfill_evidence, features, deltas, assigned, siblings)
@@ -1344,7 +1421,11 @@ def _rescue_unmatched(
     feature within tolerance whose name the listing does not already cover. Candidates are assigned
     closest-first and one-to-one, so a feature a better-fitting title claims is not offered to a
     worse one; the same ambiguity margin and runtime bands apply, and every pairing cites the disc
-    and release the feature came from. Returns the enriched matches and the disc-level evidence.
+    and release the feature came from. The page lists one feature per pressing, so the sibling pool
+    holds duplicates of a single feature across the page's releases; candidates collapse to one per
+    feature identity before the ambiguity check — two listings of one feature are not two features
+    to choose between, and counting them would leave every rescue ambiguous. Returns the enriched
+    matches and the disc-level evidence.
     """
     taken = {feature_index for feature_index, _ in assigned.values()}
     targets = [
@@ -1378,6 +1459,15 @@ def _rescue_unmatched(
             if _within_runtime_tolerance(delta, runtime):
                 candidates.append((delta, sibling_index))
         candidates.sort()
+        distinct: List[Tuple[int, int]] = []
+        seen: Set[str] = set()
+        for delta, sibling_index in candidates:
+            identity = _feature_identity(available[sibling_index].feature.title)
+            if identity in seen:
+                continue
+            seen.add(identity)
+            distinct.append((delta, sibling_index))
+        candidates = distinct
         candidates_by_title[title_index] = candidates
         for delta, sibling_index in candidates:
             pairs.append((delta, title_index, sibling_index))
@@ -1462,9 +1552,10 @@ def _rescue_unmatched(
 
 
 def _assign_titles(
-    titles: Sequence[TitleFacts], features: Sequence[Feature]
+    titles: Sequence[TitleFacts], features: Sequence[Feature], names_by_key: Dict[str, Set[str]]
 ) -> Tuple[
-    Dict[int, Tuple[int, int]], Dict[int, List[Tuple[int, int]]], Dict[int, Tuple[int, int]], Dict[int, str]
+    Dict[int, Tuple[int, int]], Dict[int, List[Tuple[int, int]]], Dict[int, Tuple[int, int]],
+    Dict[int, Tuple[int, int]], Dict[int, Tuple[int, int]], Dict[int, str]
 ]:
     """Greedily pair titles to features, closest runtime first, each feature used at most once.
 
@@ -1473,9 +1564,14 @@ def _assign_titles(
     feature index) within tolerance sorted best-first; that second list is what the ambiguity check
     reads to decide whether runtime points at one feature clearly or several. The third value names
     the titles the chapter pass placed: titles the runtime left unassigned pair to image-only
-    features by chapter count, exact counts first, each feature used at most once. The fourth maps a
-    title to its evidence note when two of those placements tied at the same chapter fit and the
-    neighboring titles' groups exchanged them (see `_swap_tied_chapter_placements`).
+    features by chapter count, exact counts first, each feature used at most once. The fourth names
+    the titles the name pass placed: what the runtime and chapter passes cannot touch pair on their
+    label's words (see `_name_pair_candidates`), the delta slot carrying the overlap count. The
+    fifth names the titles the cut-order pass placed: runtime-less cuts on the page mirroring the
+    disc's leftover feature-length titles, the shortest standing as the theatrical one (see
+    `_cut_order_placements`). The sixth maps a title to its evidence note when two of those
+    placements tied at the same chapter fit and the neighboring titles' groups exchanged them (see
+    `_swap_tied_chapter_placements`).
     """
     deltas_by_title: Dict[int, List[Tuple[int, int]]] = {}
     pairs: List[Tuple[int, int, int]] = []
@@ -1508,8 +1604,22 @@ def _assign_titles(
         assigned[title_index] = (feature_index, delta)
         used_features.add(feature_index)
         chapter_assigned[title_index] = (feature_index, delta)
+    name_assigned: Dict[int, Tuple[int, int]] = {}
+    for overlap, title_index, feature_index in _name_pair_candidates(titles, features, names_by_key):
+        if title_index in assigned or feature_index in used_features:
+            continue
+        assigned[title_index] = (feature_index, overlap)
+        used_features.add(feature_index)
+        name_assigned[title_index] = (feature_index, overlap)
+    cut_assigned: Dict[int, Tuple[int, int]] = {}
+    for title_index, feature_index in _cut_order_placements(titles, features, assigned, used_features):
+        if title_index in assigned or feature_index in used_features:
+            continue
+        assigned[title_index] = (feature_index, 0)
+        used_features.add(feature_index)
+        cut_assigned[title_index] = (feature_index, 0)
     swap_notes = _swap_tied_chapter_placements(titles, features, assigned, chapter_assigned)
-    return assigned, deltas_by_title, chapter_assigned, swap_notes
+    return assigned, deltas_by_title, chapter_assigned, name_assigned, cut_assigned, swap_notes
 
 
 def _swap_tied_chapter_placements(
@@ -1619,6 +1729,115 @@ def _chapter_candidates(title: TitleFacts, features: Sequence[Feature]) -> List[
     return candidates
 
 
+def name_tokens(text: str) -> Set[str]:
+    """The content words of a name or label: casefolded, punctuation and apostrophes stripped,
+    articles and conjunctions dropped — the vocabulary the name-overlap pairing compares."""
+    words = re.split(r"[^a-z0-9]+", text.casefold().replace("'", ""))
+    return {word for word in words if word and word not in _NAME_STOPWORDS}
+
+
+def _name_pair_candidates(
+    titles: Sequence[TitleFacts],
+    features: Sequence[Feature],
+    names_by_key: Dict[str, Set[str]],
+) -> List[Tuple[int, int, int]]:
+    """(overlap count, title index, feature index) for every unambiguous name pairing, best first.
+
+    A feature with neither runtime nor image count pairs on nothing else, and its label's content
+    words are the pairing: "The Film - Director's Cut" against a title the precision layer named
+    "(Director's Cut)". The title's own names join the precision row's description. A title whose
+    names fit several features equally, or a feature whose best title ties with another, stands
+    down — the overlap is as loose as runtime at telling those apart.
+    """
+    overlaps: List[Tuple[int, int, int]] = []
+    for title_index, title in enumerate(titles):
+        names = name_tokens(title.original_name) | names_by_key.get(title.scan_local_key, frozenset())
+        if not names:
+            continue
+        for feature_index, feature in enumerate(features):
+            if (
+                feature.runtime_seconds is not None
+                or feature.runtime_parts_seconds
+                or feature.image_count is not None
+            ):
+                continue
+            overlap = len(names & name_tokens(feature.title))
+            if overlap >= NAME_PAIR_MIN_OVERLAP:
+                overlaps.append((overlap, title_index, feature_index))
+    by_title: Dict[int, List[Tuple[int, int]]] = {}
+    by_feature: Dict[int, List[Tuple[int, int]]] = {}
+    for overlap, title_index, feature_index in overlaps:
+        by_title.setdefault(title_index, []).append((overlap, feature_index))
+        by_feature.setdefault(feature_index, []).append((overlap, title_index))
+    pairs: List[Tuple[int, int, int]] = []
+    for title_index, options in by_title.items():
+        options.sort(key=lambda option: (-option[0], option[1]))
+        top = options[0][0]
+        if sum(1 for overlap, _ in options if overlap == top) != 1:
+            continue
+        feature_index = options[0][1]
+        feature_options = by_feature[feature_index]
+        feature_options.sort(key=lambda option: (-option[0], option[1]))
+        if feature_options[0][0] != top or sum(1 for overlap, _ in feature_options if overlap == top) != 1:
+            continue
+        pairs.append((top, title_index, feature_index))
+    pairs.sort(key=lambda pair: (-pair[0], pair[1]))
+    return pairs
+
+
+def _cut_order_placements(
+    titles: Sequence[TitleFacts],
+    features: Sequence[Feature],
+    assigned: Dict[int, Tuple[int, int]],
+    used_features: Set[int],
+) -> List[Tuple[int, int]]:
+    """(title index, feature index) pairs for the disc's cuts when the page names them without
+    runtimes: the theatrical cut runs shorter than the film's other cuts, so the shortest of the
+    disc's feature-length titles stands as the theatrical one.
+
+    The guess rests on the page's words and the disc's shape: two or more cut features the runtime
+    and chapter passes could not touch, exactly one of them theatrical, and the disc's unassigned
+    titles clustering to the same count within the window of the disc's longest — cuts of one film
+    run within half an hour of it. The shortest-is-theatrical assumption carries the theatrical
+    placement at any cut count; the page's other cut pairs only when it names exactly two, since
+    beyond that nothing says which cut runs longer. No theatrical anchor, a shape the disc does
+    not mirror, or titles tying at the shortest: the guess stands down and the cuts wait
+    unresolved.
+    """
+    cut_features = [
+        index
+        for index, feature in enumerate(features)
+        if index not in used_features
+        and feature.runtime_seconds is None
+        and not feature.runtime_parts_seconds
+        and feature.image_count is None
+        and not CUT_WORDS.isdisjoint(name_tokens(feature.title))
+    ]
+    if len(cut_features) < 2:
+        return []
+    theatrical = [index for index in cut_features if "theatrical" in name_tokens(features[index].title)]
+    if len(theatrical) != 1:
+        return []
+    known = [title.duration_seconds for title in titles if title.duration_seconds is not None]
+    if not known:
+        return []
+    floor = max(known) - CUT_ORDER_WINDOW_SECONDS
+    clustered: List[Tuple[int, int]] = []
+    for index, title in enumerate(titles):
+        duration = title.duration_seconds
+        if index in assigned or duration is None or duration < floor:
+            continue
+        clustered.append((duration, index))
+    clustered.sort()
+    if len(clustered) != len(cut_features) or clustered[0][0] == clustered[1][0]:
+        return []
+    placements = [(clustered[0][1], theatrical[0])]
+    if len(cut_features) == 2:
+        other = next(index for index in cut_features if index != theatrical[0])
+        placements.append((clustered[1][1], other))
+    return placements
+
+
 def _build_title_matches(
     titles: Sequence[TitleFacts],
     features: Sequence[Feature],
@@ -1626,6 +1845,8 @@ def _build_title_matches(
     deltas_by_title: Dict[int, List[Tuple[int, int]]],
     notes: Dict[int, str],
     chapter_assigned: Dict[int, Tuple[int, int]],
+    name_assigned: Dict[int, Tuple[int, int]],
+    cut_assigned: Dict[int, Tuple[int, int]],
     swap_notes: Dict[int, str],
 ) -> Tuple[TitleMatch, ...]:
     """One TitleMatch per title, in title order, from the assignment and the per-title deltas.
@@ -1635,6 +1856,10 @@ def _build_title_matches(
     to such a feature carries the note, so the review UI sees the runtime was not the listing's own.
     `chapter_assigned` marks the titles the chapter pass placed on
     an image-only feature; those are built from the chapter counts instead of the runtime deltas.
+    `name_assigned` marks the titles the name pass placed on a listing with neither runtime nor
+    image count; those carry the label as their selected evidence and no runtime delta.
+    `cut_assigned` marks the titles the cut-order pass placed on two runtime-less cuts; those carry
+    the label as their selected evidence and no runtime delta, the evidence naming the guess.
     `swap_notes` marks the titles whose tied chapter placement the neighboring titles' groups
     exchanged; those carry the note in their evidence.
     Titles the runtime placed also see the image-only features their chapter count fits among their
@@ -1650,6 +1875,56 @@ def _build_title_matches(
             if swap_note is not None:
                 match = replace(match, evidence=match.evidence + (swap_note,))
             matches.append(match)
+            continue
+        if title_index in name_assigned:
+            feature = features[name_assigned[title_index][0]]
+            candidate = MatchCandidate(
+                source=SOURCE_DVDIGNORE,
+                label=feature.title,
+                confidence=None,
+                named=True,
+                runtime_seconds=feature.runtime_seconds,
+                parent_title=feature.parent_title,
+            )
+            matches.append(
+                TitleMatch(
+                    scan_local_key=title.scan_local_key,
+                    candidates=(candidate,),
+                    selected=candidate,
+                    feature=feature,
+                    runtime_delta=None,
+                    evidence=(
+                        'the page lists no runtime for "{:s}"; its label\'s words match the title\'s names'.format(
+                            feature.title
+                        ),
+                    ),
+                )
+            )
+            continue
+        if title_index in cut_assigned:
+            feature = features[cut_assigned[title_index][0]]
+            candidate = MatchCandidate(
+                source=SOURCE_DVDIGNORE,
+                label=feature.title,
+                confidence=None,
+                named=True,
+                runtime_seconds=feature.runtime_seconds,
+                parent_title=feature.parent_title,
+            )
+            if "theatrical" in name_tokens(feature.title):
+                guess = "the shorter title stands as the theatrical cut"
+            else:
+                guess = "the longer title stands as the other cut"
+            matches.append(
+                TitleMatch(
+                    scan_local_key=title.scan_local_key,
+                    candidates=(candidate,),
+                    selected=candidate,
+                    feature=feature,
+                    runtime_delta=None,
+                    evidence=("the page lists no runtime for the disc's cuts; {:s}".format(guess),),
+                )
+            )
             continue
         if not deltas:
             matches.append(_unmatched(title))

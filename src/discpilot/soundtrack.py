@@ -104,11 +104,16 @@ def base_language(language: str) -> str:
 def explained(track: TrackFacts, listed: Sequence[ListedTrack]) -> bool:
     """Whether one listed soundtrack accounts for a disc track: the same base language when both
     name one, the same channel count when both give one, and overlapping codec families when both
-    name one. A DTS track and a DTS-HD listing share the dts family — the listing covers the core."""
+    name one. A DTS track and a DTS-HD listing share the dts family — the listing covers the core.
+    A stereo track stands apart: only a listing that states stereo accounts for one, since a
+    listing silent on channels — an "Atmos" line, say — would otherwise swallow the disc's stereo
+    commentaries, and a page that means stereo says so ("Dolby Digital 2.0")."""
     language = track.language.strip().casefold()
     families = _families_of(track.codec)
     for entry in listed:
         if entry.language and language and base_language(entry.language) != base_language(language):
+            continue
+        if track.channels == 2 and entry.channels != 2:
             continue
         if entry.channels is not None and track.channels is not None and entry.channels != track.channels:
             continue

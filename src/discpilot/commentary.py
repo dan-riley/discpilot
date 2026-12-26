@@ -25,21 +25,24 @@ A derived stream never qualifies as a track in its own right — a DTS core belo
 parent — so every tier counts the title's real tracks only.
 
 A text commentary — an entry whose phrasing says so — is a subtitle track, not audio. An entry
-naming one puts it on the main feature's last English subtitle, the one position the few discs
-seen carry it on; it rides alongside the audio identifications rather than replacing them, and
-several entries leave the order unstated, so the rule stands down.
+naming one puts it on the main feature's last real English subtitle, the one position the few
+discs seen carry it on; it rides alongside the audio identifications rather than replacing them, and
+several entries leave the order unstated, so the rule stands down. A disc holding several main
+features and an entry stating a cut in a parenthetical rides only the feature whose names carry
+that cut's word — the cuts each carry their own commentary.
 
 Tier 3 is what the soundtrack section exists for; without a usable list it stands down rather
 than guess. Duplicates and clutter take no shape-based identification: a duplicate's extra track
 is as likely a copy artifact as a commentary.
 """
 
+import re
 from dataclasses import dataclass
 from typing import Dict, Optional, Sequence, Tuple
 
 from .classify import CLUTTER, DUPLICATE, MAIN_FEATURE, TitleAssessment
 from .discinfo import DiscFacts, TitleFacts, TrackFacts
-from .matcher import DiscMatch
+from .matcher import CUT_WORDS, DiscMatch, name_tokens
 from .soundtrack import ListedTrack, base_language, explained, listed_tracks
 
 # The signal an identification rests on, human-readable for the review UI and the tests.
@@ -113,19 +116,43 @@ def _is_text_commentary(entry: str) -> bool:
     return "text commentary" in entry.casefold()
 
 
+_CUT_QUALIFIER = re.compile(r"\(([^)]*)\)")
+
+
+def _cut_word(entry: str) -> Optional[str]:
+    """The cut a parenthetical commentary entry names — "Theatrical Cut", "Theatrical Version",
+    "Special Edition" — as its distinctive word, or None when it states no cut or several. "Cut",
+    "version" and "edition" say the same thing under different names, and none alone says which
+    cut."""
+    match = _CUT_QUALIFIER.search(entry)
+    if match is None:
+        return None
+    words = name_tokens(match.group(1)) - CUT_WORDS
+    return next(iter(words)) if len(words) == 1 else None
+
+
 def _text_identification(
-    title: TitleFacts, assessment: TitleAssessment, text_entries: Sequence[str]
+    title: TitleFacts, assessment: TitleAssessment, text_entries: Sequence[str], main_features: int
 ) -> Tuple[CommentaryIdentification, ...]:
     """A text commentary is a subtitle track, not audio: the release's entry names it, and the
-    position is the main feature's last English subtitle. Several entries leave the order
-    unstated, and a title carrying no English subtitle leaves nothing to place, so both stand
-    down rather than guess."""
+    position is the main feature's last real English subtitle — a derived forced variant is a copy
+    of its parent, not a track of its own, and the UI nests it under that parent where no label
+    would ever show. Several entries leave the order unstated, and a title carrying no real
+    English subtitle leaves nothing to place, so both stand down rather than guess. A disc holding
+    several main features and an entry stating a cut in a parenthetical rides only the feature
+    whose names carry that cut's word — the cuts each carry their own commentary, and the wrong
+    feature is a wrong label on a real track."""
     if assessment.classification != MAIN_FEATURE or len(text_entries) != 1:
         return ()
+    if main_features > 1:
+        cut = _cut_word(text_entries[0])
+        label = assessment.selected_match.label if assessment.selected_match is not None else ""
+        if cut is not None and cut not in name_tokens(label):
+            return ()
     english = [
         track
         for track in title.subtitle_tracks
-        if base_language(track.language.strip().casefold()) == "english"
+        if not track.derived and base_language(track.language.strip().casefold()) == "english"
     ]
     if not english:
         return ()
@@ -140,6 +167,7 @@ def _identify_title(
     entries: Sequence[str],
     text_entries: Sequence[str],
     listed: Optional[Sequence[ListedTrack]],
+    main_features: int,
 ) -> Tuple[CommentaryIdentification, ...]:
     audio = list(title.audio_tracks)
     # A derived core is a copy of its parent track, not a track of its own: the positional tiers
@@ -169,7 +197,7 @@ def _identify_title(
     # Tier 4: position alone, on an extra the catalog said nothing about either way.
     elif assessment.classification not in (MAIN_FEATURE, DUPLICATE, CLUTTER) and len(real) == 2:
         identified = (CommentaryIdentification(real[1].number, None, BASIS_SHAPE),)
-    return identified + _text_identification(title, assessment, text_entries)
+    return identified + _text_identification(title, assessment, text_entries, main_features)
 
 
 def identify_commentaries(
@@ -199,12 +227,13 @@ def identify_commentaries(
     text_entries = tuple(entry for entry in stated if _is_text_commentary(entry))
     listed = listed_tracks(release)
     by_key = {assessment.scan_local_key: assessment for assessment in assessments}
+    main_features = sum(1 for assessment in assessments if assessment.classification == MAIN_FEATURE)
     found: Dict[str, Tuple[CommentaryIdentification, ...]] = {}
     for title in disc.titles:
         assessment = by_key.get(title.scan_local_key)
         if assessment is None:
             continue
-        identifications = _identify_title(title, assessment, entries, text_entries, listed)
+        identifications = _identify_title(title, assessment, entries, text_entries, listed, main_features)
         if identifications:
             found[title.scan_local_key] = identifications
     return found

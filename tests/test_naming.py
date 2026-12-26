@@ -199,10 +199,10 @@ class MainFeatureCutTests(unittest.TestCase):
     slot an edition would fill."""
 
     @staticmethod
-    def _cut_assessments(disc, label="Movie (Theatrical Cut)"):
+    def _cut_assessments(disc, label="Movie (Theatrical Cut)", source=SOURCE_THEDISCDB):
         return _named(
             _assessments(disc.titles), 0,
-            MatchCandidate(source=SOURCE_THEDISCDB, label=label),
+            MatchCandidate(source=source, label=label),
         )
 
     def test_the_matched_cut_rides_the_version_label_slot(self):
@@ -249,6 +249,53 @@ class MainFeatureCutTests(unittest.TestCase):
         naming = propose_names(disc, self._cut_assessments(disc), JELLYFIN)
 
         self.assertEqual(naming.proposals[0].display_name, "Movie (Theatrical Cut)")
+
+    def test_a_dash_formed_label_names_the_cut_too(self):
+        # The compare sites' disc entries write the cut after a dash: "The Film - Director's Cut".
+        # The version slot takes it the way it takes a bracketed cut — Name field and file tag alike.
+        disc = make_disc([make_title(0, "Movie")])
+        work = WorkInfo(title="Movie", year=1999)
+
+        naming = propose_names(
+            disc,
+            self._cut_assessments(disc, label="The Film - Director's Cut", source=SOURCE_DVDIGNORE),
+            JELLYFIN,
+            work,
+        )
+
+        self.assertEqual(naming.proposals[0].display_name, "Movie - Director's Cut")
+        self.assertEqual(naming.proposals[0].filename_stem, "Movie (1999) - Director's Cut")
+        self.assertIn("the dvdcompare match names the cut: Director's Cut", naming.proposals[0].evidence)
+
+    def test_an_en_dash_formed_label_names_the_cut_too(self):
+        disc = make_disc([make_title(0, "Movie")])
+        work = WorkInfo(title="Movie", year=1999)
+
+        naming = propose_names(
+            disc,
+            self._cut_assessments(disc, label="The Film – Director's Cut", source=SOURCE_DVDIGNORE),
+            JELLYFIN,
+            work,
+        )
+
+        self.assertEqual(naming.proposals[0].display_name, "Movie - Director's Cut")
+
+    def test_a_dash_that_is_not_a_cut_leaves_the_name_alone(self):
+        # A title's own words after a dash are no version label: the name keeps them whole.
+        disc = make_disc([make_title(0, "Movie")])
+        work = WorkInfo(title="Movie", year=1999)
+
+        naming = propose_names(disc, self._cut_assessments(disc, label="Movie - The Last Stage"), JELLYFIN, work)
+
+        self.assertEqual(naming.proposals[0].display_name, "Movie")
+        self.assertEqual(naming.proposals[0].filename_stem, "Movie (1999)")
+
+    def test_a_dash_cut_already_in_the_base_title_is_not_doubled(self):
+        disc = make_disc([make_title(0, "Movie - Director's Cut")])
+
+        naming = propose_names(disc, self._cut_assessments(disc, label="The Film - Director's Cut"), JELLYFIN)
+
+        self.assertEqual(naming.proposals[0].display_name, "Movie - Director's Cut")
 
     def test_the_proposed_cut_name_survives_a_rename_round_trip(self):
         # Picking the proposal's own name back edits the work to the same title and label: the

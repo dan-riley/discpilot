@@ -226,6 +226,17 @@ class EngineAdapterTests(unittest.TestCase):
         self.assertEqual(titles[0].name, "Original title")
         self.assertEqual(titles[0].comment, "")
 
+    def test_a_main_feature_marker_variant_keeps_the_engine_name(self):
+        # The marker is a family: "FPL_MainFeature_EXT" is the main feature's marker with an
+        # edition suffix, still no title — the playlist's own name stands as the working name,
+        # so the search query a disc derives carries the film's title, not the studio's flag.
+        self.title_kwargs = {"attributes": {49: "FPL_MainFeature_EXT"}}
+
+        titles = self.adapter.scan("disc:0")
+
+        self.assertEqual(titles[0].name, "Original title")
+        self.assertEqual(titles[0].comment, "FPL_MainFeature_EXT")
+
     def test_unparseable_chapters_stay_unknown_rather_than_zero(self):
         self.title_kwargs = {"chapters": "n/a"}
 

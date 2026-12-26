@@ -382,6 +382,176 @@ class FeatureDetailTests(AdapterTestCase):
         self.assertIsNone(features[0].parent_title)
 
 
+class StatedCutRuntimesTests(AdapterTestCase):
+    """The page's CUTS section states each cut's runtime where the disc's own entry names the cut
+    and lists none: the mapping joins the two by their content words and fills the runtime, and
+    stands down whenever the join is not one cut to one feature."""
+
+    def _film_with(self, features, cuts):
+        return library_models.FilmComparison(
+            title="Example Film",
+            year=2023,
+            format="Blu-ray",
+            film_id=900001,
+            releases=[
+                library_models.Release(
+                    name="Blu-ray ALL America - Example Studios",
+                    discs=[
+                        library_models.Disc(number=1, format="Blu-ray", is_film=True, title="Example Film",
+                                            features=list(features)),
+                    ],
+                    cuts=[library_models.Cut(name=name, runtime_seconds=runtime) for name, runtime in cuts],
+                ),
+            ],
+        )
+
+    def test_the_stated_cut_runtime_fills_the_feature_it_names(self):
+        film = self._film_with(
+            [
+                library_models.Feature(title="The Film - Theatrical Cut"),
+                library_models.Feature(title="The Film - Director's Cut"),
+                library_models.Feature(title="Gag Reel", runtime_seconds=180),
+            ],
+            [("theatrical cut", 6596), ("director's cut", 6801)],
+        )
+        adapter = self._adapter(_ScriptedLibrary(film=film))
+
+        features = adapter.get_film(900001).releases[0].discs[0].features
+
+        self.assertEqual(features[0].runtime_seconds, 6596)
+        self.assertEqual(features[1].runtime_seconds, 6801)
+        self.assertEqual(features[2].runtime_seconds, 180)
+
+    def test_the_section_saying_cut_where_the_disc_says_version_still_joins(self):
+        film = self._film_with(
+            [library_models.Feature(title="The Film - Theatrical Version")],
+            [("theatrical cut", 6596)],
+        )
+        adapter = self._adapter(_ScriptedLibrary(film=film))
+
+        features = adapter.get_film(900001).releases[0].discs[0].features
+
+        self.assertEqual(features[0].runtime_seconds, 6596)
+
+    def test_an_apostrophe_spelled_differently_on_either_side_still_joins(self):
+        film = self._film_with(
+            [library_models.Feature(title="The Film - Director\u2019s Cut")],
+            [("the director's cut", 6801)],
+        )
+        adapter = self._adapter(_ScriptedLibrary(film=film))
+
+        features = adapter.get_film(900001).releases[0].discs[0].features
+
+        self.assertEqual(features[0].runtime_seconds, 6801)
+
+    def test_a_cut_stated_twice_states_no_usable_runtime(self):
+        # "The Final Cut in 4K" and "The Final Cut" reduce to the same content words: which
+        # transfer the disc's entry carries, the join cannot tell, and neither fills.
+        film = self._film_with(
+            [library_models.Feature(title="The Film (The Final Cut)")],
+            [("The Final Cut in 4K", 7051), ("The Final Cut", 7056)],
+        )
+        adapter = self._adapter(_ScriptedLibrary(film=film))
+
+        features = adapter.get_film(900001).releases[0].discs[0].features
+
+        self.assertIsNone(features[0].runtime_seconds)
+
+    def test_one_cut_naming_two_features_fills_neither(self):
+        film = self._film_with(
+            [
+                library_models.Feature(title="The Film - Extended Version"),
+                library_models.Feature(title="The Film - Extended Version Redux"),
+            ],
+            [("extended cut", 8163)],
+        )
+        adapter = self._adapter(_ScriptedLibrary(film=film))
+
+        features = adapter.get_film(900001).releases[0].discs[0].features
+
+        self.assertIsNone(features[0].runtime_seconds)
+        self.assertIsNone(features[1].runtime_seconds)
+
+    def test_parts_of_one_cut_are_never_filled_with_the_whole(self):
+        # The collector's shape: the section's extended-cut runtime is the parts' sum, and the
+        # discs spread the parts one per disc — a part alone must not take the sum.
+        film = library_models.FilmComparison(
+            title="Example Film",
+            year=2023,
+            format="Blu-ray",
+            film_id=900001,
+            releases=[
+                library_models.Release(
+                    name="Blu-ray ALL America - Example Studios",
+                    discs=[
+                        library_models.Disc(number=1, format="Blu-ray", is_film=True, title="Example Film",
+                                            features=[library_models.Feature(title="The Film - Extended Version Part 1")]),
+                        library_models.Disc(number=2, format="Blu-ray", is_film=True, title="Example Film",
+                                            features=[library_models.Feature(title="The Film - Extended Version Part 2")]),
+                    ],
+                    cuts=[library_models.Cut(name="extended cut", runtime_seconds=8163)],
+                ),
+            ],
+        )
+        adapter = self._adapter(_ScriptedLibrary(film=film))
+
+        discs = adapter.get_film(900001).releases[0].discs
+
+        self.assertIsNone(discs[0].features[0].runtime_seconds)
+        self.assertIsNone(discs[1].features[0].runtime_seconds)
+
+    def test_an_entry_carrying_its_own_runtime_is_left_alone(self):
+        film = self._film_with(
+            [library_models.Feature(title="The Film - Theatrical Cut", runtime_seconds=7200)],
+            [("theatrical cut", 6596)],
+        )
+        adapter = self._adapter(_ScriptedLibrary(film=film))
+
+        features = adapter.get_film(900001).releases[0].discs[0].features
+
+        self.assertEqual(features[0].runtime_seconds, 7200)
+
+    def test_an_entry_stating_its_runtime_as_parts_is_left_alone(self):
+        film = self._film_with(
+            [library_models.Feature(title="The Film - Extended Version", runtime_parts_seconds=[6343, 7354])],
+            [("extended cut", 8163)],
+        )
+        adapter = self._adapter(_ScriptedLibrary(film=film))
+
+        features = adapter.get_film(900001).releases[0].discs[0].features
+
+        self.assertIsNone(features[0].runtime_seconds)
+        self.assertEqual(features[0].runtime_parts_seconds, (6343, 7354))
+
+    def test_the_fill_reaches_every_disc_of_the_release(self):
+        # The section states the cuts per release, not per disc: a combo's discs each carrying
+        # the film's cuts fill from the same statement.
+        film = library_models.FilmComparison(
+            title="Example Film",
+            year=2023,
+            format="Blu-ray",
+            film_id=900001,
+            releases=[
+                library_models.Release(
+                    name="Blu-ray ALL America - Example Studios",
+                    discs=[
+                        library_models.Disc(number=1, format="Blu-ray", is_film=True, title="Example Film",
+                                            features=[library_models.Feature(title="The Film - Theatrical Cut")]),
+                        library_models.Disc(number=2, format="Blu-ray", title="Extras",
+                                            features=[library_models.Feature(title="The Film - Theatrical Cut")]),
+                    ],
+                    cuts=[library_models.Cut(name="theatrical cut", runtime_seconds=6596)],
+                ),
+            ],
+        )
+        adapter = self._adapter(_ScriptedLibrary(film=film))
+
+        releases = adapter.get_film(900001).releases
+
+        self.assertEqual(releases[0].discs[0].features[0].runtime_seconds, 6596)
+        self.assertEqual(releases[0].discs[1].features[0].runtime_seconds, 6596)
+
+
 class ReleaseSectionTests(AdapterTestCase):
     """The release-level data: the standalone "Commentaries:" entries as features, and the page's
     other labeled sections as ordered (label, text) pairs — the soundtrack list among them."""

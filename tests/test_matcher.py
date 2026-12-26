@@ -500,8 +500,14 @@ class CrossPageFallbackTests(unittest.TestCase):
     def test_a_year_that_rules_out_every_page_leaves_the_ranking_alone(self):
         # Both pages sit as far from the work's year as each other, so the search order stands; the
         # year rules them both out, and fetching the ranked first is still better than fetching nothing.
-        first = _film(film_id=1, releases=[_release(discs=[_disc_entry(features=[_feature("Night of the Fang", 7200)])])])
-        second = _film(film_id=2, releases=[_release(discs=[_disc_entry(features=[_feature("Night of the Fang", 7200)])])])
+        first = _film(
+            film_id=1, title="Night of the Fang",
+            releases=[_release(discs=[_disc_entry(features=[_feature("Night of the Fang", 7200)])])],
+        )
+        second = _film(
+            film_id=2, title="Night of the Fang",
+            releases=[_release(discs=[_disc_entry(features=[_feature("Night of the Fang", 7200)])])],
+        )
         catalog = _FakeCatalog(
             [
                 _search_result(title="Night of the Fang", film_id=1, year=1974),
@@ -542,6 +548,90 @@ class CrossPageFallbackTests(unittest.TestCase):
         match_disc(self._disc(), catalog)
 
         self.assertEqual(catalog.fetched, [1, 2, 3])
+
+    def test_a_same_year_sequel_cannot_outplace_the_work(self):
+        # The precision work is "Night of the Fang" (1994). The sequel page — the same year, so the
+        # year filter keeps it — lists a feature 13s from the disc's film and places the main
+        # feature there; a page that does not name the work carries below one that does.
+        the_work = _film(
+            film_id=1, title="Night of the Fang",
+            releases=[_release(discs=[_disc_entry(features=[_feature("Making Of", 600)])])],
+        )
+        sequel = _film(
+            film_id=2, title="Night of the Fang II",
+            releases=[_release(discs=[
+                _disc_entry(features=[_feature("Night of the Fang II", 7187), _feature("Making Of", 600)])])],
+        )
+        catalog = _FakeCatalog(
+            [
+                _search_result(title="Night of the Fang", film_id=1, year=1994),
+                _search_result(title="Night of the Fang II", film_id=2, year=1994),
+            ],
+            {1: the_work, 2: sequel},
+        )
+        precision = _precision_match([], item_title="Night of the Fang", year=1994)
+
+        result = match_disc(self._disc(), catalog, precision=(precision,))
+
+        self.assertEqual(catalog.fetched, [1, 2])
+        self.assertEqual(result.film.film_id, 1)
+        self.assertIn("(not the work)", " ".join(result.evidence))
+
+    def test_a_page_that_is_not_the_work_does_not_stop_the_search(self):
+        # The sequel page places the main feature by runtime coincidence, but it is not the work,
+        # so fetching carries on and the work's other page — ranked behind it on an alias — wins.
+        extras = _film(
+            film_id=1, title="Night of the Fang",
+            releases=[_release(discs=[_disc_entry(features=[_feature("Making Of", 600)])])],
+        )
+        sequel = _film(
+            film_id=2, title="Night of the Fang II",
+            releases=[_release(discs=[
+                _disc_entry(features=[_feature("Night of the Fang II", 7187), _feature("Making Of", 600)])])],
+        )
+        alias_page = _film(
+            film_id=3, title="Night Falls AKA Night of the Fang",
+            releases=[_release(discs=[
+                _disc_entry(features=[_feature("Night of the Fang", 7200), _feature("Making Of", 600)])])],
+        )
+        catalog = _FakeCatalog(
+            [
+                _search_result(title="Night of the Fang", film_id=1, year=1994),
+                _search_result(title="Night of the Fang II", film_id=2, year=1994),
+                _search_result(title="Night Falls AKA Night of the Fang", film_id=3, year=1994),
+            ],
+            {1: extras, 2: sequel, 3: alias_page},
+        )
+        precision = _precision_match([], item_title="Night of the Fang", year=1994)
+
+        result = match_disc(self._disc(), catalog, precision=(precision,))
+
+        self.assertEqual(catalog.fetched, [1, 2, 3])
+        self.assertEqual(result.film.film_id, 3)
+
+    def test_without_a_precision_hit_a_placing_page_wins_whatever_its_name(self):
+        # No TheDiscDB match, so no work name to guard by: the sequel page places the main feature
+        # and carries, exactly as it always has.
+        the_work = _film(
+            film_id=1, title="Night of the Fang",
+            releases=[_release(discs=[_disc_entry(features=[_feature("Making Of", 600)])])],
+        )
+        sequel = _film(
+            film_id=2, title="Night of the Fang II",
+            releases=[_release(discs=[
+                _disc_entry(features=[_feature("Night of the Fang II", 7187), _feature("Making Of", 600)])])],
+        )
+        catalog = _FakeCatalog(
+            [
+                _search_result(title="Night of the Fang", film_id=1, year=1994),
+                _search_result(title="Night of the Fang II", film_id=2, year=1994),
+            ],
+            {1: the_work, 2: sequel},
+        )
+
+        result = match_disc(self._disc(), catalog)
+
+        self.assertEqual(result.film.film_id, 2)
 
 
 class ReleaseSelectionTests(unittest.TestCase):
@@ -760,6 +850,222 @@ class TitlePairingTests(unittest.TestCase):
         self.assertEqual(result.confidence, CONF_LOW)
 
 
+class NamePairingTests(unittest.TestCase):
+    """The name-overlap pass: a page feature with neither runtime nor image count pairs on its
+    label's words against the title's names — the precision row's description among them."""
+
+    def _cuts_catalog(self):
+        features = [_feature("Movie - Director's Cut"), _feature("Movie - Theatrical Cut")]
+        film = _film(releases=[_release(discs=[_disc_entry(features=features)])])
+        return _FakeCatalog([_search_result()], {1: film})
+
+    def test_the_name_bridge_places_runtime_less_cuts(self):
+        # The page lists both cuts without runtimes; the precision rows name them, and each title
+        # pairs with the cut its names carry.
+        catalog = self._cuts_catalog()
+        precision = _precision_match(
+            [
+                _pairing("scan-1:0", _discdb_title(index=0, description="Movie - Director's Cut")),
+                _pairing("scan-1:1", _discdb_title(index=1, description="Movie - Theatrical Cut")),
+            ]
+        )
+        disc = make_disc(
+            [
+                make_title(0, "Movie", duration=8158, video="3840x2160"),
+                make_title(1, "Movie", duration=7800, video="3840x2160"),
+            ]
+        )
+
+        result = match_disc(disc, catalog, precision=(precision,))
+
+        by_key = {match.scan_local_key: match for match in result.title_matches}
+        self.assertEqual(by_key["scan-1:0"].feature.title, "Movie - Director's Cut")
+        self.assertEqual(by_key["scan-1:1"].feature.title, "Movie - Theatrical Cut")
+        # The precision row names the cut, so it becomes the selected evidence.
+        self.assertEqual(by_key["scan-1:0"].selected.source, SOURCE_THEDISCDB)
+        self.assertIn("no runtime", " ".join(by_key["scan-1:0"].evidence))
+
+    def test_without_a_naming_source_the_bridge_has_nothing_to_pair(self):
+        # The same page without precision: the title's own name overlaps one word ("Movie"), below
+        # the minimum, so the name pass places nothing — the cut-order guess places the cuts instead
+        # (see CutOrderTests).
+        catalog = self._cuts_catalog()
+        disc = make_disc(
+            [
+                make_title(0, "Movie", duration=8158, video="3840x2160"),
+                make_title(1, "Movie", duration=7800, video="3840x2160"),
+            ]
+        )
+
+        result = match_disc(disc, catalog)
+
+        by_key = {match.scan_local_key: match for match in result.title_matches}
+        self.assertEqual(by_key["scan-1:0"].feature.title, "Movie - Director's Cut")
+        self.assertEqual(by_key["scan-1:1"].feature.title, "Movie - Theatrical Cut")
+
+    def test_a_tied_name_overlap_stands_down(self):
+        # Two features whose labels carry the same words fit the title equally: the overlap is no
+        # better than runtime at telling them apart, so the title is left unresolved.
+        features = [_feature("Movie Remastered"), _feature("Remastered Movie")]
+        film = _film(releases=[_release(discs=[_disc_entry(features=features)])])
+        catalog = _FakeCatalog([_search_result()], {1: film})
+
+        result = match_disc(make_disc([make_title(0, "Movie Remastered", duration=7200)]), catalog)
+
+        match = result.title_matches[0]
+        self.assertIsNone(match.selected)
+        self.assertEqual(match.candidates, ())
+
+
+class CutOrderTests(unittest.TestCase):
+    """The cut-order guess: the page lists the disc's cuts without runtimes and the disc's leftover
+    feature-length titles mirror them — the shortest stands as the theatrical cut, and the page's
+    other cut pairs when it names exactly two."""
+
+    def _catalog(self, *features):
+        film = _film(releases=[_release(discs=[_disc_entry(features=list(features))])])
+        return _FakeCatalog([_search_result()], {1: film})
+
+    def _two_cut_catalog(self):
+        return self._catalog(_feature("Movie - Director's Cut"), _feature("Movie - Theatrical Cut"))
+
+    def _disc(self, *durations):
+        return make_disc(
+            [
+                make_title(index, "Movie", duration=duration, video="3840x2160")
+                for index, duration in enumerate(durations)
+            ]
+        )
+
+    def test_the_guess_places_the_shorter_title_as_the_theatrical_cut(self):
+        catalog = self._two_cut_catalog()
+
+        result = match_disc(self._disc(8158, 7800), catalog)
+
+        by_key = {match.scan_local_key: match for match in result.title_matches}
+        self.assertEqual(by_key["scan-1:0"].feature.title, "Movie - Director's Cut")
+        self.assertEqual(by_key["scan-1:1"].feature.title, "Movie - Theatrical Cut")
+        self.assertTrue(by_key["scan-1:0"].selected.named)
+        self.assertIn("the longer title stands as the other cut", " ".join(by_key["scan-1:0"].evidence))
+        self.assertIn("the shorter title stands as the theatrical cut", " ".join(by_key["scan-1:1"].evidence))
+
+    def test_the_guess_fires_on_version_worded_features_too(self):
+        # "Version" and "cut" say the same thing: a page whose entries say "Version" places its
+        # cuts like one that says "Cut".
+        catalog = self._catalog(
+            _feature("Movie - Director's Version"), _feature("Movie - Theatrical Version")
+        )
+
+        result = match_disc(self._disc(8158, 7800), catalog)
+
+        by_key = {match.scan_local_key: match for match in result.title_matches}
+        self.assertEqual(by_key["scan-1:0"].feature.title, "Movie - Director's Version")
+        self.assertEqual(by_key["scan-1:1"].feature.title, "Movie - Theatrical Version")
+        self.assertTrue(by_key["scan-1:1"].selected.named)
+
+    def test_the_guess_fires_on_edition_worded_features_too(self):
+        # "Edition" is the third word for the same thing: a page whose entries say "Edition"
+        # places its cuts like one that says "Cut".
+        catalog = self._catalog(
+            _feature("Movie - Director's Edition"), _feature("Movie - Theatrical Edition")
+        )
+
+        result = match_disc(self._disc(8158, 7800), catalog)
+
+        by_key = {match.scan_local_key: match for match in result.title_matches}
+        self.assertEqual(by_key["scan-1:0"].feature.title, "Movie - Director's Edition")
+        self.assertEqual(by_key["scan-1:1"].feature.title, "Movie - Theatrical Edition")
+        self.assertTrue(by_key["scan-1:1"].selected.named)
+
+    def test_the_guess_stands_down_without_a_theatrical_anchor(self):
+        # Two cuts, neither theatrical: nothing the page says fixes which cut runs shorter.
+        catalog = self._catalog(_feature("Movie - Director's Cut"), _feature("Movie - Extended Cut"))
+
+        result = match_disc(self._disc(8158, 7800), catalog)
+
+        by_key = {match.scan_local_key: match for match in result.title_matches}
+        self.assertIsNone(by_key["scan-1:0"].selected)
+        self.assertIsNone(by_key["scan-1:1"].selected)
+
+    def test_the_guess_stands_down_when_a_third_title_clutters_the_window(self):
+        # Three feature-length titles within the window: the shape no longer says which two are
+        # the cuts, and the third may be a featurette rather than a cut.
+        catalog = self._two_cut_catalog()
+
+        result = match_disc(self._disc(8158, 7800, 7000), catalog)
+
+        by_key = {match.scan_local_key: match for match in result.title_matches}
+        self.assertIsNone(by_key["scan-1:0"].selected)
+        self.assertIsNone(by_key["scan-1:1"].selected)
+
+    def test_a_title_outside_the_window_no_longer_clutters_the_guess(self):
+        # A third title further than half an hour under the film is no cut of it: the two real
+        # cuts still cluster, and the far title stays unplaced.
+        catalog = self._two_cut_catalog()
+
+        result = match_disc(self._disc(8158, 7800, 5000), catalog)
+
+        by_key = {match.scan_local_key: match for match in result.title_matches}
+        self.assertEqual(by_key["scan-1:0"].feature.title, "Movie - Director's Cut")
+        self.assertEqual(by_key["scan-1:1"].feature.title, "Movie - Theatrical Cut")
+        self.assertIsNone(by_key["scan-1:2"].selected)
+
+    def test_the_guess_stands_down_when_the_titles_do_not_cluster(self):
+        # One feature-length title and one short one: the short title is no cut of the film.
+        catalog = self._two_cut_catalog()
+        disc = make_disc([make_title(0, "Movie", duration=8158, video="3840x2160"),
+                          make_title(1, "Trailer", duration=180)])
+
+        result = match_disc(disc, catalog)
+
+        by_key = {match.scan_local_key: match for match in result.title_matches}
+        self.assertIsNone(by_key["scan-1:0"].selected)
+
+    def test_the_guess_stands_down_when_the_runtimes_tie(self):
+        # Two titles at one runtime: shorter and longer say nothing about which stands for which.
+        catalog = self._two_cut_catalog()
+
+        result = match_disc(self._disc(8158, 8158), catalog)
+
+        by_key = {match.scan_local_key: match for match in result.title_matches}
+        self.assertIsNone(by_key["scan-1:0"].selected)
+        self.assertIsNone(by_key["scan-1:1"].selected)
+
+    def test_three_cuts_place_the_theatrical_and_leave_the_rest_unnamed(self):
+        # The page names three cuts and the disc mirrors them: the shortest stands as the
+        # theatrical cut, and which of the disc's other titles carries the director's or the
+        # extended cut, nothing says — those wait unnamed.
+        catalog = self._catalog(
+            _feature("Movie - Director's Cut"),
+            _feature("Movie - Theatrical Cut"),
+            _feature("Movie - Extended Cut"),
+        )
+
+        result = match_disc(self._disc(8158, 7800, 7500), catalog)
+
+        by_key = {match.scan_local_key: match for match in result.title_matches}
+        self.assertEqual(by_key["scan-1:2"].feature.title, "Movie - Theatrical Cut")
+        self.assertTrue(by_key["scan-1:2"].selected.named)
+        self.assertIn("the shorter title stands as the theatrical cut", " ".join(by_key["scan-1:2"].evidence))
+        self.assertIsNone(by_key["scan-1:0"].selected)
+        self.assertIsNone(by_key["scan-1:1"].selected)
+
+    def test_three_cuts_on_a_disc_holding_two_stand_down(self):
+        # The page names three cuts but the disc carries two feature-length titles: the shape does
+        # not mirror, and even the theatrical placement waits.
+        catalog = self._catalog(
+            _feature("Movie - Director's Cut"),
+            _feature("Movie - Theatrical Cut"),
+            _feature("Movie - Extended Cut"),
+        )
+
+        result = match_disc(self._disc(8158, 7500), catalog)
+
+        by_key = {match.scan_local_key: match for match in result.title_matches}
+        self.assertIsNone(by_key["scan-1:0"].selected)
+        self.assertIsNone(by_key["scan-1:1"].selected)
+
+
 class DiscSelectionTests(unittest.TestCase):
     def test_the_disc_that_fits_the_titles_wins(self):
         # Disc 1 is the extras disc; disc 2 holds the film. The scan is the film disc.
@@ -772,6 +1078,62 @@ class DiscSelectionTests(unittest.TestCase):
 
         self.assertEqual(result.disc.number, 2)
         self.assertEqual(result.title_matches[0].feature.title, "Test Movie")
+
+    def test_a_disc_placing_the_film_beats_a_busier_extras_disc(self):
+        # The extras disc pairs more titles, but not the scan's longest one: placing the film
+        # decides the disc, and the extras it left behind are rescued from the siblings.
+        film_disc = _disc_entry(number=1, is_film=True, features=[_feature("Test Movie", 7200)])
+        extras = _disc_entry(
+            number=2, is_film=False,
+            features=[_feature("Making Of", 1200), _feature("Teaser", 100), _feature("Trailer", 120)],
+        )
+        film = _film(releases=[_release(discs=[film_disc, extras])])
+        catalog = _FakeCatalog([_search_result()], {1: film})
+
+        result = match_disc(
+            make_disc(
+                [make_title(0, "Movie", duration=7200), make_title(1, "Making Of", duration=1200),
+                 make_title(2, "Teaser", duration=100)]
+            ),
+            catalog,
+        )
+
+        self.assertEqual(result.disc.number, 1)
+        by_key = {match.scan_local_key: match for match in result.title_matches}
+        self.assertEqual(by_key["scan-1:1"].feature.title, "Making Of")
+        self.assertEqual(by_key["scan-1:2"].feature.title, "Teaser")
+        self.assertIn("2 title(s) matched from sibling discs", " ".join(result.evidence))
+
+    def test_a_4k_scan_prefers_the_4k_disc_of_the_same_release(self):
+        # Both discs place the film; the plain Blu-ray disc lists more extras, but the scan is 4K
+        # and the format match outranks the pair count.
+        uhd = _disc_entry(
+            number=1, format="Blu-ray 4K",
+            features=[_feature("Test Movie", 7200), _feature("Extra One", 300)],
+        )
+        plain = _disc_entry(
+            number=2, format="Blu-ray",
+            features=[
+                _feature("Test Movie", 7200), _feature("Extra One", 300),
+                _feature("Extra Two", 120), _feature("Extra Three", 90),
+            ],
+        )
+        film = _film(releases=[_release(discs=[uhd, plain])])
+        catalog = _FakeCatalog([_search_result()], {1: film})
+
+        result = match_disc(
+            make_disc(
+                [
+                    make_title(0, "Movie", duration=7200, video="3840x2160"),
+                    make_title(1, "Extra One", duration=300),
+                    make_title(2, "Extra Two", duration=120),
+                    make_title(3, "Extra Three", duration=90),
+                ]
+            ),
+            catalog,
+        )
+
+        self.assertEqual(result.disc.number, 1)
 
 
 class CrossFillTests(unittest.TestCase):
@@ -1194,6 +1556,34 @@ class SiblingRescueTests(unittest.TestCase):
         self.assertIsNone(match.selected)
         self.assertEqual(len(match.candidates), 2)
         self.assertIn("ambiguous", " ".join(match.evidence))
+
+    def test_duplicate_listings_of_one_feature_do_not_make_a_rescue_ambiguous(self):
+        # Two pressings of the page list the same gallery, one with a parenthetical: the listings
+        # collapse to one feature, so the title pairs instead of falling into the ambiguity margin.
+        america = _release(
+            name="Blu-ray ALL America - Test",
+            discs=[_disc_entry(number=1, features=[_feature("Test Movie", 7200)])],
+        )
+        europe = _release(
+            name="Blu-ray ALL Europe - Test",
+            discs=[_disc_entry(number=1, features=[_feature("Gallery", 201)])],
+        )
+        asia = _release(
+            name="Blu-ray ALL Asia - Test",
+            discs=[_disc_entry(number=1, features=[_feature("Gallery (Extended)", 200)])],
+        )
+        film = _film(releases=[america, europe, asia])
+        catalog = _FakeCatalog([_search_result()], {1: film})
+
+        result = match_disc(
+            make_disc([make_title(0, "Movie", duration=7200), make_title(1, "Gallery", duration=202)]), catalog
+        )
+
+        by_key = {match.scan_local_key: match for match in result.title_matches}
+        self.assertEqual(by_key["scan-1:1"].feature.title, "Gallery")
+        self.assertEqual(by_key["scan-1:1"].runtime_delta, 1)
+        self.assertIn("disc 1 of 'Blu-ray ALL Europe - Test'", " ".join(by_key["scan-1:1"].evidence))
+        self.assertIn("1 title(s) matched from sibling discs", " ".join(result.evidence))
 
 
 # -- the chapter pass ------------------------------------------------------------------------------

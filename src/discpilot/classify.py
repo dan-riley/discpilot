@@ -66,6 +66,9 @@ PLAY_ALL_SLACK_RATIO = 0.02
 # Only Blu-ray playlists and raw clips have segment maps comparable across titles; DVD segment
 # numbers are per-title.
 _PLAY_ALL_SOURCE_SUFFIXES = (".mpls", ".m2ts")
+# A raw clip, as opposed to an authored playlist: a feature-length title assembled from raw clips
+# is the film reassembled from the disc's own segments, not a compilation of extras.
+_RAW_CLIP_SUFFIX = ".m2ts"
 
 # Clutter: below this many seconds a title reads as logo or warning-screen material, and an
 # authored name matching the pattern is clutter at any length.
@@ -139,6 +142,11 @@ def _clips(title: TitleFacts) -> Tuple[str, ...]:
     if not source.endswith(_PLAY_ALL_SOURCE_SUFFIXES):
         return ()
     return tuple(part.strip() for part in title.segment_map.split(",") if part.strip())
+
+
+def _is_raw_clip(title: TitleFacts) -> bool:
+    """Whether the title is a raw clip rather than an authored playlist."""
+    return title.source_file.split("(")[0].strip().lower().endswith(_RAW_CLIP_SUFFIX)
 
 
 def _track_count(title: TitleFacts) -> int:
@@ -254,15 +262,37 @@ def _play_all_parts(
 def _find_play_alls(
     titles: Sequence[TitleFacts], duplicates: Dict[int, Tuple[int, str]], disc_label: str
 ) -> Dict[int, List[int]]:
-    """{title index: part indices} for every title whose runtime is the sum of other titles'."""
+    """{title index: part indices} for every title whose runtime is the sum of other titles'.
+
+    The rule reads such a title as a compilation — a play-all left as an extra for review. One
+    shape is no compilation: a feature-length title whose parts are all raw clips (.m2ts). There
+    the disc keeps the film's segments as titles of their own and the playlist reassembles them,
+    so the playlist is the film itself; the version split and the identification decide what it
+    is, and the structural rule — which exists for compilations — stands down. A compilation of
+    authored segment playlists keeps its claim at any length, and so does any play-all below the
+    feature floor.
+    """
     found: Dict[int, List[int]] = {}
     excluded = frozenset(duplicates)
+    durations = [
+        title.duration_seconds for title in titles
+        if title.video is not None and title.duration_seconds is not None
+    ]
+    feature_floor = FEATURE_FLOOR_SECONDS
+    if durations:
+        feature_floor = max(max(durations) - VERSION_WINDOW_SECONDS, FEATURE_FLOOR_SECONDS)
     for candidate in range(len(titles)):
         if candidate in excluded:
             continue
         parts = _play_all_parts(titles, candidate, excluded, disc_label)
-        if parts is not None:
-            found[candidate] = parts
+        if parts is None:
+            continue
+        duration = titles[candidate].duration_seconds
+        if duration is not None and duration >= feature_floor and all(
+            _is_raw_clip(titles[part]) for part in parts
+        ):
+            continue
+        found[candidate] = parts
     return found
 
 
@@ -397,6 +427,8 @@ def _assess(index: int, title: TitleFacts, ctx: _Context) -> TitleAssessment:
                     )
                 else:
                     evidence.append("the catalog pairs it as the main movie; no other pairing shares its runtime")
+        elif index in ctx.identified:
+            evidence.append("the catalog names it one of the disc's cuts; each cut at its own runtime stands")
         else:
             duration = ctx.features[index]
             if duration < FEATURE_FLOOR_SECONDS:
@@ -533,10 +565,11 @@ def classify_disc(disc: DiscFacts, match: Optional[DiscMatch] = None) -> Tuple[T
     nothing and leaves the extra for review, competing cuts cite what they matched, and clutter
     exempts titles the catalog named. Of what remains, the single feature-length candidate is the
     main feature and is kept; several candidates are feature-length versions the classifier will
-    not choose between, so they all go to review; everything else is an extra. The duration
-    heuristic runs on every disc the catalog matched; a non-film placement stands down only its
-    below-floor fallback, so a bonus disc's longest short stays an extra while a feature-length
-    title crowns wherever it stands.
+    not choose between, so they all go to review; named cuts among the candidates are identified,
+    and cuts at distinct runtimes are different cuts and each stands as a keep; everything else is
+    an extra. The duration heuristic runs on every disc the catalog matched; a non-film placement
+    stands down only its below-floor fallback, so a bonus disc's longest short stays an extra while
+    a feature-length title crowns wherever it stands.
     """
     titles = disc.titles
     matches = {tm.scan_local_key: tm for tm in match.title_matches} if match is not None else {}
@@ -593,6 +626,20 @@ def classify_disc(disc: DiscFacts, match: Optional[DiscMatch] = None) -> Tuple[T
         main, candidates, episode_like = _version_split(features, allow_shortest=not placed_bonus)
         main_indexes = frozenset([main]) if main is not None else frozenset()
     identified = frozenset(index for index in candidates if _named_selected(matches.get(titles[index].scan_local_key)))
+    if not catalog_main and len(identified) > 1:
+        # Identification names the cuts on the page's words: cuts at distinct runtimes are
+        # different cuts and each stands as a keep — the catalog_main's own crowning, which the
+        # duration heuristic alone could not reach. Pairings at one runtime are one cut twice:
+        # which stands is a preference, and all wait in review.
+        crowned = set()
+        runtimes = set()
+        for index in sorted(identified):
+            runtime = features[index]
+            if runtime not in runtimes:
+                runtimes.add(runtime)
+                crowned.add(index)
+        if len(crowned) > 1:
+            main_indexes = frozenset(crowned)
     ctx = _Context(features=features, main_indexes=main_indexes, candidates=candidates,
                    episode_like=episode_like, identified=identified, catalog_main=catalog_main,
                    matches=matches)

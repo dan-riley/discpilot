@@ -18,8 +18,9 @@ ATTR_SEGMENTS_MAP = 26
 # apdefs.h AP_ItemAttributeId: 49 is ap_iaComment, a name the disc's own tooling authors for a
 # title; FPL_MainFeature marks the main feature. Empty when the disc authors none.
 ATTR_COMMENT = 49
-# The comment marking the main feature. That title keeps the disc's name; every other comment
-# becomes the title's working name until catalog matching overwrites it.
+# The comment marking the main feature — a family, suffixed per edition ("FPL_MainFeature_EXT").
+# That title keeps the disc's name; every other comment becomes the title's working name until
+# catalog matching overwrites it. A marker is no title: searching one finds no page.
 MAIN_FEATURE_COMMENT = "FPL_MainFeature"
 # apdefs.h AP_ItemAttributeId: 22 is ap_iaStreamFlags, a bitmask whose
 # AP_AVStreamFlag_* values the stock GUI uses to nest and annotate tracks.
@@ -113,8 +114,10 @@ def track_type(kind: str, flags: int) -> str:
 def title_display_name(engine_name: str, comment: str) -> str:
     """The title's working name: the comment the disc authors for it, except for the main
     feature, which keeps the disc's own name. Catalog matching overwrites these later; until
-    then a comment beats a name that is just the disc label repeated."""
-    if not comment or comment == MAIN_FEATURE_COMMENT:
+    then a comment beats a name that is just the disc label repeated. The main feature's marker
+    is a family — every variant of it is the marker, no title — so the playlist's own name
+    stands for all of them."""
+    if not comment or comment.startswith(MAIN_FEATURE_COMMENT):
         return engine_name
     return comment
 

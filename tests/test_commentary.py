@@ -18,7 +18,7 @@ from discpilot.commentary import (
     identify_commentaries,
 )
 from discpilot.discinfo import TrackFacts
-from discpilot.matcher import CONF_HIGH, DiscMatch
+from discpilot.matcher import CONF_HIGH, SOURCE_THEDISCDB, DiscMatch, MatchCandidate
 
 # The standing real-disc shape the rules were written against: a main feature whose page lists two
 # soundtracks while the disc carries four audio tracks, the surplus stereo one being the commentary.
@@ -44,17 +44,18 @@ def _track(number, name="Stereo", language="English", codec="DD", channels=2, co
     )
 
 
-def _subtitle(number, language="English", name="", codec="PGS"):
-    return TrackFacts(number=number, kind="Subtitles", name=name, language=language, codec=codec)
+def _subtitle(number, language="English", name="", codec="PGS", derived=False):
+    return TrackFacts(number=number, kind="Subtitles", name=name, language=language, codec=codec, derived=derived)
 
 
-def _assessment(key, classification=EXTRA, commentary=None, tracks=()):
+def _assessment(key, classification=EXTRA, commentary=None, tracks=(), selected=None):
     return TitleAssessment(
         scan_local_key=key,
         classification=classification,
         selection_recommendation="keep",
         commentary=commentary,
         commentary_tracks=tracks,
+        selected_match=selected,
     )
 
 
@@ -319,6 +320,41 @@ class ReleaseCommentaryTests(unittest.TestCase):
             ),
         )
 
+    def test_stereo_commentaries_stand_when_the_listing_is_silent_on_channels(self):
+        # The Blade Runner 4K shape: the page lists "English Dolby Atmos" — silent on channels —
+        # and the disc carries the Atmos track, a DD 5.1 and three DD 2.0 commentaries. The silent
+        # listing swallows no stereo track, the surplus stereo preference picks the three, and the
+        # entries pair with them in track order.
+        audio = (
+            _track(1, name="TrueHD Atmos", codec="TrueHD", channels=8),
+            _track(2, codec="DD", channels=6),
+            _track(3),
+            _track(4),
+            _track(5),
+        )
+        disc = self._main_disc(audio)
+        match = _match(
+            _release(
+                commentaries=(
+                    "Commentary by Casey Mercer",
+                    "Commentary by Robin Vale",
+                    "Commentary by the crew",
+                ),
+                sections=(("Soundtrack(s)", "English Dolby Atmos\nEnglish Dolby Digital 5.1\n"
+                                            "Japanese Dolby Digital 2.0 surround"),),
+            )
+        )
+        assessments = (_assessment("scan-1:0", classification=MAIN_FEATURE),)
+        found = identify_commentaries(disc, match, assessments)
+        self.assertEqual(
+            found["scan-1:0"],
+            (
+                CommentaryIdentification(3, "Commentary by Casey Mercer", BASIS_RELEASE_COMMENTARY),
+                CommentaryIdentification(4, "Commentary by Robin Vale", BASIS_RELEASE_COMMENTARY),
+                CommentaryIdentification(5, "Commentary by the crew", BASIS_RELEASE_COMMENTARY),
+            ),
+        )
+
     def test_a_regional_qualifier_still_explains_its_track(self):
         # The page lists "Spanish (Latin) Dolby Digital 2.0" while the engine spells the track's
         # language "Spanish": the base language is the language, so the track is explained rather
@@ -469,13 +505,32 @@ class ShapeTests(unittest.TestCase):
 
 class TextCommentaryTests(unittest.TestCase):
     """A text commentary is a subtitle track, not audio: the release's entry names it, and the
-    position is the main feature's last English subtitle."""
+    position is the main feature's last real English subtitle."""
 
     def _disc(self, subtitles, audio=(_track(1, codec="DTS-HD MA", channels=6),)):
         return make_disc([make_title(0, "Movie", duration=8158, audio_tracks=audio, subtitle_tracks=subtitles)])
 
     def test_a_text_commentary_lands_on_the_last_english_subtitle(self):
         disc = self._disc((_subtitle(5), _subtitle(6, language="French"), _subtitle(7)))
+        match = _match(_release(commentaries=("Text Commentary by Casey Mercer",)))
+        assessments = (_assessment("scan-1:0", classification=MAIN_FEATURE),)
+        found = identify_commentaries(disc, match, assessments)
+        self.assertEqual(
+            found["scan-1:0"],
+            (CommentaryIdentification(7, "Text Commentary by Casey Mercer", BASIS_RELEASE_COMMENTARY, text=True),),
+        )
+
+    def test_a_derived_forced_variant_belongs_to_its_parent_not_the_commentary(self):
+        # The disc's last English subtitle is the forced variant derived for the hearing impaired:
+        # a copy of its parent track, so the commentary lands on the last real one instead.
+        disc = self._disc(
+            (
+                _subtitle(5),
+                _subtitle(6, language="French"),
+                _subtitle(7),
+                _subtitle(8, name="Subtitles (Forced)", derived=True),
+            )
+        )
         match = _match(_release(commentaries=("Text Commentary by Casey Mercer",)))
         assessments = (_assessment("scan-1:0", classification=MAIN_FEATURE),)
         found = identify_commentaries(disc, match, assessments)
@@ -539,6 +594,103 @@ class TextCommentaryTests(unittest.TestCase):
             found["scan-1:0"],
             (CommentaryIdentification(7, "Text Commentary by Casey Mercer", BASIS_RELEASE_COMMENTARY, text=True),),
         )
+
+    def _two_cut_disc(self):
+        # Two main features — the two cuts of one film — each carrying its own subtitles.
+        return make_disc(
+            [
+                make_title(
+                    0, "Movie", duration=8158, audio_tracks=(_track(1, codec="DTS-HD MA", channels=6),),
+                    subtitle_tracks=(_subtitle(5), _subtitle(6)),
+                ),
+                make_title(
+                    1, "Movie", duration=7800, audio_tracks=(_track(1, codec="DTS-HD MA", channels=6),),
+                    subtitle_tracks=(_subtitle(5), _subtitle(6)),
+                ),
+            ]
+        )
+
+    def test_a_cut_named_text_entry_rides_only_the_cut_it_names(self):
+        disc = self._two_cut_disc()
+        match = _match(_release(commentaries=("Text Commentary by Casey Mercer (Director's Cut)",)))
+        assessments = (
+            _assessment(
+                "scan-1:0", classification=MAIN_FEATURE,
+                selected=MatchCandidate(source=SOURCE_THEDISCDB, label="Movie (Director's Cut)"),
+            ),
+            _assessment(
+                "scan-1:1", classification=MAIN_FEATURE,
+                selected=MatchCandidate(source=SOURCE_THEDISCDB, label="Movie (Theatrical Cut)"),
+            ),
+        )
+        found = identify_commentaries(disc, match, assessments)
+        self.assertEqual(
+            found["scan-1:0"],
+            (CommentaryIdentification(6, "Text Commentary by Casey Mercer (Director's Cut)",
+                                      BASIS_RELEASE_COMMENTARY, text=True),),
+        )
+        self.assertNotIn("scan-1:1", found)
+
+    def test_a_version_worded_entry_names_its_cut_like_a_cut_worded_one(self):
+        # "Version" and "cut" say the same thing: "(Theatrical Version)" picks the theatrical cut
+        # like "(Theatrical Cut)" does.
+        disc = self._two_cut_disc()
+        match = _match(_release(commentaries=("Text Commentary by Casey Mercer (Theatrical Version)",)))
+        assessments = (
+            _assessment(
+                "scan-1:0", classification=MAIN_FEATURE,
+                selected=MatchCandidate(source=SOURCE_THEDISCDB, label="Movie (Director's Cut)"),
+            ),
+            _assessment(
+                "scan-1:1", classification=MAIN_FEATURE,
+                selected=MatchCandidate(source=SOURCE_THEDISCDB, label="Movie (Theatrical Version)"),
+            ),
+        )
+        found = identify_commentaries(disc, match, assessments)
+        self.assertEqual(
+            found["scan-1:1"],
+            (CommentaryIdentification(6, "Text Commentary by Casey Mercer (Theatrical Version)",
+                                      BASIS_RELEASE_COMMENTARY, text=True),),
+        )
+        self.assertNotIn("scan-1:0", found)
+
+    def test_an_edition_worded_entry_names_its_cut_like_a_cut_worded_one(self):
+        # "Edition" says the same thing under another name: "(Extended Edition)" picks the
+        # extended cut like "(Extended Cut)" does.
+        disc = self._two_cut_disc()
+        match = _match(_release(commentaries=("Text Commentary by Casey Mercer (Extended Edition)",)))
+        assessments = (
+            _assessment(
+                "scan-1:0", classification=MAIN_FEATURE,
+                selected=MatchCandidate(source=SOURCE_THEDISCDB, label="Movie (Director's Cut)"),
+            ),
+            _assessment(
+                "scan-1:1", classification=MAIN_FEATURE,
+                selected=MatchCandidate(source=SOURCE_THEDISCDB, label="Movie (Extended Edition)"),
+            ),
+        )
+        found = identify_commentaries(disc, match, assessments)
+        self.assertEqual(
+            found["scan-1:1"],
+            (CommentaryIdentification(6, "Text Commentary by Casey Mercer (Extended Edition)",
+                                      BASIS_RELEASE_COMMENTARY, text=True),),
+        )
+        self.assertNotIn("scan-1:0", found)
+
+    def test_a_cut_the_main_features_do_not_carry_leaves_the_entry_unplaced(self):
+        disc = self._two_cut_disc()
+        match = _match(_release(commentaries=("Text Commentary by Casey Mercer (Director's Cut)",)))
+        assessments = (
+            _assessment(
+                "scan-1:0", classification=MAIN_FEATURE,
+                selected=MatchCandidate(source=SOURCE_THEDISCDB, label="Movie (Theatrical Cut)"),
+            ),
+            _assessment(
+                "scan-1:1", classification=MAIN_FEATURE,
+                selected=MatchCandidate(source=SOURCE_THEDISCDB, label="Movie (Theatrical Cut)"),
+            ),
+        )
+        self.assertEqual(identify_commentaries(disc, match, assessments), {})
 
 
 class ScanAloneTests(unittest.TestCase):

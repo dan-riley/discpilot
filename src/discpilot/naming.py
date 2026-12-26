@@ -225,6 +225,34 @@ def _trailing_version(label: str) -> Optional[Tuple[str, str]]:
     return match.group("base").strip(), variant
 
 
+# A catalog label can name its cut after a dash instead of in brackets — the compare sites' disc
+# entries write "The Film - Director's Cut". The segment after the last dash-separator stands as
+# the version label when it names a cut; a title's own words after a dash never do.
+_DASH_SEPARATORS = (" - ", " – ", " — ")
+_VERSION_WORD = re.compile(
+    r"\b(cut|uncut|version|edition|extended|uncensored|unrated|remaster(?:ed)?|restored|redux|"
+    r"final|theatrical|director|special|definitive|anniversary|complete|collectors?)\b",
+    re.I,
+)
+
+
+def _dash_version(label: str) -> Optional[str]:
+    """The cut a bracket-less label names after its last dash-separator, or None when the label
+    carries no dash or the segment after it names no cut."""
+    placed = (-1, "")
+    for separator in _DASH_SEPARATORS:
+        index = label.rfind(separator)
+        if index > placed[0]:
+            placed = (index, separator)
+    index, separator = placed
+    if index <= 0:
+        return None
+    variant = label[index + len(separator):].strip()
+    if not variant or _VERSION_WORD.search(variant) is None:
+        return None
+    return variant
+
+
 def reformat_version_suffix(separator: str, label: str) -> str:
     """A catalog label's trailing "(Variant)" in the style's version-label form.
 
@@ -568,7 +596,8 @@ def propose_names(
         evidence = list(base_evidence_tuple)
         if assessment.classification == MAIN_FEATURE:
             # The version-label slot: the work's edition when it carries one, else the cut the
-            # title's own matched label names ("Movie (Theatrical Cut)"). The match's cut rides the
+            # title's own matched label names — in the servers' brackets ("Movie (Theatrical
+            # Cut)") or after a dash ("The Film - Director's Cut"). The match's cut rides the
             # slot an edition would, so a typed label replaces it rather than doubling it, and the
             # name says which cut this is in the Name field and the file's tag alike.
             version = work.edition if work is not None and work.edition else ""
@@ -577,8 +606,9 @@ def propose_names(
                 named = _named_match(assessment)
                 if named is not None:
                     split = _trailing_version(named.label)
-                    if split is not None and split[1].casefold() not in base_title.casefold():
-                        version = split[1]
+                    variant = split[1] if split is not None else _dash_version(named.label)
+                    if variant is not None and variant.casefold() not in base_title.casefold():
+                        version = variant
                         cut_evidence = "the {:s} match names the cut: {:s}".format(named.source, version)
             main_file_values = file_values
             if version and style.edition_in_file:

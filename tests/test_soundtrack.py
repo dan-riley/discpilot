@@ -96,3 +96,13 @@ class ExplainedTests(unittest.TestCase):
 
     def test_a_listing_that_names_only_the_language_excludes_nothing_else(self):
         self.assertTrue(explained(_track(codec="PCM", channels=8), self._listed("English")))
+
+    def test_a_listing_silent_on_channels_does_not_explain_a_stereo_track(self):
+        # Specific shape seen: the page's "English Dolby Atmos" line states no channels, and
+        # a stereo track — very likely a commentary — stands as a candidate rather than being
+        # swallowed by the silent listing.
+        self.assertFalse(explained(_track(codec="DD", channels=2), self._listed("English Dolby Atmos")))
+
+    def test_a_listing_that_states_stereo_explains_a_stereo_track(self):
+        # A page that means stereo says so, and the stated count accounts for the track.
+        self.assertTrue(explained(_track(codec="DD", channels=2), self._listed("English Dolby Digital 2.0")))
