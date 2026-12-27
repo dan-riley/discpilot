@@ -322,6 +322,8 @@ named and selected.
 Give audio tracks descriptive default names from their codec and format — DTS-HD MA, TrueHD Atmos,
 and the like — rather than bare codec labels, so the tree and the output read clearly.
 
+**Done 2026-12-26**
+
 #### Consistent slashes in paths
 
 Normalize path separators so output paths use one consistent slash style across platforms, with no
@@ -449,6 +451,17 @@ the scan's minimum title length: the adapter opens the session without `min_leng
 titles (2026-12-14 Windows pass; 20s revealed them), and guiserver's `Session.open` already carries a
 per-session floor that is never saved. The other direction is on record too: raising the floor skips a
 title that makes engine 1.18.4 loop. Pairs with the engine-settings item above. (Decision 2026-12-20.)
+
+Deferred here from the audio-naming work (2026-12-26), each an engine session override:
+- Core-audio selection preference: select all core audio, no core audio, or only required core
+  audio. Which cores are required is codec-pair dependent — a DD core under TrueHD is required
+  (players without TrueHD support cannot extract it), a DTS core under DTS-HD MA is not (players
+  decode it directly).
+- Language selection for the session: select only the preferred language or all languages.
+- Select a lone non-preferred language anyway: when a disc carries exactly one language and it is
+  not the preferred one, select it anyway — no such engine setting exists today.
+- Forced subtitles: when that lone-language selection applies, set the forced flag on the
+  subtitles.
 
 #### Fully custom settings instead of inheriting from MakeMKV
 

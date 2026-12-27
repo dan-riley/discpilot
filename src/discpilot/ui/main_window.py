@@ -72,14 +72,16 @@ from discpilot.classify import (
     TitleAssessment,
 )
 from discpilot.decision_log import RipRow, RipTrackRow, append_record, build_rip_record, find_rip_record, log_path_for
-from discpilot.discinfo import TitleFacts
+from discpilot.discinfo import TitleFacts, TrackFacts
 from discpilot.matcher import DiscMatch, MatchCandidate, MatchSelection, SOURCE_DVDIGNORE, first_title
 from discpilot.naming import (
+    AudioNameOptions,
     DiscNaming,
     NameProposal,
     NamingStyle,
     WorkInfo,
     apply_grouping,
+    audio_track_name,
     dedupe_output_names,
     propose_names,
     reformat_version_suffix,
@@ -96,6 +98,7 @@ from discpilot.settings import (
     load_settings,
     save_settings,
 )
+from discpilot.soundtrack import ListedTrack, listed_tracks, pair_audio_lines
 from discpilot.ui.settings_dialog import SettingsDialog
 from discpilot.engine.adapter import (
     DiscDrive,
@@ -621,6 +624,9 @@ _VERDICT_ROLE = Qt.ItemDataRole.UserRole + 8
 _UNIDENTIFIED_ROLE = Qt.ItemDataRole.UserRole + 9
 # A track row's kind — video, audio, subtitle — which the decision record carries beside its name
 _TRACK_KIND_ROLE = Qt.ItemDataRole.UserRole + 10
+# The track name DiscPilot last wrote on a row — a seeded derived name or a commentary label — so
+# a settings re-apply can tell it from a name the user edited by hand and spare the edit
+_TRACK_SEEDED_ROLE = Qt.ItemDataRole.UserRole + 11
 
 # The categories the Classification editor offers, in reading order: the feature, the catalog's
 # extras categories, then the classifier's own verdicts.
@@ -820,13 +826,16 @@ def _audio_indicator(title: TitleFacts, assessment: TitleAssessment) -> int:
     return count if count >= 2 else 0
 
 
-def _apply_audio_defaults(item: QTreeWidgetItem, assessment: TitleAssessment, title: TitleFacts) -> None:
+def _apply_audio_defaults(
+    item: QTreeWidgetItem, assessment: TitleAssessment, title: TitleFacts,
+    listed: Optional[Tuple[ListedTrack, ...]] = None, naming: Optional[AudioNameOptions] = None,
+    rename_commentary: bool = True,
+) -> None:
     """What the analysis leaves on a title's rows: the audio indicator (icon and tooltip) on the
-    title row when an extra carries two or more English audio tracks; the identified commentary
-    tracks' catalog labels as their track Names — the engine's generic name notwithstanding; and,
-    on an indicated extra, the first audio track plus any identified commentary as the only
-    checked audio, the rest being duplicate junk. The engine's name stays in the row's data, the
-    baseline comparisons and tooltips read."""
+    title row when an extra carries two or more English audio tracks; the track Names through
+    `_apply_track_names`; and, on an indicated extra, the first audio track plus any identified
+    commentary as the only checked audio, the rest being duplicate junk. The engine's name stays in
+    the row's data, the baseline comparisons and tooltips read."""
     count = _audio_indicator(title, assessment)
     if count:
         item.setIcon(0, kind_icon("Audio"))
@@ -836,29 +845,15 @@ def _apply_audio_defaults(item: QTreeWidgetItem, assessment: TitleAssessment, ti
     else:
         item.setIcon(0, QIcon())
         item.setToolTip(0, _TITLE_NAME_TOOLTIP)
-    # The track Names stand at the engine's again before the labels land: a re-render under another
-    # analysis must not leave a previous identification's label on a track that lost it, and a fresh
-    # analysis stands at a fresh review session, so no edit of the rows survives to weigh against it.
-    for descendant in _all_descendants(item):
-        if descendant.data(0, Qt.ItemDataRole.UserRole + 1) is not None:
-            descendant.setText(1, str(descendant.data(0, Qt.ItemDataRole.UserRole + 4) or ""))
+    _apply_track_names(item, title, assessment, listed, naming, rename_commentary)
     identified = {ident.track_number for ident in assessment.commentary_tracks if not ident.text}
-    labels = {ident.track_number: ident.label for ident in assessment.commentary_tracks if ident.label}
     audio_rows: List[QTreeWidgetItem] = []
-    subtitle_rows: List[QTreeWidgetItem] = []
     for index in range(item.childCount()):
         child = item.child(index)
-        if child is None:
-            continue
-        kind = str(child.data(0, _TRACK_KIND_ROLE) or "")
-        if kind == "Audio":
+        if child is not None and str(child.data(0, _TRACK_KIND_ROLE) or "") == "Audio":
             audio_rows.append(child)
-        elif kind.casefold().startswith("subtitle"):
-            subtitle_rows.append(child)
     for position, row in enumerate(audio_rows):
         number = row.data(0, Qt.ItemDataRole.UserRole + 1)
-        if labels.get(number):
-            row.setText(1, labels[number])
         if count:
             keep = position == 0 or number in identified
             row.setCheckState(0, Qt.CheckState.Checked if keep else Qt.CheckState.Unchecked)
@@ -866,12 +861,92 @@ def _apply_audio_defaults(item: QTreeWidgetItem, assessment: TitleAssessment, ti
                 # A derived stream separated from its parent track would make no sense in the rip.
                 for descendant in _all_descendants(row):
                     descendant.setCheckState(0, Qt.CheckState.Unchecked)
-    # A text commentary rides a subtitle track: its label lands on that row's Name like an audio
-    # commentary's does. The check states stand — the other subtitles are real subtitles.
-    for row in subtitle_rows:
+
+
+def _apply_track_names(
+    item: QTreeWidgetItem, title: TitleFacts, assessment: TitleAssessment,
+    listed: Optional[Tuple[ListedTrack, ...]], naming: Optional[AudioNameOptions],
+    rename_commentary: bool = True, keep_edits: bool = False,
+) -> None:
+    """The track Names under the Audio tab's settings: every row stands at the engine's name again
+    first — a re-render under another analysis must not leave a previous identification's label on a
+    track that lost it, and a fresh analysis stands at a fresh review session, so no edit of the
+    rows survives to weigh against it — then the derived name lands and an identified commentary's
+    label stands over it. Rows reach the derived cores nested under their parent track. A text
+    commentary rides a subtitle row like an audio row's. `keep_edits` spares a row whose Name is
+    neither the engine's nor the one DiscPilot last wrote on it: that is the user's edit, and a
+    settings re-apply must not overwrite it."""
+    labels = {
+        ident.track_number: ident.label
+        for ident in assessment.commentary_tracks
+        if ident.label and rename_commentary
+    }
+    for descendant in _all_descendants(item):
+        if descendant.data(0, Qt.ItemDataRole.UserRole + 1) is None or _track_name_spared(descendant, keep_edits):
+            continue
+        descendant.setText(1, str(descendant.data(0, Qt.ItemDataRole.UserRole + 4) or ""))
+        descendant.setData(0, _TRACK_SEEDED_ROLE, "")
+    # The page's lines pair to the title's tracks in order — the derived cores sit nested under
+    # their parent, so every descendant counts as a row.
+    identified_audio = {ident.track_number for ident in assessment.commentary_tracks if not ident.text}
+    paired = pair_audio_lines(title.audio_tracks, listed or (), identified_audio)
+    audio_rows: List[QTreeWidgetItem] = []
+    subtitle_rows: List[QTreeWidgetItem] = []
+    for descendant in _all_descendants(item):
+        kind = str(descendant.data(0, _TRACK_KIND_ROLE) or "")
+        if kind == "Audio":
+            audio_rows.append(descendant)
+        elif kind.casefold().startswith("subtitle"):
+            subtitle_rows.append(descendant)
+    facts_by_number = {track.number: track for track in title.audio_tracks}
+    for row in audio_rows:
         number = row.data(0, Qt.ItemDataRole.UserRole + 1)
+        # The derived name lands first: an identified commentary's label stands over it.
+        if _track_name_spared(row, keep_edits):
+            continue
+        _seed_track_name(row, facts_by_number.get(number), paired.get(number), naming)
         if labels.get(number):
             row.setText(1, labels[number])
+            row.setData(0, _TRACK_SEEDED_ROLE, labels[number])
+    # The check states stand — the other subtitles are real subtitles.
+    for row in subtitle_rows:
+        number = row.data(0, Qt.ItemDataRole.UserRole + 1)
+        if labels.get(number) and not _track_name_spared(row, keep_edits):
+            row.setText(1, labels[number])
+            row.setData(0, _TRACK_SEEDED_ROLE, labels[number])
+
+
+def _track_name_spared(row: QTreeWidgetItem, keep_edits: bool) -> bool:
+    """Whether a re-apply spares the row's Name as a hand edit: it is neither the engine's nor the
+    one DiscPilot last wrote on the row."""
+    if not keep_edits:
+        return False
+    baseline = str(row.data(0, Qt.ItemDataRole.UserRole + 4) or "")
+    return row.text(1) not in (baseline, str(row.data(0, _TRACK_SEEDED_ROLE) or ""))
+
+
+def _seed_track_name(
+    row: QTreeWidgetItem, facts: Optional[TrackFacts], entry: Optional[ListedTrack],
+    naming: Optional[AudioNameOptions],
+) -> None:
+    """The derived default name on one audio track, standing over whatever the engine labeled it —
+    the engine fills every Name with a bare layout word ("Stereo", "Surround 5.1") that says
+    nothing about the codec. The track's paired page line names the formats the engine's codec
+    shorts do not — Atmos, DTS:X — and a description line gives the track its fixed name
+    ("Descriptive Audio"); a track no line paired with takes the name its own facts give. A
+    `naming` of None (renaming off) seeds nothing. A derived core (a DTS core inside a DTS-HD
+    track) is out of the pairing and reads "DTS 5.1" beside its parent. The seeded name differs
+    from the engine's, so the rip carries it like any edit."""
+    if naming is None or facts is None:
+        return
+    engine_name = str(row.data(0, Qt.ItemDataRole.UserRole + 4) or "")
+    formats = entry.formats if entry is not None else frozenset()
+    descriptive = entry is not None and entry.descriptive
+    name = audio_track_name(facts, formats, naming, descriptive)
+    if name and name != engine_name:
+        row.setText(1, name)
+        row.setToolTip(1, name)
+        row.setData(0, _TRACK_SEEDED_ROLE, name)
 
 
 def _all_descendants(item: QTreeWidgetItem):
@@ -1234,6 +1309,7 @@ class MainWindow(QMainWindow):
         # The naming preset and selection preferences analyses follow; _apply_settings keeps them current.
         self._catalog_worker.naming_style = self._settings.resolved_style()
         self._catalog_worker.preferences = self._settings.selection_preferences()
+        self._catalog_worker.rename_commentary = self._settings.rename_commentary
         self.scan_requested.connect(self._worker.scan, Qt.ConnectionType.QueuedConnection)
         self.rip_requested.connect(self._worker.rip, Qt.ConnectionType.QueuedConnection)
         self.rematch_requested.connect(self._catalog_worker.rematch, Qt.ConnectionType.QueuedConnection)
@@ -1392,8 +1468,11 @@ class MainWindow(QMainWindow):
             self.output_edit.setText(settings.output_folder)
         self._catalog_worker.naming_style = settings.resolved_style()
         self._catalog_worker.preferences = settings.selection_preferences()
+        self._catalog_worker.rename_commentary = settings.rename_commentary
         if settings.resolved_style() != previous:
             self._rerender_naming()
+        # The Audio tab shapes the track Names on screen: re-seed them under the new values.
+        self._reapply_track_names()
 
     @Slot()
     def _rip(self) -> None:
@@ -1908,6 +1987,12 @@ class MainWindow(QMainWindow):
         # The chosen release's commentary entries ride the main feature's rows: a commentary is an
         # audio track of that title, not a disc title of its own.
         release_pairs = _release_audio_pairs(analysis.match)
+        # The page's Soundtrack(s) lines name the formats the engine's codec shorts do not —
+        # Atmos, DTS:X — so an audio track's derived name can read the way the page does.
+        listed_audio = listed_tracks(analysis.match.release if analysis.match is not None else None)
+        # The Audio tab gates the derived names: renaming off hands no options, so no track takes a
+        # name beyond the engine's or an identification's label.
+        audio_naming = self._settings.audio_name_options() if self._settings.rename_audio_tracks else None
         classified = 0
         self._applying_analysis = True
         try:
@@ -1941,7 +2026,10 @@ class MainWindow(QMainWindow):
                     item.setCheckState(0, Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked)
                     title_facts = facts_by_key.get(key)
                     if title_facts is not None:
-                        _apply_audio_defaults(item, assessment, title_facts)
+                        _apply_audio_defaults(
+                            item, assessment, title_facts, listed_audio, audio_naming,
+                            self._settings.rename_commentary,
+                        )
                 proposal = proposals.get(key)
                 if proposal is not None:
                     item.setText(0, proposal.display_name)
@@ -2022,6 +2110,40 @@ class MainWindow(QMainWindow):
         self._refresh_rows_for_naming()
         self._update_analysis_status()
         self._update_details_panel(self.title_tree.currentItem(), None)
+
+    def _reapply_track_names(self) -> None:
+        """Re-seed the on-screen tree's track Names under the settings that just changed (the Audio
+        tab): rows stand at the engine's baseline or at the name DiscPilot last wrote, and take the
+        new derived name or commentary label; a row the user edited by hand stands as it is. The
+        icons, check states and the rip plan do not move — only the Names."""
+        analysis = self._analysis
+        if analysis is None:
+            return
+        listed_audio = listed_tracks(analysis.match.release if analysis.match is not None else None)
+        assessments = {assessment.scan_local_key: assessment for assessment in self._effective_assessments()}
+        facts_by_key = {title.scan_local_key: title for title in analysis.facts.titles}
+        keys = {title.make_mkv_number: title.scan_local_key for title in analysis.facts.titles}
+        naming = self._settings.audio_name_options() if self._settings.rename_audio_tracks else None
+        self._applying_analysis = True
+        try:
+            for index in range(self.title_tree.topLevelItemCount()):
+                item = self.title_tree.topLevelItem(index)
+                if item is None:
+                    continue
+                key = keys.get(item.data(0, Qt.ItemDataRole.UserRole))
+                if key is None:
+                    continue
+                assessment = assessments.get(key)
+                title_facts = facts_by_key.get(key)
+                if assessment is None or title_facts is None:
+                    continue
+                _apply_track_names(
+                    item, title_facts, assessment, listed_audio, naming,
+                    self._settings.rename_commentary, keep_edits=True,
+                )
+        finally:
+            self._applying_analysis = False
+        self.title_tree.viewport().update()
 
     @Slot()
     def _movie_name_edited(self) -> None:

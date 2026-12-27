@@ -112,6 +112,7 @@ class SettingsWiringTests(unittest.TestCase):
                 cut_preference="theatrical",
                 play_all_mode="play_all",
                 play_all_minutes=20,
+                rename_commentary=False,
                 output_folder="/movies",
             )
         )
@@ -123,6 +124,7 @@ class SettingsWiringTests(unittest.TestCase):
             (preferences.cut_preference, preferences.play_all_mode, preferences.play_all_minutes),
             ("theatrical", "play_all", 20),
         )
+        self.assertFalse(window._catalog_worker.rename_commentary)
         self.assertEqual(
             load_settings(self.settings_path),
             AppSettings(
@@ -131,6 +133,7 @@ class SettingsWiringTests(unittest.TestCase):
                 cut_preference="theatrical",
                 play_all_mode="play_all",
                 play_all_minutes=20,
+                rename_commentary=False,
                 output_folder="/movies",
             ),
         )

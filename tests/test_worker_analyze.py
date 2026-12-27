@@ -112,7 +112,7 @@ class CatalogAnalyzeTests(unittest.TestCase):
         calls = []
 
         def fake_analyze(source, titles, on_message=None, on_progress=None, style=None,
-                         disc_label="", preferences=None):
+                         disc_label="", preferences=None, rename_commentary=True):
             calls.append((source, titles))
             if on_progress is not None:
                 on_progress("Checking TheDiscDB for this disc…")
@@ -133,7 +133,7 @@ class CatalogAnalyzeTests(unittest.TestCase):
 
     def test_a_pipeline_failure_reports_on_the_message_log_and_still_finishes(self):
         def fake_analyze(source, titles, on_message=None, on_progress=None, style=None,
-                         disc_label="", preferences=None):
+                         disc_label="", preferences=None, rename_commentary=True):
             raise RuntimeError("boom")
 
         with mock.patch.object(worker_module, "analyze_disc", fake_analyze):
@@ -161,6 +161,14 @@ class CatalogAnalyzeTests(unittest.TestCase):
         with mock.patch.object(worker_module, "analyze_disc") as analyze:
             self.worker.analyze("disc:0", [])
         self.assertEqual(analyze.call_args.kwargs["preferences"], preferences)
+
+    def test_analyze_carries_the_workers_commentary_renaming(self):
+        # The main window sets the flag from the settings before each job; analyze() carries it into
+        # the pipeline the way it carries the style and the preferences.
+        self.worker.rename_commentary = False
+        with mock.patch.object(worker_module, "analyze_disc") as analyze:
+            self.worker.analyze("disc:0", [])
+        self.assertEqual(analyze.call_args.kwargs["rename_commentary"], False)
 
     def test_the_drive_label_rides_into_every_pipeline_run(self):
         # analyze stores the drive-reported label with the scan; the re-match, the search, and the

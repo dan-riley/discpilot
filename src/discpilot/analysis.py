@@ -54,6 +54,7 @@ def analyze_disc(
     thediscdb: Optional[TheDiscDbCatalog] = None,
     style: Optional[NamingStyle] = None,
     preferences: Optional[SelectionPreferences] = None,
+    rename_commentary: bool = True,
     query: Optional[str] = None,
     disc_label: str = "",
     on_message: Optional[Callable[[str], None]] = None,
@@ -87,7 +88,9 @@ def analyze_disc(
     precision layer, do not look one up", which is how a re-match reuses the scan's earlier hit
     without another round trip. `preferences` carries the selection preferences — which cut is
     preferred when a disc carries several, and how a play-all and its parts are selected — that
-    classification's defaults follow. `scan_id` keeps the scan's identity across a re-match: a reused precision
+    classification's defaults follow. `rename_commentary` off skips the commentary identification
+    entirely — no track is labelled a commentary, so none carries a catalog label or a selection keep.
+    `scan_id` keeps the scan's identity across a re-match: a reused precision
     candidate's pairings are keyed by scan_local_key ("scan_id:title number"), so a
     re-match under a fresh id would drop every pairing.
     """
@@ -110,7 +113,9 @@ def analyze_disc(
         group_features=naming_style.group_features,
         progress=progress,
     )
-    assessments = _attach_commentaries(facts, match, classify_disc(facts, match, preferences=preferences))
+    assessments = _attach_commentaries(
+        facts, match, classify_disc(facts, match, preferences=preferences), rename_commentary
+    )
     work = _work_info(match)
     naming = propose_names(facts, assessments, naming_style, work=work)
     report(_summary(match, assessments, naming))
@@ -191,11 +196,15 @@ def _run_match(
 
 
 def _attach_commentaries(
-    facts: DiscFacts, match: Optional[DiscMatch], assessments: Sequence[TitleAssessment]
+    facts: DiscFacts, match: Optional[DiscMatch], assessments: Sequence[TitleAssessment],
+    rename_commentary: bool = True,
 ) -> Tuple[TitleAssessment, ...]:
     """The assessments with each title's commentary identifications attached: which audio track is
     the commentary, and with what label. The rules rest on the scan alone when the catalog is
-    absent, so this runs whatever the match brought."""
+    absent, so this runs whatever the match brought. `rename_commentary` off skips the
+    identification entirely, leaving every assessment's commentary tracks empty."""
+    if not rename_commentary:
+        return tuple(assessments)
     identifications = identify_commentaries(facts, match, assessments)
     if not identifications:
         return tuple(assessments)

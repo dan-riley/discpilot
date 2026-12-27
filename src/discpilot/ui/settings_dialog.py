@@ -1,4 +1,4 @@
-"""The settings dialog: Metadata / Naming / Selection / Output tabs.
+"""The settings dialog: Metadata / Naming / Audio / Selection / Output tabs.
 
 The dialog edits a copy of the app settings and hands the result back through `settings()`;
 nothing is written until the main window accepts the dialog. The combos only offer the registered
@@ -8,6 +8,10 @@ an empty one anyway, and rejecting it here keeps the mistake where the user made
 The Naming tab carries the customization knobs on top of the selected preset and a live preview:
 the library folder, the main file and an extras path, rebuilt from the current widget values through
 `naming.preview()`, so the knobs show what they do without a scan.
+
+The Audio tab carries the audio-track renaming: the toggles that gate it, the parts the derived
+name is built from (codec, channels, language), the preferred language the language tag filters
+against, and the codec-name mapping the engine codecs' display names come from.
 
 The Selection tab carries the selection preferences: which cut to prefer when a disc carries
 several, how a play-all playlist and its parts are selected, and the length under which a
@@ -33,11 +37,14 @@ from PySide6.QtWidgets import (
     QGridLayout,
     QGroupBox,
     QHBoxLayout,
+    QHeaderView,
     QLabel,
     QLineEdit,
     QMessageBox,
     QPushButton,
     QSpinBox,
+    QTableWidget,
+    QTableWidgetItem,
     QTabWidget,
     QVBoxLayout,
     QWidget,
@@ -60,6 +67,21 @@ from discpilot.settings import DEFAULT_OUTPUT_FOLDER, NAMING_KNOBS, PLAY_ALL_MIN
 # the adjacent edit and is what gets persisted.
 _SINGLE_FOLDER = "__single__"
 _DEFAULT_EXTRAS_FOLDER = "Extras"
+
+# The preferred-language combo's shortcuts; the combo is editable, so any language the engine
+# reports can be typed in, and the typed text is what gets persisted.
+_COMMON_LANGUAGES = (
+    "English",
+    "Spanish",
+    "French",
+    "German",
+    "Italian",
+    "Portuguese",
+    "Russian",
+    "Chinese",
+    "Japanese",
+    "Korean",
+)
 
 # The attribute checkboxes, in display order: the settings field and the label it carries.
 _KNOB_LABELS = (
@@ -84,6 +106,7 @@ class SettingsDialog(QDialog):
         tabs = QTabWidget(self)
         tabs.addTab(self._metadata_tab(), "Metadata")
         tabs.addTab(self._naming_tab(), "Naming")
+        tabs.addTab(self._audio_tab(), "Audio")
         tabs.addTab(self._selection_tab(), "Selection")
         tabs.addTab(self._output_tab(), "Output")
         # After every tab exists: seeding and the preview read the dialog's widgets through settings().
@@ -121,6 +144,15 @@ class SettingsDialog(QDialog):
             cut_preference=self.cut_preference_combo.currentData(),
             play_all_mode=self.play_all_mode_combo.currentData(),
             play_all_minutes=self.play_all_spin.value(),
+            track_codec_names=self._codec_name_pairs(),
+            rename_audio_tracks=self.rename_audio_check.isChecked(),
+            rename_commentary=self.rename_commentary_check.isChecked(),
+            audio_name_codec=self.audio_codec_check.isChecked(),
+            audio_name_channels=self.audio_channels_check.isChecked(),
+            audio_name_language=self.audio_language_check.isChecked(),
+            language_only_for_non_preferred=self.language_for_others_check.isChecked(),
+            preferred_language=self.preferred_language_combo.currentText().strip(),
+            descriptive_audio_name=self.descriptive_name_edit.text().strip(),
             output_folder=self.output_edit.text().strip(),
             **self._knob_pins,
         )
@@ -346,6 +378,138 @@ class SettingsDialog(QDialog):
         self.preview_labels["Folder"].setText(folder)
         self.preview_labels["Movie"].setText(movie)
         self.preview_labels["Extras"].setText(extras)
+
+    def _audio_tab(self) -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        self.rename_audio_check = QCheckBox("Rename audio tracks")
+        self.rename_audio_check.setToolTip(
+            "Give each audio track a name derived from its codec, channels and language. "
+            "Off retains the default name."
+        )
+        self.rename_audio_check.setChecked(self._settings.rename_audio_tracks)
+        self.rename_commentary_check = QCheckBox("Rename commentary tracks")
+        self.rename_commentary_check.setToolTip(
+            "Identify commentary tracks and name them from the catalog."
+        )
+        self.rename_commentary_check.setChecked(self._settings.rename_commentary)
+        layout.addWidget(self.rename_audio_check)
+        layout.addWidget(self.rename_commentary_check)
+
+        # The name's parts, in display order: what the derived name is built from.
+        parts = QGroupBox("Name parts")
+        parts_row = QHBoxLayout(parts)
+        self.audio_codec_check = QCheckBox("Codec")
+        self.audio_codec_check.setToolTip('"DD 5.1" — the codec (renamed by the mapping below)')
+        self.audio_channels_check = QCheckBox("Channels")
+        self.audio_channels_check.setToolTip('"5.1" — the channel layout the engine reports, '
+                                             'parenthetical modifiers stripped')
+        self.audio_language_check = QCheckBox("Language")
+        self.audio_language_check.setToolTip('"(English)" — a trailing language tag')
+        self.audio_codec_check.setChecked(self._settings.audio_name_codec)
+        self.audio_channels_check.setChecked(self._settings.audio_name_channels)
+        self.audio_language_check.setChecked(self._settings.audio_name_language)
+        for check in (self.audio_codec_check, self.audio_channels_check, self.audio_language_check):
+            parts_row.addWidget(check)
+        parts_row.addStretch(1)
+        layout.addWidget(parts)
+
+        # The language tag's filter: the preferred language the tag is only added against.
+        self.language_for_others_check = QCheckBox("Language only on tracks that aren't the preferred language")
+        self.language_for_others_check.setChecked(self._settings.language_only_for_non_preferred)
+        layout.addWidget(self.language_for_others_check)
+
+        # The preferred language is its own setting, not one of the renaming's parts: language
+        # preferences reach past naming — audio and subtitles alike — and it stays enabled
+        # throughout.
+        language_row = QHBoxLayout()
+        language_row.addWidget(QLabel("Preferred language"))
+        self.preferred_language_combo = QComboBox()
+        self.preferred_language_combo.setEditable(True)
+        self.preferred_language_combo.setToolTip(
+            "The language you want the disc's audio and subtitles in; a track already in it "
+            "doesn't take the name's language tag"
+        )
+        for language in _COMMON_LANGUAGES:
+            self.preferred_language_combo.addItem(language)
+        # An editable combo stands at its first item when populated; an empty persisted language
+        # wants the line edit empty, not "English".
+        self.preferred_language_combo.setCurrentText(self._settings.preferred_language)
+        language_row.addWidget(self.preferred_language_combo, 1)
+        layout.addLayout(language_row)
+
+        # The label the disc's audio-description track takes; emptying the field falls back to the
+        # default on load.
+        descriptive_row = QHBoxLayout()
+        descriptive_row.addWidget(QLabel("Descriptive audio name"))
+        self.descriptive_name_edit = QLineEdit(self._settings.descriptive_audio_name)
+        self.descriptive_name_edit.setToolTip(
+            "The name the disc's audio-description track takes; empty means the default "
+            "(Descriptive Audio)"
+        )
+        descriptive_row.addWidget(self.descriptive_name_edit, 1)
+        layout.addLayout(descriptive_row)
+
+        note = QLabel(
+            "The display name each engine codec takes in audio track names. Lookups are "
+            "case-insensitive; a codec without a row keeps its engine text."
+        )
+        note.setWordWrap(True)
+        layout.addWidget(note)
+        self.codec_table = QTableWidget(0, 2)
+        self.codec_table.setHorizontalHeaderLabels(("Engine codec", "Track name"))
+        self.codec_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        for codec, name in self._settings.track_codec_names.items():
+            self._add_codec_row(codec, name)
+        row_buttons = QHBoxLayout()
+        add_button = QPushButton("Add")
+        add_button.clicked.connect(lambda: self._add_codec_row("", ""))
+        row_buttons.addWidget(add_button)
+        remove_button = QPushButton("Remove")
+        remove_button.setToolTip("Remove the selected rows")
+        remove_button.clicked.connect(self._remove_codec_rows)
+        row_buttons.addWidget(remove_button)
+        row_buttons.addStretch(1)
+        layout.addWidget(self.codec_table, 1)
+        layout.addLayout(row_buttons)
+
+        # The parts, the mapping, the descriptive label and the language tag's filter shape the
+        # derived name, so they stand only while renaming is on; the filter only while the language
+        # part itself is on. The preferred language stands on its own — its own setting, not one
+        # of the parts.
+        self.rename_audio_check.toggled.connect(self._refresh_audio_controls)
+        self.audio_language_check.toggled.connect(self._refresh_audio_controls)
+        self._refresh_audio_controls()
+        return page
+
+    def _refresh_audio_controls(self) -> None:
+        renaming = self.rename_audio_check.isChecked()
+        for widget in (self.audio_codec_check, self.audio_channels_check, self.audio_language_check,
+                       self.descriptive_name_edit, self.codec_table):
+            widget.setEnabled(renaming)
+        self.language_for_others_check.setEnabled(renaming and self.audio_language_check.isChecked())
+
+    def _add_codec_row(self, codec: str, name: str) -> None:
+        row = self.codec_table.rowCount()
+        self.codec_table.insertRow(row)
+        for column, value in enumerate((codec, name)):
+            self.codec_table.setItem(row, column, QTableWidgetItem(value))
+
+    def _remove_codec_rows(self) -> None:
+        for row in sorted({index.row() for index in self.codec_table.selectedIndexes()}, reverse=True):
+            self.codec_table.removeRow(row)
+
+    def _codec_name_pairs(self) -> Dict[str, str]:
+        """The mapping the table holds: its non-empty pairs, keyed by engine codec."""
+        pairs: Dict[str, str] = {}
+        for row in range(self.codec_table.rowCount()):
+            codec_item, name_item = self.codec_table.item(row, 0), self.codec_table.item(row, 1)
+            if codec_item is None or name_item is None:
+                continue
+            codec, name = codec_item.text().strip(), name_item.text().strip()
+            if codec and name:
+                pairs[codec] = name
+        return pairs
 
     def _selection_tab(self) -> QWidget:
         page = QWidget()

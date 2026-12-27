@@ -865,7 +865,10 @@ class MainWindowTreeTests(unittest.TestCase):
         )
 
     def _english_track(self, number):
-        return TrackFacts(number=number, kind="Audio", name="Stereo", language="English", codec="DD", channels=2)
+        return TrackFacts(
+            number=number, kind="Audio", name="Stereo", language="English", codec="DD",
+            channels=2, channel_layout="stereo",
+        )
 
     def _subtitle_row(self, number, name="English"):
         return ScannedTrack(
@@ -928,7 +931,7 @@ class MainWindowTreeTests(unittest.TestCase):
             self.assertFalse(title_item.icon(0).isNull())
             self.assertIn("2 English audio tracks", title_item.toolTip(0))
             first, second = title_item.child(1), title_item.child(2)
-            self.assertEqual(first.text(1), "Stereo")
+            self.assertEqual(first.text(1), "DD stereo")
             self.assertEqual(second.text(1), "Commentary by Casey Mercer")
             self.assertEqual(first.checkState(0), Qt.CheckState.Checked)
             self.assertEqual(second.checkState(0), Qt.CheckState.Checked)
@@ -994,7 +997,7 @@ class MainWindowTreeTests(unittest.TestCase):
             self.assertEqual(rows[0].checkState(0), Qt.CheckState.Checked)
             self.assertEqual(rows[1].checkState(0), Qt.CheckState.Unchecked)
             self.assertEqual(rows[2].checkState(0), Qt.CheckState.Unchecked)
-            self.assertEqual([row.text(1) for row in rows], ["Stereo", "Stereo", "Stereo"])
+            self.assertEqual([row.text(1) for row in rows], ["DD stereo", "DD stereo", "DD stereo"])
         finally:
             window._thread.quit()
             self.assertTrue(window._thread.wait(2000))
@@ -1066,6 +1069,354 @@ class MainWindowTreeTests(unittest.TestCase):
             self.assertTrue(all(row is not None for row in rows))
             self.assertEqual(rows[0].checkState(0), Qt.CheckState.Checked)
             self.assertEqual(rows[1].checkState(0), Qt.CheckState.Checked)
+        finally:
+            window._thread.quit()
+            self.assertTrue(window._thread.wait(2000))
+            window._allow_close = True
+            window.close()
+
+    def _codec_audio_row(self, number, name, parent=None):
+        return ScannedTrack(
+            number=number, kind="Audio", name=name, selected=True,
+            tree_info="Audio: {}".format(name), label=name, type="Audio",
+            stream_flags=0, parent=parent, details=(("Type", "Audio"),),
+        )
+
+    def _render_one_title(self, window, app, rows, audio_facts, sections=None):
+        """Open the window on one main-feature title carrying the given rows and audio facts,
+        matched to a release whose Soundtrack(s) section carries `sections` when given."""
+        window._show_titles(
+            [
+                ScannedTitle(
+                    number=0,
+                    name="Fake movie",
+                    duration="1:30:00",
+                    size="20 GB",
+                    chapters="8",
+                    source="00502.mpls",
+                    output_name="Fake movie.mkv",
+                    selected=True,
+                    tracks=rows,
+                    tree_info="Title 0: Fake movie",
+                ),
+            ]
+        )
+        facts = make_disc([make_title(0, "Fake movie", duration=5400, audio_tracks=audio_facts)])
+        assessments = (
+            TitleAssessment(scan_local_key="scan-1:0", classification=MAIN_FEATURE, selection_recommendation=KEEP),
+        )
+        match = None
+        if sections is not None:
+            match = DiscMatch(
+                query="Fake movie",
+                candidates=(),
+                film=None,
+                release=Release(name="Blu-ray ALL America - Fake Studios", sections=sections),
+                disc=None,
+                title_matches=(),
+                confidence=CONF_HIGH,
+                evidence=(),
+            )
+        analysis = DiscAnalysis(
+            facts=facts,
+            match=match,
+            assessments=assessments,
+            naming=propose_names(facts, assessments, DEFAULT_STYLE),
+        )
+        window._show_analysis(analysis)
+        app.processEvents()
+        item = window.title_tree.topLevelItem(0)
+        self.assertIsNotNone(item)
+        return item
+
+    def test_the_derived_name_overwrites_what_the_engine_labeled(self):
+        # The engine labels every track with a bare layout word — "Stereo", "Surround 5.1" — that
+        # says nothing about the codec, so the derived name stands over whatever the row carries,
+        # an authored name included.
+        app = QApplication.instance() or QApplication([])
+        window = MainWindow(auto_scan_drives=False)
+        try:
+            window.show()
+            item = self._render_one_title(
+                window,
+                app,
+                [
+                    self._video_row(),
+                    self._codec_audio_row(1, "Surround 5.1"),
+                    self._codec_audio_row(2, "English DD Surround"),
+                ],
+                (
+                    TrackFacts(number=1, kind="Audio", language="English", codec="DTS-HD MA", channels=6,
+                               channel_layout="5.1(side)"),
+                    TrackFacts(number=2, kind="Audio", language="English", codec="DD", channels=2,
+                               channel_layout="stereo"),
+                ),
+            )
+            self.assertEqual(item.child(1).text(1), "DTS-HD MA 5.1")
+            self.assertEqual(item.child(2).text(1), "DD stereo")
+        finally:
+            window._thread.quit()
+            self.assertTrue(window._thread.wait(2000))
+            window._allow_close = True
+            window.close()
+
+    def test_the_settings_mapping_renames_the_codec_in_the_derived_name(self):
+        app = QApplication.instance() or QApplication([])
+        window = MainWindow(auto_scan_drives=False)
+        try:
+            window.show()
+            window._settings = replace(window._settings, track_codec_names={"DD": "Dolby Digital"})
+            item = self._render_one_title(
+                window,
+                app,
+                [self._video_row(), self._codec_audio_row(1, "Stereo")],
+                (TrackFacts(number=1, kind="Audio", language="English", codec="DD", channels=2,
+                            channel_layout="stereo"),),
+            )
+            self.assertEqual(item.child(1).text(1), "Dolby Digital stereo")
+        finally:
+            window._thread.quit()
+            self.assertTrue(window._thread.wait(2000))
+            window._allow_close = True
+            window.close()
+
+    def test_the_pages_atmos_line_upgrades_the_name(self):
+        # The engine reports the base codec; the page's Soundtrack(s) line names the format, so
+        # the derived name reads "TRUEHD Atmos" — Atmos implies the layout, no suffix.
+        app = QApplication.instance() or QApplication([])
+        window = MainWindow(auto_scan_drives=False)
+        try:
+            window.show()
+            item = self._render_one_title(
+                window,
+                app,
+                [self._video_row(), self._codec_audio_row(1, "TRUEHD")],
+                (TrackFacts(number=1, kind="Audio", language="English", codec="TRUEHD", channels=8,
+                            channel_layout="7.1"),),
+                sections=(("Soundtrack(s)", "English TrueHD Atmos 7.1"),),
+            )
+            self.assertEqual(item.child(1).text(1), "TRUEHD Atmos")
+        finally:
+            window._thread.quit()
+            self.assertTrue(window._thread.wait(2000))
+            window._allow_close = True
+            window.close()
+
+    def test_a_dts_x_line_names_the_track_dts_x(self):
+        app = QApplication.instance() or QApplication([])
+        window = MainWindow(auto_scan_drives=False)
+        try:
+            window.show()
+            item = self._render_one_title(
+                window,
+                app,
+                [self._video_row(), self._codec_audio_row(1, "DTS-HD MA 7.1")],
+                (TrackFacts(number=1, kind="Audio", language="English", codec="DTS-HD MA", channels=8,
+                            channel_layout="7.1"),),
+                sections=(("Soundtrack(s)", "English DTS-HD Master Audio 7.1 DTS:X"),),
+            )
+            self.assertEqual(item.child(1).text(1), "DTS:X")
+        finally:
+            window._thread.quit()
+            self.assertTrue(window._thread.wait(2000))
+            window._allow_close = True
+            window.close()
+
+    def test_a_derived_core_takes_its_own_derived_name(self):
+        # The core reads as a track of its own beside the parent: "DTS 5.1" next to "DTS-HD MA 5.1".
+        app = QApplication.instance() or QApplication([])
+        window = MainWindow(auto_scan_drives=False)
+        try:
+            window.show()
+            item = self._render_one_title(
+                window,
+                app,
+                [self._video_row(), self._codec_audio_row(1, "DTS-HD MA"), self._codec_audio_row(2, "DTS")],
+                (
+                    TrackFacts(number=1, kind="Audio", language="English", codec="DTS-HD MA", channels=6,
+                               channel_layout="5.1(side)"),
+                    TrackFacts(number=2, kind="Audio", language="English", codec="DTS", channels=6,
+                               channel_layout="5.1(side)", derived=True),
+                ),
+            )
+            self.assertEqual(item.child(1).text(1), "DTS-HD MA 5.1")
+            self.assertEqual(item.child(2).text(1), "DTS 5.1")
+        finally:
+            window._thread.quit()
+            self.assertTrue(window._thread.wait(2000))
+            window._allow_close = True
+            window.close()
+
+    def test_a_core_nested_under_its_parent_is_renamed_too(self):
+        # The tree nests the core under its parent track; the naming pass walks every descendant,
+        # so the nested row takes its derived name like a flat sibling would.
+        app = QApplication.instance() or QApplication([])
+        window = MainWindow(auto_scan_drives=False)
+        try:
+            window.show()
+            item = self._render_one_title(
+                window,
+                app,
+                [
+                    self._video_row(),
+                    self._codec_audio_row(1, "DTS-HD MA"),
+                    self._codec_audio_row(2, "DTS", parent=1),
+                ],
+                (
+                    TrackFacts(number=1, kind="Audio", language="English", codec="DTS-HD MA", channels=6,
+                               channel_layout="5.1(side)"),
+                    TrackFacts(number=2, kind="Audio", language="English", codec="DTS", channels=6,
+                               channel_layout="5.1(side)", derived=True),
+                ),
+            )
+            parent_row = item.child(1)
+            core_row = parent_row.child(0)
+            self.assertEqual(parent_row.text(1), "DTS-HD MA 5.1")
+            self.assertEqual(core_row.text(1), "DTS 5.1")
+        finally:
+            window._thread.quit()
+            self.assertTrue(window._thread.wait(2000))
+            window._allow_close = True
+            window.close()
+
+    def test_an_atmos_line_upgrades_the_truehd_track_and_leaves_the_dolby_ones(self):
+        # "Dolby Atmos" names the format's maker, not a codec: the line stands for the disc's
+        # TrueHD track and the Dolby Digital tracks keep their own names.
+        app = QApplication.instance() or QApplication([])
+        window = MainWindow(auto_scan_drives=False)
+        try:
+            window.show()
+            item = self._render_one_title(
+                window,
+                app,
+                [
+                    self._video_row(),
+                    self._codec_audio_row(1, "TRUEHD"),
+                    self._codec_audio_row(2, "Surround 5.1"),
+                ],
+                (
+                    TrackFacts(number=1, kind="Audio", language="English", codec="TRUEHD", channels=8,
+                               channel_layout="7.1"),
+                    TrackFacts(number=2, kind="Audio", language="English", codec="DD", channels=6,
+                               channel_layout="5.1(side)"),
+                ),
+                sections=(("Soundtrack(s)", "English Dolby Atmos\nEnglish Dolby Digital 5.1"),),
+            )
+            self.assertEqual(item.child(1).text(1), "TRUEHD Atmos")
+            self.assertEqual(item.child(2).text(1), "DD 5.1")
+        finally:
+            window._thread.quit()
+            self.assertTrue(window._thread.wait(2000))
+            window._allow_close = True
+            window.close()
+
+    def test_the_pages_description_line_names_the_track_it_pairs_with(self):
+        # Two same-shaped English 5.1 tracks: the page's order tells them apart — the first line
+        # lands on the first track, the description line on the last, and that track takes its
+        # descriptive label.
+        app = QApplication.instance() or QApplication([])
+        window = MainWindow(auto_scan_drives=False)
+        try:
+            window.show()
+            item = self._render_one_title(
+                window,
+                app,
+                [
+                    self._video_row(),
+                    self._codec_audio_row(1, "Surround 5.1"),
+                    self._codec_audio_row(2, "Surround 5.1"),
+                ],
+                (
+                    TrackFacts(number=1, kind="Audio", language="English", codec="DD", channels=6,
+                               channel_layout="5.1(side)"),
+                    TrackFacts(number=2, kind="Audio", language="English", codec="DD", channels=6,
+                               channel_layout="5.1(side)"),
+                ),
+                sections=(
+                    ("Soundtrack(s)", "English Dolby Digital 5.1\nEnglish Audio Descriptive Dolby Digital 5.1"),
+                ),
+            )
+            self.assertEqual(item.child(1).text(1), "DD 5.1")
+            self.assertEqual(item.child(2).text(1), "Descriptive Audio")
+        finally:
+            window._thread.quit()
+            self.assertTrue(window._thread.wait(2000))
+            window._allow_close = True
+            window.close()
+
+    def test_rename_off_leaves_the_engine_names_standing(self):
+        app = QApplication.instance() or QApplication([])
+        window = MainWindow(auto_scan_drives=False)
+        try:
+            window.show()
+            window._settings = replace(window._settings, rename_audio_tracks=False)
+            item = self._render_one_title(
+                window,
+                app,
+                [self._video_row(), self._codec_audio_row(1, "Surround 5.1")],
+                (TrackFacts(number=1, kind="Audio", language="English", codec="DD", channels=2),),
+            )
+            self.assertEqual(item.child(1).text(1), "Surround 5.1")
+        finally:
+            window._thread.quit()
+            self.assertTrue(window._thread.wait(2000))
+            window._allow_close = True
+            window.close()
+
+    def test_the_language_tag_rides_only_against_the_preferred_language(self):
+        app = QApplication.instance() or QApplication([])
+        window = MainWindow(auto_scan_drives=False)
+        try:
+            window.show()
+            window._settings = replace(
+                window._settings, audio_name_language=True, preferred_language="English"
+            )
+            item = self._render_one_title(
+                window,
+                app,
+                [
+                    self._video_row(),
+                    self._codec_audio_row(1, "Stereo"),
+                    self._codec_audio_row(2, "Japanese DD Stereo"),
+                ],
+                (
+                    TrackFacts(number=1, kind="Audio", language="English", codec="DD", channels=2,
+                               channel_layout="stereo"),
+                    TrackFacts(number=2, kind="Audio", language="Japanese", codec="DD", channels=2,
+                               channel_layout="stereo"),
+                ),
+            )
+            self.assertEqual(item.child(1).text(1), "DD stereo")
+            self.assertEqual(item.child(2).text(1), "DD stereo (Japanese)")
+        finally:
+            window._thread.quit()
+            self.assertTrue(window._thread.wait(2000))
+            window._allow_close = True
+            window.close()
+
+    def test_a_settings_change_reseeds_the_names_and_spares_hand_edits(self):
+        app = QApplication.instance() or QApplication([])
+        window = MainWindow(auto_scan_drives=False)
+        try:
+            window.show()
+            item = self._render_one_title(
+                window,
+                app,
+                [self._video_row(), self._codec_audio_row(1, "Stereo")],
+                (TrackFacts(number=1, kind="Audio", language="English", codec="DD", channels=2,
+                            channel_layout="stereo"),),
+            )
+            self.assertEqual(item.child(1).text(1), "DD stereo")
+            item.child(1).setText(1, "My own name")
+            window._settings = replace(window._settings, audio_name_channels=False)
+            window._reapply_track_names()
+            app.processEvents()
+            # The hand edit stands; the row's seeded name is what a re-apply would have written.
+            self.assertEqual(item.child(1).text(1), "My own name")
+            item.child(1).setText(1, "DD stereo")
+            window._reapply_track_names()
+            app.processEvents()
+            self.assertEqual(item.child(1).text(1), "DD")
         finally:
             window._thread.quit()
             self.assertTrue(window._thread.wait(2000))

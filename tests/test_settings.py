@@ -67,6 +67,7 @@ class SettingsTests(unittest.TestCase):
                     "cut_preference": "boxoffice",
                     "play_all_mode": "bogus",
                     "play_all_minutes": 999,
+                    "track_codec_names": "yes",
                 }
             ),
             encoding="utf-8",
@@ -83,6 +84,69 @@ class SettingsTests(unittest.TestCase):
             loaded.selection_preferences(),
             SelectionPreferences(cut_preference="theatrical", play_all_mode="play_all", play_all_minutes=15),
         )
+
+    def test_the_codec_name_mapping_round_trips(self):
+        settings = AppSettings(track_codec_names={"DD": "Dolby Digital", "DTS": "DTS-HD"})
+        save_settings(self.path, settings)
+        self.assertEqual(load_settings(self.path), settings)
+
+    def test_a_corrupt_mapping_row_is_dropped_not_the_mapping(self):
+        self.path.write_text(
+            json.dumps({"track_codec_names": {"DD": "Dolby Digital", "AC3": 42, "DTS": "  "}}),
+            encoding="utf-8",
+        )
+        self.assertEqual(load_settings(self.path).track_codec_names, {"DD": "Dolby Digital"})
+
+    def test_the_audio_settings_round_trip(self):
+        settings = AppSettings(
+            rename_audio_tracks=False,
+            rename_commentary=False,
+            audio_name_codec=False,
+            audio_name_language=True,
+            language_only_for_non_preferred=False,
+            preferred_language="English",
+            descriptive_audio_name="Audio Description",
+        )
+        save_settings(self.path, settings)
+        self.assertEqual(load_settings(self.path), settings)
+
+    def test_an_invalid_audio_value_falls_back_to_its_default(self):
+        self.path.write_text(
+            json.dumps(
+                {
+                    "rename_audio_tracks": "yes",
+                    "rename_commentary": None,
+                    "audio_name_codec": 1,
+                    "audio_name_language": "true",
+                    "preferred_language": 42,
+                    "descriptive_audio_name": 42,
+                }
+            ),
+            encoding="utf-8",
+        )
+        settings = load_settings(self.path)
+        self.assertTrue(settings.rename_audio_tracks)
+        self.assertTrue(settings.rename_commentary)
+        self.assertTrue(settings.audio_name_codec)
+        self.assertFalse(settings.audio_name_language)
+        self.assertEqual(settings.preferred_language, "")
+        self.assertEqual(settings.descriptive_audio_name, "Descriptive Audio")
+
+    def test_an_emptied_descriptive_label_falls_back_to_the_default(self):
+        self.path.write_text(json.dumps({"descriptive_audio_name": "  "}), encoding="utf-8")
+        self.assertEqual(load_settings(self.path).descriptive_audio_name, "Descriptive Audio")
+
+    def test_the_audio_options_carry_the_persisted_values(self):
+        settings = AppSettings(
+            audio_name_codec=False, audio_name_language=True, preferred_language="Japanese",
+            descriptive_audio_name="Audio Description",
+        )
+        options = settings.audio_name_options()
+        self.assertFalse(options.include_codec)
+        self.assertTrue(options.include_channels)
+        self.assertTrue(options.include_language)
+        self.assertEqual(options.preferred_language, "Japanese")
+        self.assertEqual(options.descriptive_name, "Audio Description")
 
     def test_a_stale_collision_setting_is_ignored(self):
         self.path.write_text(

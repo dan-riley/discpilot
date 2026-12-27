@@ -506,6 +506,19 @@ class CommentaryAttachmentTests(unittest.TestCase):
             attached[1].commentary_tracks, (CommentaryIdentification(2, None, BASIS_SHAPE),)
         )
 
+    def test_renaming_commentaries_off_skips_the_identification_entirely(self):
+        facts = make_disc(
+            [
+                make_title(0, "Movie", duration=7200, audio_tracks=(TrackFacts(1, "Audio"),)),
+                make_title(1, "Scenes", audio_tracks=(TrackFacts(1, "Audio"), TrackFacts(2, "Audio"))),
+            ]
+        )
+        assessments = (
+            TitleAssessment("scan-1:0", MAIN_FEATURE, KEEP),
+            TitleAssessment("scan-1:1", EXTRA, REVIEW),
+        )
+        self.assertEqual(_attach_commentaries(facts, None, assessments, rename_commentary=False), assessments)
+
 
 def _discdb_row(index, description):
     """One TheDiscDB title row for a pairing: the per-title identity the precision layer pairs to."""

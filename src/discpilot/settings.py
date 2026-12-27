@@ -7,12 +7,22 @@ settings file must never keep the app from starting.
 """
 
 import json
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any, Dict, Optional
 
 from .classify import CUT_PREFERENCES, PLAY_ALL_MODES, SelectionPreferences
-from .naming import BOTH, FOLDERS, JELLYFIN, SUFFIX, STYLES, TAG_SEPARATORS, NamingStyle
+from .naming import (
+    DESCRIPTIVE_NAME,
+    AudioNameOptions,
+    BOTH,
+    FOLDERS,
+    JELLYFIN,
+    SUFFIX,
+    STYLES,
+    TAG_SEPARATORS,
+    NamingStyle,
+)
 
 EXTRAS_STYLES = (FOLDERS, SUFFIX, BOTH)
 
@@ -51,6 +61,13 @@ class AppSettings:
     heading, and trailers under "Trailers - ". The selection preferences are app behaviour the
     same way: which cut is preferred when a disc carries several, how a play-all and its parts
     are selected together, and the length under which a play-all counts as short.
+    `track_codec_names` maps the codec the engine reports to the display name an audio track's
+    derived name uses; empty means the engine's own text stands. The audio-track naming settings
+    are app behaviour the same way: `rename_audio_tracks` gates the derived name on every track,
+    `rename_commentary` gates running the commentary identification at all, the three part toggles
+    choose what the derived name carries (codec, channels, language), `preferred_language`
+    with `language_only_for_non_preferred` decide when the language tag rides along, and
+    `descriptive_audio_name` renames the audio-description track's label.
     """
 
     tmdb_api_key: str = ""
@@ -69,6 +86,15 @@ class AppSettings:
     cut_preference: str = "all"
     play_all_mode: str = "auto"
     play_all_minutes: int = DEFAULT_PLAY_ALL_MINUTES
+    track_codec_names: Dict[str, str] = field(default_factory=dict)
+    rename_audio_tracks: bool = True
+    rename_commentary: bool = True
+    audio_name_codec: bool = True
+    audio_name_channels: bool = True
+    audio_name_language: bool = False
+    language_only_for_non_preferred: bool = True
+    preferred_language: str = ""
+    descriptive_audio_name: str = DESCRIPTIVE_NAME
     output_folder: str = ""
 
     def selection_preferences(self) -> SelectionPreferences:
@@ -77,6 +103,18 @@ class AppSettings:
             cut_preference=self.cut_preference,
             play_all_mode=self.play_all_mode,
             play_all_minutes=self.play_all_minutes,
+        )
+
+    def audio_name_options(self) -> AudioNameOptions:
+        """The audio-track naming options naming reads, from the persisted Audio-tab values."""
+        return AudioNameOptions(
+            codec_names=self.track_codec_names,
+            include_codec=self.audio_name_codec,
+            include_channels=self.audio_name_channels,
+            include_language=self.audio_name_language,
+            language_only_for_non_preferred=self.language_only_for_non_preferred,
+            preferred_language=self.preferred_language,
+            descriptive_name=self.descriptive_audio_name,
         )
 
     def resolved_style(self) -> NamingStyle:
@@ -123,7 +161,17 @@ def load_settings(path: Path) -> AppSettings:
         cut_preference=cut if isinstance(cut, str) and cut in CUT_PREFERENCES else "all",
         play_all_mode=mode if isinstance(mode, str) and mode in PLAY_ALL_MODES else "auto",
         play_all_minutes=_minutes(raw.get("play_all_minutes")),
-        **{field: _flag(raw.get(field)) for field in NAMING_KNOBS},
+        track_codec_names=_codec_map(raw.get("track_codec_names")),
+        rename_audio_tracks=_checked(raw.get("rename_audio_tracks")),
+        rename_commentary=_checked(raw.get("rename_commentary")),
+        audio_name_codec=_checked(raw.get("audio_name_codec")),
+        audio_name_channels=_checked(raw.get("audio_name_channels")),
+        audio_name_language=_checked(raw.get("audio_name_language"), default=False),
+        language_only_for_non_preferred=_checked(raw.get("language_only_for_non_preferred")),
+        preferred_language=_text(raw.get("preferred_language")),
+        # An emptied label falls back to the default: the name always has one.
+        descriptive_audio_name=_text(raw.get("descriptive_audio_name")) or DESCRIPTIVE_NAME,
+        **{knob: _flag(raw.get(knob)) for knob in NAMING_KNOBS},
         output_folder=_text(raw.get("output_folder")),
     )
 
@@ -143,9 +191,9 @@ def _flag(value: object) -> Optional[bool]:
     return value if isinstance(value, bool) else None
 
 
-def _checked(value: object) -> bool:
-    """A persisted app-behaviour toggle: its bool when it is one, the default otherwise."""
-    return value if isinstance(value, bool) else True
+def _checked(value: object, default: bool = True) -> bool:
+    """A persisted app-behaviour toggle: its bool when it is one, `default` otherwise."""
+    return value if isinstance(value, bool) else default
 
 
 def _minutes(value: object) -> int:
@@ -154,3 +202,15 @@ def _minutes(value: object) -> int:
     if isinstance(value, int) and not isinstance(value, bool) and low <= value <= high:
         return value
     return DEFAULT_PLAY_ALL_MINUTES
+
+
+def _codec_map(value: object) -> Dict[str, str]:
+    """A persisted codec-name mapping: the non-empty string pairs it carries, {} otherwise — a
+    corrupt row is dropped, not the whole mapping."""
+    if not isinstance(value, dict):
+        return {}
+    cleaned: Dict[str, str] = {}
+    for key, name in value.items():
+        if isinstance(key, str) and isinstance(name, str) and key.strip() and name.strip():
+            cleaned[key.strip()] = name.strip()
+    return cleaned

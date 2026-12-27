@@ -142,6 +142,9 @@ class TrackFacts:
     codec: str = ""
     # Channel count for audio tracks; None when the engine reported nothing parseable.
     channels: Optional[int] = None
+    # The engine's channel-layout word for the track ("5.1(side)", "stereo", "7.1"); empty when it
+    # reported nothing. Naming strips the parenthetical modifiers.
+    channel_layout: str = ""
     # The DirectorsComments/AlternateDirectorsComments stream flags; the engine reports these per track.
     commentary: bool = False
     # The track is the core or derived copy of another one (a DTS core inside a DTS-HD track):
@@ -209,6 +212,7 @@ def _track_facts(track: "ScannedTrack") -> TrackFacts:
         language=track.language,
         codec=track.codec,
         channels=track.channels,
+        channel_layout=track.channel_layout,
         commentary=track.commentary,
         derived=track.derived,
     )

@@ -175,6 +175,21 @@ mismatch stands down. A text commentary is a subtitle track: the main feature's
 last English subtitle. The identified track's Name becomes the catalog's label,
 and the selection default keeps it.
 
+**Audio track naming.** Every audio track is seeded with a descriptive default:
+the codec plus the engine's channel-layout, and optionally a trailing language tag. The
+derived name overwrites the engine's label. The formats the codec short does
+not state — Atmos, DTS:X — are read from the matched release's Soundtrack(s)
+lines, which pair to the disc's tracks one to one in order: the page lists the
+feature's audio in track order minus the commentaries, so same-shaped tracks
+still tell apart which line is which. The description line lands on the track
+that takes the descriptive label, "Descriptive Audio" by default. The
+Audio tab's settings gate it — renaming and commentary renaming on
+or off, the name's parts (codec, channels, language), the codec mapping, the
+descriptive label, and the language tag's filter, which rides only on tracks
+outside the preferred language. An identified commentary's label lands over the
+derived name, and a settings change re-seeds the names on screen, sparing any
+the user edited by hand.
+
 **Matching scope.** A scanned disc is one physical disc; the page it matches to is
 not — a film page lists regional releases, each holding discs, and DVDCompare
 records runtimes unevenly across them. So matching combines a disc's own listing

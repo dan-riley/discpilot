@@ -9,8 +9,8 @@ proposal — nothing reaches the rip plan until the user accepts it (docs/naming
 """
 
 import re
-from dataclasses import dataclass, replace
-from typing import Dict, List, Optional, Sequence, Set, Tuple
+from dataclasses import dataclass, field, replace
+from typing import Dict, FrozenSet, List, Optional, Sequence, Set, Tuple
 
 from .classify import DELETED_SCENES, KEEP, MAIN_FEATURE, TRAILERS, TitleAssessment, extras_category
 from .matcher import MatchCandidate
@@ -333,6 +333,77 @@ def audio_tag(title: TitleFacts, separator: str = SEPARATOR_HYPHEN) -> str:
         except ValueError:
             continue
     return ""
+
+
+# The default name of the disc's audio-description track; the Audio tab's setting renames it.
+DESCRIPTIVE_NAME = "Descriptive Audio"
+
+
+@dataclass(frozen=True)
+class AudioNameOptions:
+    """How an audio track's derived name is built, as the settings' Audio tab reads it. Each part —
+    codec, channels, language — turns on or off; `codec_names` renames the codec the way the engine
+    reports it (the engine's value to the display name), and `descriptive_name` renames the
+    audio-description track's label. The language part is a trailing tag, and
+    `language_only_for_non_preferred` drops the tag on a track already in the preferred language."""
+
+    codec_names: Dict[str, str] = field(default_factory=dict)
+    include_codec: bool = True
+    include_channels: bool = True
+    include_language: bool = False
+    language_only_for_non_preferred: bool = True
+    preferred_language: str = ""
+    descriptive_name: str = DESCRIPTIVE_NAME
+
+
+def audio_track_name(
+    track: TrackFacts, formats: FrozenSet[str] = frozenset(), options: Optional[AudioNameOptions] = None,
+    descriptive: bool = False,
+) -> str:
+    """The descriptive default name for one audio track, built from the parts `options` admits: the
+    codec ("DTS-HD MA"), the channel layout the engine reports ("5.1" — the layout word's
+    parenthetical modifiers stripped, "5.1(side)" naming "5.1"), and the track's language as a
+    trailing tag ("(English)"). Atmos and DTS:X name themselves — each implies the layout, so the
+    codec part reads "TrueHD Atmos" or "DTS:X", standing in for the channels part. `descriptive`
+    marks the disc's audio-description track: its identity is the label `descriptive_name` gives
+    ("Descriptive Audio" by default), standing in for the codec and channels parts; the language
+    tag still rides per the options. A part turned off or empty contributes nothing; nothing left
+    means no name."""
+    opts = options if options is not None else AudioNameOptions()
+    codec = track.codec.strip()
+    has_format = "atmos" in formats or "dts_x" in formats
+    parts: List[str] = []
+    if descriptive:
+        parts.append(opts.descriptive_name.strip() or DESCRIPTIVE_NAME)
+    elif opts.include_codec and codec:
+        if "dts_x" in formats:
+            parts.append("DTS:X")
+        elif "atmos" in formats:
+            parts.append(_renamed_codec(opts.codec_names, codec) + " Atmos")
+        else:
+            parts.append(_renamed_codec(opts.codec_names, codec))
+    # The engine's own layout word, parenthetical modifiers left off ("5.1(side)" names "5.1"); a
+    # format word that implies the layout stands in for it.
+    if not descriptive and opts.include_channels and not has_format:
+        layout = re.sub(r"\s*\([^)]*\)", "", track.channel_layout).strip()
+        if layout:
+            parts.append(layout)
+    if opts.include_language:
+        language = track.language.strip()
+        preferred = opts.preferred_language.strip()
+        same_as_preferred = language.casefold() == preferred.casefold()
+        if language and not (opts.language_only_for_non_preferred and preferred and same_as_preferred):
+            parts.append("({:s})".format(language))
+    return " ".join(parts)
+
+
+def _renamed_codec(codec_names: Optional[Dict[str, str]], codec: str) -> str:
+    """The display name the mapping gives the codec, case-insensitively; the codec itself when no
+    row names it."""
+    for key, name in (codec_names or {}).items():
+        if key.strip().casefold() == codec.casefold():
+            return name.strip() or codec
+    return codec
 
 
 # -- proposals --------------------------------------------------------------------

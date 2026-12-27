@@ -178,6 +178,8 @@ class CatalogWorker(QObject):
         self.naming_style: NamingStyle = JELLYFIN
         # The selection preferences analyses follow, set from the settings the same way.
         self.preferences: SelectionPreferences = SelectionPreferences()
+        # Whether commentary identification runs at all, set from the settings the same way.
+        self.rename_commentary: bool = True
 
     @Slot(str, object, str)
     def analyze(self, source: str, titles: List[ScannedTitle], disc_label: str = "") -> None:
@@ -193,6 +195,7 @@ class CatalogWorker(QObject):
                 titles,
                 style=self.naming_style,
                 preferences=self.preferences,
+                rename_commentary=self.rename_commentary,
                 disc_label=disc_label,
                 on_message=self.message_received.emit,
                 on_progress=self.analysis_progress.emit,
@@ -230,6 +233,7 @@ class CatalogWorker(QObject):
                     titles,
                     style=self.naming_style,
                     preferences=self.preferences,
+                    rename_commentary=self.rename_commentary,
                     disc_label=disc_label,
                     selection=selection,
                     query=self._last_query,
@@ -250,6 +254,7 @@ class CatalogWorker(QObject):
                         titles,
                         style=self.naming_style,
                         preferences=self.preferences,
+                        rename_commentary=self.rename_commentary,
                         disc_label=disc_label,
                         selection=selection,
                         query=self._last_query,
@@ -290,6 +295,7 @@ class CatalogWorker(QObject):
                 titles,
                 style=self.naming_style,
                 preferences=self.preferences,
+                rename_commentary=self.rename_commentary,
                 disc_label=disc_label,
                 on_message=self.message_received.emit,
                 on_progress=self.analysis_progress.emit,
@@ -332,6 +338,7 @@ class CatalogWorker(QObject):
                 titles,
                 style=self.naming_style,
                 preferences=self.preferences,
+                rename_commentary=self.rename_commentary,
                 disc_label=disc_label,
                 on_message=self.message_received.emit,
                 on_progress=self.analysis_progress.emit,

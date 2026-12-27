@@ -79,6 +79,78 @@ class SettingsDialogTests(unittest.TestCase):
         self.assertEqual(edited.play_all_minutes, 8)
         self.assertTrue(dialog.play_all_spin.isEnabled())
 
+    def test_the_audio_tab_seeds_edits_and_returns_the_codec_mapping(self):
+        dialog = SettingsDialog(AppSettings(track_codec_names={"DD": "Dolby Digital"}))
+        self.addCleanup(dialog.deleteLater)
+        table = dialog.codec_table
+        self.assertEqual(table.rowCount(), 1)
+        self.assertEqual(table.item(0, 0).text(), "DD")
+        self.assertEqual(table.item(0, 1).text(), "Dolby Digital")
+        dialog._add_codec_row("AC3", "Dolby Digital AC-3")
+        dialog._add_codec_row("", "")  # An empty row carries nothing back.
+        self.assertEqual(table.rowCount(), 3)
+        table.selectRow(0)
+        dialog._remove_codec_rows()
+        self.assertEqual(table.rowCount(), 2)
+        self.assertEqual(dialog.settings().track_codec_names, {"AC3": "Dolby Digital AC-3"})
+
+    def test_the_audio_tab_seeds_and_returns_the_renaming_settings(self):
+        dialog = SettingsDialog(
+            AppSettings(
+                rename_audio_tracks=False,
+                rename_commentary=False,
+                audio_name_codec=False,
+                audio_name_channels=True,
+                audio_name_language=True,
+                language_only_for_non_preferred=False,
+                preferred_language="Japanese",
+                descriptive_audio_name="Audio Description",
+            )
+        )
+        self.addCleanup(dialog.deleteLater)
+        self.assertFalse(dialog.rename_audio_check.isChecked())
+        self.assertFalse(dialog.rename_commentary_check.isChecked())
+        self.assertFalse(dialog.audio_codec_check.isChecked())
+        self.assertTrue(dialog.audio_channels_check.isChecked())
+        self.assertTrue(dialog.audio_language_check.isChecked())
+        self.assertFalse(dialog.language_for_others_check.isChecked())
+        self.assertEqual(dialog.preferred_language_combo.currentText(), "Japanese")
+        self.assertEqual(dialog.descriptive_name_edit.text(), "Audio Description")
+        dialog.rename_audio_check.setChecked(True)
+        dialog.audio_codec_check.setChecked(True)
+        dialog.audio_language_check.setChecked(False)
+        # The combo is editable: a language that is not on the list types in and persists.
+        dialog.preferred_language_combo.setCurrentText("Czech")
+        dialog.descriptive_name_edit.setText("Audio Description Track")
+        edited = dialog.settings()
+        self.assertTrue(edited.rename_audio_tracks)
+        self.assertFalse(edited.rename_commentary)
+        self.assertTrue(edited.audio_name_codec)
+        self.assertFalse(edited.audio_name_language)
+        self.assertEqual(edited.preferred_language, "Czech")
+        self.assertEqual(edited.descriptive_audio_name, "Audio Description Track")
+
+    def test_the_parts_stand_only_while_renaming_is_on(self):
+        dialog = SettingsDialog(AppSettings())
+        self.addCleanup(dialog.deleteLater)
+        self.assertTrue(dialog.audio_codec_check.isEnabled())
+        self.assertTrue(dialog.codec_table.isEnabled())
+        # The language tag's filter stands only while the language part itself is on; the
+        # preferred language is its own setting and stands enabled throughout.
+        self.assertFalse(dialog.language_for_others_check.isEnabled())
+        self.assertTrue(dialog.preferred_language_combo.isEnabled())
+        # The descriptive label rides the renaming, so it stands down with everything else.
+        self.assertTrue(dialog.descriptive_name_edit.isEnabled())
+        dialog.audio_language_check.setChecked(True)
+        self.assertTrue(dialog.language_for_others_check.isEnabled())
+        # Renaming off stands every part, the filter and the mapping down.
+        dialog.rename_audio_check.setChecked(False)
+        self.assertFalse(dialog.audio_codec_check.isEnabled())
+        self.assertFalse(dialog.codec_table.isEnabled())
+        self.assertFalse(dialog.language_for_others_check.isEnabled())
+        self.assertFalse(dialog.descriptive_name_edit.isEnabled())
+        self.assertTrue(dialog.preferred_language_combo.isEnabled())
+
     def test_the_output_folder_seeds_from_the_default_so_ok_cannot_be_empty(self):
         dialog = SettingsDialog(AppSettings())
         self.addCleanup(dialog.deleteLater)

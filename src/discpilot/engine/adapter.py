@@ -154,6 +154,9 @@ class ScannedTrack:
     language: str = ""
     codec: str = ""
     channels: Optional[int] = None
+    # The engine's channel-layout word ("5.1(side)", "stereo") — the same string the details pane
+    # shows; naming reads it for the track's layout part.
+    channel_layout: str = ""
     commentary: bool = False
     # The CoreAudio/DerivedStream bits: this track is the core or derived copy of another one (a
     # DTS core inside a DTS-HD track), so it belongs to its parent, never stands on its own.
@@ -357,6 +360,7 @@ def _scanned_tracks(tracks: Dict[int, "_EngineTrack"]) -> List[ScannedTrack]:
                 language=track.info(ATTR_LANGUAGE),
                 codec=track.info(ATTR_CODEC_SHORT),
                 channels=_count(track.info(ATTR_AUDIO_CHANNELS)),
+                channel_layout=track.info(ATTR_AUDIO_CHANNEL_LAYOUT),
                 commentary=bool(flags & (FLAG_DIRECTORS_COMMENTS | FLAG_ALTERNATE_DIRECTORS_COMMENTS)),
                 derived=bool(flags & (FLAG_CORE_AUDIO | FLAG_DERIVED_STREAM)),
                 resolution=track.info(ATTR_VIDEO_SIZE),

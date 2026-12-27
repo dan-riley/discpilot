@@ -23,6 +23,7 @@ from discpilot.matcher import (
     TitleMatch,
 )
 from discpilot.naming import (
+    AudioNameOptions,
     BOTH,
     JELLYFIN,
     KODI,
@@ -36,6 +37,7 @@ from discpilot.naming import (
     DiscNaming,
     WorkInfo,
     audio_tag,
+    audio_track_name,
     dedupe_output_names,
     extras_folder,
     extras_suffix,
@@ -774,6 +776,141 @@ class TagHelperTests(unittest.TestCase):
     def test_an_empty_codec_or_no_tracks_tags_nothing(self):
         self.assertEqual(audio_tag(make_title(0, "Movie")), "")
         self.assertEqual(audio_tag(make_title(0, "Movie", audio_tracks=(TrackFacts(0, "Audio", codec="  "),))), "")
+
+
+class TrackNameTests(unittest.TestCase):
+    """The descriptive default name for an audio track: the codec plus the layout the engine
+    reports (parenthetical modifiers stripped), the page's formats (Atmos, DTS:X) standing in for
+    the layout they imply. The AudioNameOptions turn each part off, rename the codec and the
+    descriptive label, and add the language tag."""
+
+    @staticmethod
+    def _track(codec="DTS-HD MA", channels=None, channel_layout="", **kwargs):
+        return TrackFacts(
+            number=1, kind="Audio", codec=codec, channels=channels, channel_layout=channel_layout, **kwargs
+        )
+
+    def test_the_codec_and_the_layout_the_engine_reports(self):
+        self.assertEqual(audio_track_name(self._track(channel_layout="7.1")), "DTS-HD MA 7.1")
+        self.assertEqual(audio_track_name(self._track(codec="AC3", channel_layout="5.1")), "AC3 5.1")
+        self.assertEqual(audio_track_name(self._track(codec="AAC", channel_layout="stereo")), "AAC stereo")
+
+    def test_the_layout_word_loses_its_parenthetical_modifiers(self):
+        self.assertEqual(audio_track_name(self._track(channel_layout="5.1(side)")), "DTS-HD MA 5.1")
+        self.assertEqual(audio_track_name(self._track(codec="DTS", channel_layout="7.1(wide)")), "DTS 7.1")
+
+    def test_a_track_without_a_layout_names_the_codec_alone(self):
+        self.assertEqual(audio_track_name(self._track(codec="DTS", channels=4)), "DTS")
+        self.assertEqual(audio_track_name(self._track(codec="DTS")), "DTS")
+
+    def test_atmos_and_dts_x_stand_in_for_the_layout(self):
+        # Each implies the layout, so the name carries the format alone even with one reported.
+        self.assertEqual(
+            audio_track_name(
+                self._track(codec="TrueHD", channels=8, channel_layout="7.1"), frozenset({"atmos"})
+            ),
+            "TrueHD Atmos",
+        )
+        self.assertEqual(
+            audio_track_name(
+                self._track(codec="DTS-HD MA", channels=8, channel_layout="7.1"), frozenset({"dts_x"})
+            ),
+            "DTS:X",
+        )
+
+    def test_an_empty_codec_leaves_the_layout(self):
+        self.assertEqual(audio_track_name(self._track(codec="  ", channel_layout="5.1")), "5.1")
+
+    def test_a_track_without_codec_or_layout_names_nothing(self):
+        self.assertEqual(audio_track_name(self._track(codec="  ")), "")
+
+    def test_the_mapping_renames_the_codec(self):
+        names = AudioNameOptions(codec_names={"DD": "Dolby Digital"})
+        self.assertEqual(
+            audio_track_name(self._track(codec="DD", channel_layout="5.1"), options=names),
+            "Dolby Digital 5.1",
+        )
+
+    def test_the_lookup_is_case_insensitive(self):
+        names = AudioNameOptions(codec_names={"dd": "Dolby Digital"})
+        self.assertEqual(
+            audio_track_name(self._track(codec="DD", channel_layout="stereo"), options=names),
+            "Dolby Digital stereo",
+        )
+
+    def test_a_codec_without_a_row_keeps_its_engine_text(self):
+        names = AudioNameOptions(codec_names={"DD": "Dolby Digital"})
+        self.assertEqual(
+            audio_track_name(self._track(codec="DTS", channel_layout="5.1"), options=names), "DTS 5.1"
+        )
+
+    def test_each_part_turns_off_on_its_own(self):
+        track = self._track(codec="DTS-HD MA", channel_layout="5.1", language="English")
+        self.assertEqual(audio_track_name(track, options=AudioNameOptions(include_codec=False)), "5.1")
+        self.assertEqual(audio_track_name(track, options=AudioNameOptions(include_channels=False)), "DTS-HD MA")
+        self.assertEqual(
+            audio_track_name(track, options=AudioNameOptions(include_channels=False, include_codec=False)), ""
+        )
+
+    def test_the_language_tags_the_name(self):
+        track = self._track(codec="DD", channel_layout="stereo", language="Japanese")
+        self.assertEqual(
+            audio_track_name(track, options=AudioNameOptions(include_language=True)), "DD stereo (Japanese)"
+        )
+
+    def test_the_preferred_language_drops_the_tag_when_asked(self):
+        track = self._track(codec="DD", channel_layout="stereo", language="english")
+        names = AudioNameOptions(include_language=True, preferred_language="English")
+        self.assertEqual(audio_track_name(track, options=names), "DD stereo")
+        # The filter off (or no preferred language): the tag stands whatever the language is.
+        self.assertEqual(
+            audio_track_name(
+                track, options=AudioNameOptions(include_language=True, language_only_for_non_preferred=False)
+            ),
+            "DD stereo (english)",
+        )
+        self.assertEqual(
+            audio_track_name(track, options=AudioNameOptions(include_language=True, preferred_language="  ")),
+            "DD stereo (english)",
+        )
+
+    def test_a_languageless_track_tags_nothing_even_with_the_part_on(self):
+        track = self._track(codec="DTS", channel_layout="5.1")
+        self.assertEqual(
+            audio_track_name(track, options=AudioNameOptions(include_language=True, preferred_language="English")),
+            "DTS 5.1",
+        )
+
+    def test_a_descriptive_track_takes_its_label(self):
+        # The audio-description track's identity is the label the setting gives, not what it
+        # carries or the page's wording for it.
+        track = self._track(codec="DD", channel_layout="5.1", language="English")
+        self.assertEqual(audio_track_name(track, descriptive=True), "Descriptive Audio")
+
+    def test_the_setting_renames_the_descriptive_label(self):
+        track = self._track(codec="DD", channel_layout="5.1", language="English")
+        self.assertEqual(
+            audio_track_name(track, options=AudioNameOptions(descriptive_name="Audio Description"),
+                             descriptive=True),
+            "Audio Description",
+        )
+        # An emptied label falls back to the default: the name always has one.
+        self.assertEqual(
+            audio_track_name(track, options=AudioNameOptions(descriptive_name="  "), descriptive=True),
+            "Descriptive Audio",
+        )
+
+    def test_the_language_tag_still_rides_a_descriptive_name(self):
+        track = self._track(codec="DD", channel_layout="5.1", language="English")
+        names = AudioNameOptions(include_language=True, preferred_language="English")
+        self.assertEqual(
+            audio_track_name(track, options=names, descriptive=True), "Descriptive Audio"
+        )
+        # No preferred language to filter against: the tag stands like any track's.
+        self.assertEqual(
+            audio_track_name(track, options=AudioNameOptions(include_language=True), descriptive=True),
+            "Descriptive Audio (English)",
+        )
 
 
 class NamingKnobTests(unittest.TestCase):

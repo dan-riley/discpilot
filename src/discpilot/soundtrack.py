@@ -4,7 +4,7 @@ engine found."""
 
 import re
 from dataclasses import dataclass
-from typing import FrozenSet, List, Optional, Sequence, Tuple
+from typing import AbstractSet, Dict, FrozenSet, List, Optional, Sequence, Tuple
 
 from .catalog.base import Release
 from .discinfo import TrackFacts
@@ -12,12 +12,19 @@ from .discinfo import TrackFacts
 
 @dataclass(frozen=True)
 class ListedTrack:
-    """One audio track a Soundtrack(s) section line names: its language, channel count and codec
-    family, each empty/None when the line says nothing about it."""
+    """One audio track a Soundtrack(s) section line names: its language, channel count, codec
+    family and named formats, each empty/None when the line says nothing about it."""
 
     language: str
     channels: Optional[int]
     families: FrozenSet[str]
+    # The formats the line names beyond the codec family — "atmos", "dts_x". The page spells them
+    # out ("Dolby Atmos", "DTS:X") where the engine reports only the base codec.
+    formats: FrozenSet[str] = frozenset()
+    # The line's text and whether it names the disc's audio-description track: a descriptive line
+    # gives the track its fixed name, whatever the page's wording.
+    text: str = ""
+    descriptive: bool = False
 
 
 # Codec token to family: the section spells codecs out ("Dolby Digital", "DTS-HD Master Audio")
@@ -38,6 +45,22 @@ _CODEC_TOKEN_FAMILIES = {
 
 _CHANNEL_SPEC_RE = re.compile(r"\b(\d)\.(\d)\b")
 
+# The format markers a line can carry beyond the codec families: Atmos and DTS:X name themselves
+# where the engine's codec short reports only the base codec.
+_FORMAT_PATTERNS = ((re.compile(r"\batmos\b", re.IGNORECASE), "atmos"),
+                    (re.compile(r"\bdts\s*:\s*x\b|\bdts\s+x\b", re.IGNORECASE), "dts_x"))
+
+# On a disc, Atmos rides TrueHD and DTS:X rides DTS-HD: the marker names the delivery codec, and
+# the brand words around it ("Dolby Atmos") name the format's maker, not a codec the track
+# carries. A "Dolby Atmos" line therefore stands for the disc's TrueHD track and never for its
+# Dolby Digital ones — the dolby family leaves when the marker is present.
+_FORMAT_DELIVERIES = {"atmos": "truehd", "dts_x": "dts"}
+_BRAND_FAMILIES = {"atmos": frozenset({"dolby"})}
+
+# The wording a line carries when it names the audio-description track: the page says "Audio
+# Descriptive" or "Descriptive Audio", the track's name is the fixed phrase regardless.
+_DESCRIPTIVE_RE = re.compile(r"\bdescriptive\b|\bdescribed\b|\bdescription\b", re.IGNORECASE)
+
 
 def _tokens(text: str) -> List[str]:
     return re.findall(r"[a-z0-9]+", text.lower())
@@ -47,6 +70,11 @@ def _families_of(text: str) -> FrozenSet[str]:
     return frozenset(
         _CODEC_TOKEN_FAMILIES[token] for token in _tokens(text) if token in _CODEC_TOKEN_FAMILIES
     )
+
+
+def _formats_of(text: str) -> FrozenSet[str]:
+    """The format markers a soundtrack line names: Atmos and DTS:X."""
+    return frozenset(marker for pattern, marker in _FORMAT_PATTERNS if pattern.search(text))
 
 
 def _language_of(text: str) -> str:
@@ -89,10 +117,51 @@ def listed_tracks(release: Optional[Release]) -> Optional[Tuple[ListedTrack, ...
             channels = 2
         elif re.search(r"\bmono\b", line, re.IGNORECASE):
             channels = 1
+        formats = _formats_of(line)
+        families = _families_of(line)
+        for marker in formats:
+            delivery = _FORMAT_DELIVERIES.get(marker)
+            if delivery is not None:
+                families = (families - _BRAND_FAMILIES.get(marker, frozenset())) | {delivery}
         listed.append(
-            ListedTrack(language=_language_of(line), channels=channels, families=_families_of(line))
+            ListedTrack(
+                language=_language_of(line),
+                channels=channels,
+                families=families,
+                formats=formats,
+                text=line,
+                descriptive=bool(_DESCRIPTIVE_RE.search(line)),
+            )
         )
     return tuple(listed)
+
+
+def pair_audio_lines(
+    tracks: Sequence[TrackFacts], listed: Sequence[ListedTrack], skip: AbstractSet[int] = frozenset()
+) -> Dict[int, ListedTrack]:
+    """Pair the page's soundtrack lines to the disc's audio tracks in order, keyed by track
+    number: each line takes the first track from the cursor onward that it explains, and a line
+    that takes nothing leaves the cursor where it was. The page lists the feature's audio in the
+    disc's track order minus the commentaries, so order plus shape lands each line on its track —
+    the only way two same-shaped tracks (a main 5.1 and the audio-description 5.1, say) tell
+    apart which line is which. Derived cores are out: they take the name their own facts give.
+    `skip` carries the track numbers the caller knows are commentaries."""
+    paired: Dict[int, ListedTrack] = {}
+    candidates = [track for track in tracks if not track.derived and track.number not in skip]
+    cursor = 0
+    for entry in listed:
+        start = cursor
+        found = False
+        while cursor < len(candidates) and not found:
+            track = candidates[cursor]
+            cursor += 1
+            if explained(track, (entry,)):
+                paired[track.number] = entry
+                found = True
+        if not found:
+            # The line took nothing: the cursor stands where it was for the next line.
+            cursor = start
+    return paired
 
 
 def base_language(language: str) -> str:
