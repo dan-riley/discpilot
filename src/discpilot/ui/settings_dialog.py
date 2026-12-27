@@ -15,7 +15,11 @@ against, and the codec-name mapping the engine codecs' display names come from.
 
 The Selection tab carries the selection preferences: which cut to prefer when a disc carries
 several, how a play-all playlist and its parts are selected, and the length under which a
-play-all counts as short.
+play-all counts as short. It also carries the scan's minimum title length — the one setting
+sent to MakeMKV, per session only, never written to its settings — and the review tree's
+default track selection: "default" defers to MakeMKV's own selection for that kind of track,
+the other choices DiscPilot makes itself, when the disc is scanned and when settings are
+saved.
 
 The knobs follow the selected preset until the user touches one: each checkbox shows the preset's
 effective value and pins it when toggled. The follow-preset entries name the selected server
@@ -61,7 +65,13 @@ from discpilot.naming import (
     STYLES,
     SUFFIX,
 )
-from discpilot.settings import DEFAULT_OUTPUT_FOLDER, NAMING_KNOBS, PLAY_ALL_MINUTES_RANGE, AppSettings
+from discpilot.settings import (
+    DEFAULT_OUTPUT_FOLDER,
+    MIN_TITLE_LENGTH_RANGE,
+    NAMING_KNOBS,
+    PLAY_ALL_MINUTES_RANGE,
+    AppSettings,
+)
 
 # The Extras folder combo's data for "one folder with a custom name"; the name itself lives in
 # the adjacent edit and is what gets persisted.
@@ -97,31 +107,63 @@ _KNOB_LABELS = (
 class SettingsDialog(QDialog):
     """One settings edit session: `settings()` returns the values the widgets now hold."""
 
+    # The Selection tab's track-selection toggles, assigned in _selection_tab from its toggles table.
+    prefer_multichannel_check: QCheckBox
+    prefer_lossless_check: QCheckBox
+    forced_subtitles_check: QCheckBox
+    secondary_video_check: QCheckBox
+
     def __init__(self, settings: AppSettings, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
         self.setWindowTitle("Settings")
         self.setMinimumWidth(460)
         self._settings = settings
 
-        tabs = QTabWidget(self)
-        tabs.addTab(self._metadata_tab(), "Metadata")
-        tabs.addTab(self._naming_tab(), "Naming")
-        tabs.addTab(self._audio_tab(), "Audio")
-        tabs.addTab(self._selection_tab(), "Selection")
-        tabs.addTab(self._output_tab(), "Output")
+        self._tabs = QTabWidget(self)
+        self._rebuild_tabs()
         # After every tab exists: seeding and the preview read the dialog's widgets through settings().
         self._seed_knob_checks()
         self._on_naming_change()
 
         buttons = QDialogButtonBox(
-            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel, parent=self
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
+            | QDialogButtonBox.StandardButton.Reset,
+            parent=self,
         )
         buttons.accepted.connect(self._on_accept)
         buttons.rejected.connect(self.reject)
+        # PySide6 has no resetRequested on the button box; the button's own click carries it.
+        reset_button = buttons.button(QDialogButtonBox.StandardButton.Reset)
+        if reset_button is not None:
+            reset_button.clicked.connect(self._reset_to_defaults)
 
         layout = QVBoxLayout(self)
-        layout.addWidget(tabs)
+        layout.addWidget(self._tabs)
         layout.addWidget(buttons)
+
+    def _rebuild_tabs(self) -> None:
+        """(Re)build every tab page from its builder under the current settings."""
+        while self._tabs.count():
+            page = self._tabs.widget(0)
+            self._tabs.removeTab(0)
+            if page is not None:
+                page.deleteLater()
+        for name, builder in (
+            ("Metadata", self._metadata_tab),
+            ("Naming", self._naming_tab),
+            ("Audio", self._audio_tab),
+            ("Selection", self._selection_tab),
+            ("Output", self._output_tab),
+        ):
+            self._tabs.addTab(builder(), name)
+
+    def _reset_to_defaults(self) -> None:
+        """Return every tab to a freshly built page standing at the app defaults. The dialog
+        stays open: the values are the user's to review before OK, and Cancel still backs out."""
+        self._settings = AppSettings()
+        self._rebuild_tabs()
+        self._seed_knob_checks()
+        self._on_naming_change()
 
     def settings(self) -> AppSettings:
         """The edited settings: the opening values with each widget's current state applied.
@@ -153,6 +195,14 @@ class SettingsDialog(QDialog):
             language_only_for_non_preferred=self.language_for_others_check.isChecked(),
             preferred_language=self.preferred_language_combo.currentText().strip(),
             descriptive_audio_name=self.descriptive_name_edit.text().strip(),
+            min_title_length=self.min_title_spin.value(),
+            audio_language=self.audio_language_combo.currentData(),
+            subtitle_selection=self.subtitle_selection_combo.currentData(),
+            core_audio=self.core_audio_combo.currentData(),
+            prefer_multichannel=self.prefer_multichannel_check.isChecked(),
+            prefer_lossless=self.prefer_lossless_check.isChecked(),
+            select_forced_subtitles=self.forced_subtitles_check.isChecked(),
+            select_secondary_video=self.secondary_video_check.isChecked(),
             output_folder=self.output_edit.text().strip(),
             **self._knob_pins,
         )
@@ -390,7 +440,8 @@ class SettingsDialog(QDialog):
         self.rename_audio_check.setChecked(self._settings.rename_audio_tracks)
         self.rename_commentary_check = QCheckBox("Rename commentary tracks")
         self.rename_commentary_check.setToolTip(
-            "Identify commentary tracks and name them from the catalog."
+            "Identify commentary tracks and name them from the catalog. Commentary also rides into "
+            "the review tree's pre-checked selection, whatever the Selection tab's choices."
         )
         self.rename_commentary_check.setChecked(self._settings.rename_commentary)
         layout.addWidget(self.rename_audio_check)
@@ -557,6 +608,100 @@ class SettingsDialog(QDialog):
         self.play_all_mode_combo.currentIndexChanged.connect(self._on_play_all_mode_changed)
         self._on_play_all_mode_changed()
         layout.addLayout(form)
+
+        scan = QGroupBox("Scan")
+        scan_form = QFormLayout(scan)
+        low, high = MIN_TITLE_LENGTH_RANGE
+        self.min_title_spin = QSpinBox()
+        self.min_title_spin.setRange(low, high)
+        self.min_title_spin.setValue(self._settings.min_title_length)
+        self.min_title_spin.setSuffix(" sec")
+        self.min_title_spin.setToolTip(
+            "Overrides MakeMKV's minimum title length setting. Determines the number of "
+            "titles found when a disc is scanned. A title shorter than this length is ignored."
+        )
+        scan_form.addRow("Minimum title length", self.min_title_spin)
+        layout.addWidget(scan)
+
+        selection = QGroupBox("Default track selection")
+        selection_layout = QVBoxLayout(selection)
+        selection_note = QLabel(
+            "Parameters for audio and subtitle track selection. Default uses MakeMKV's "
+            "setting, while the other choices use additional DiscPilot settings below."
+        )
+        selection_note.setWordWrap(True)
+        selection_layout.addWidget(selection_note)
+
+        selection_form = QFormLayout()
+        self.audio_language_combo = QComboBox()
+        self.audio_language_combo.addItem("Default", "default")
+        self.audio_language_combo.addItem("Preferred language", "preferred")
+        self.audio_language_combo.addItem("All languages", "all")
+        self.audio_language_combo.setCurrentIndex(
+            max(0, self.audio_language_combo.findData(self._settings.audio_language))
+        )
+        self.audio_language_combo.setToolTip(
+            "Which audio tracks the review tree pre-checks: MakeMKV's selection (Default), "
+            "the preferred language from the Audio tab, or every language. With no preferred "
+            "language set, the language choices match every track. A title whose audio is all "
+            "in one language the preferred one is not selects that language anyway."
+        )
+        selection_form.addRow("Audio", self.audio_language_combo)
+
+        self.subtitle_selection_combo = QComboBox()
+        self.subtitle_selection_combo.addItem("Default", "default")
+        self.subtitle_selection_combo.addItem("Preferred language", "preferred")
+        self.subtitle_selection_combo.addItem("All languages", "all")
+        self.subtitle_selection_combo.addItem("None", "none")
+        self.subtitle_selection_combo.setCurrentIndex(
+            max(0, self.subtitle_selection_combo.findData(self._settings.subtitle_selection))
+        )
+        self.subtitle_selection_combo.setToolTip(
+            "Which subtitle tracks the review tree pre-checks: MakeMKV's selection (Default), "
+            "the preferred language from the Audio tab, every language, or none. Forced subtitles "
+            "are determined by the toggle below."
+        )
+        selection_form.addRow("Subtitles", self.subtitle_selection_combo)
+
+        self.core_audio_combo = QComboBox()
+        self.core_audio_combo.addItem("All core tracks", "all")
+        self.core_audio_combo.addItem("Required only", "required")
+        self.core_audio_combo.addItem("None", "none")
+        self.core_audio_combo.setCurrentIndex(
+            max(0, self.core_audio_combo.findData(self._settings.core_audio))
+        )
+        self.core_audio_combo.setToolTip(
+            "Which core audio tracks to pre-check: all of them, none, or 'required only', ie "
+            "the ones a player needs as a fallback — the DD core under a TrueHD track, "
+            "for example. A DTS core under DTS-HD is never required: players decode it directly."
+        )
+        selection_form.addRow("Core audio", self.core_audio_combo)
+        selection_layout.addLayout(selection_form)
+
+        # The toggles in display order: the widget attribute, the settings field, the label and
+        # what the choice does.
+        toggles = (
+            ("prefer_multichannel_check", "prefer_multichannel", "Prefer multichannel audio",
+             "Leave mono and stereo tracks unselected when the same language has a multichannel "
+             "track. With Prefer lossless also on, lossless decides first: only lossless tracks "
+             "are kept."),
+            ("prefer_lossless_check", "prefer_lossless", "Prefer lossless audio",
+             "Leave lossy tracks unselected when the same language has a lossless track. With "
+             "Prefer multichannel also on, this decides first: only lossless tracks are kept."),
+            ("forced_subtitles_check", "select_forced_subtitles", "Select forced subtitles",
+             "Also pre-check subtitle tracks marked as forced, inside the language choice above: "
+             "the preferred language's forced tracks, or every language's under All languages."),
+            ("secondary_video_check", "select_secondary_video", "Select secondary video tracks",
+             "Also pre-check video tracks beyond the main one — the 3D multi-view (MVC) track on "
+             "3D discs, for example."),
+        )
+        for attribute, field, label, tooltip in toggles:
+            check = QCheckBox(label)
+            check.setToolTip(tooltip)
+            check.setChecked(getattr(self._settings, field))
+            setattr(self, attribute, check)
+            selection_layout.addWidget(check)
+        layout.addWidget(selection)
         layout.addStretch(1)
         return page
 

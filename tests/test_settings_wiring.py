@@ -1,6 +1,7 @@
 """Settings wiring tests: the main window loads the settings at startup, persists
-changes, keeps the worker's naming style and selection preferences current, and
-re-renders the scan on screen under a naming change without waiting for a rescan.
+changes, keeps the worker's naming style, selection preferences and minimum title length
+current, and re-renders the scan on screen under a naming change without waiting for
+a rescan.
 """
 
 import os
@@ -101,6 +102,10 @@ class SettingsWiringTests(unittest.TestCase):
         window = self._open()
         self.assertEqual(window.output_edit.text(), DEFAULT_OUTPUT_FOLDER)
 
+    def test_the_engine_worker_starts_with_the_minimum_title_length(self):
+        window = self._open(AppSettings(min_title_length=30))
+        self.assertEqual(window._worker.min_title_length, 30)
+
     # -- applying -------------------------------------------------------------------------------
 
     def test_applying_settings_persists_and_updates_the_window_and_worker(self):
@@ -137,6 +142,11 @@ class SettingsWiringTests(unittest.TestCase):
                 output_folder="/movies",
             ),
         )
+
+    def test_applying_settings_updates_the_engine_workers_minimum_title_length(self):
+        window = self._open(AppSettings())
+        window._apply_settings(AppSettings(min_title_length=30))
+        self.assertEqual(window._worker.min_title_length, 30)
 
     def test_typing_in_the_output_row_persists_the_folder(self):
         window = self._open(AppSettings(output_folder="/movies"))

@@ -56,6 +56,8 @@ class EngineWorker(QObject):
     def __init__(self) -> None:
         super().__init__()
         self._adapter: Optional[EngineAdapter] = None
+        # Set from the settings by the window; _apply_settings keeps it current.
+        self.min_title_length: Optional[int] = None
 
     @Slot()
     def list_drives(self) -> None:
@@ -81,7 +83,7 @@ class EngineWorker(QObject):
                     on_message=self.message_received.emit,
                     on_progress=self.progress_changed.emit,
                 )
-            titles = self._adapter.scan(source)
+            titles = self._adapter.scan(source, self.min_title_length)
             self.scan_completed.emit(titles)
         except Exception as error:
             self.operation_failed.emit(str(error))

@@ -99,11 +99,13 @@ from discpilot.settings import (
     save_settings,
 )
 from discpilot.soundtrack import ListedTrack, listed_tracks, pair_audio_lines
+from discpilot.track_selection import select_default_tracks
 from discpilot.ui.settings_dialog import SettingsDialog
 from discpilot.engine.adapter import (
     DiscDrive,
     EngineProgress,
     ScannedTitle,
+    ScannedTrack,
     filename_from_title_name,
 )
 from discpilot.ui.source_selector import SourceSelector
@@ -1010,6 +1012,10 @@ class MainWindow(QMainWindow):
         self._scan_source = ""
         self._scan_label = ""
         self._has_scan = False
+        # The scan on screen, kept for re-seeding the track checks when the settings are saved:
+        # each title's tracks by title number, and the check state every track row last stood at.
+        self._scan_tracks: Dict[int, List[ScannedTrack]] = {}
+        self._seeded_track_checks: Dict[Tuple[int, int], bool] = {}
         # The current scan's review decisions; a fresh session per analysis, None without one
         self._review: Optional[ReviewSession] = None
         # User corrections over the classifier's verdicts, keyed by scan_local_key: a classification
@@ -1310,6 +1316,7 @@ class MainWindow(QMainWindow):
         self._catalog_worker.naming_style = self._settings.resolved_style()
         self._catalog_worker.preferences = self._settings.selection_preferences()
         self._catalog_worker.rename_commentary = self._settings.rename_commentary
+        self._worker.min_title_length = self._settings.min_title_length
         self.scan_requested.connect(self._worker.scan, Qt.ConnectionType.QueuedConnection)
         self.rip_requested.connect(self._worker.rip, Qt.ConnectionType.QueuedConnection)
         self.rematch_requested.connect(self._catalog_worker.rematch, Qt.ConnectionType.QueuedConnection)
@@ -1397,6 +1404,8 @@ class MainWindow(QMainWindow):
         self._scan_label = self.source_selector.disc_label(source)
         self.title_tree.clear()
         self._has_scan = False
+        self._scan_tracks = {}
+        self._seeded_track_checks = {}
         # Decisions attach to one scan: a new scan starts a new session, dropping the old verdicts.
         self._review = None
         self._analysis = None
@@ -1469,10 +1478,13 @@ class MainWindow(QMainWindow):
         self._catalog_worker.naming_style = settings.resolved_style()
         self._catalog_worker.preferences = settings.selection_preferences()
         self._catalog_worker.rename_commentary = settings.rename_commentary
+        self._worker.min_title_length = settings.min_title_length
         if settings.resolved_style() != previous:
             self._rerender_naming()
         # The Audio tab shapes the track Names on screen: re-seed them under the new values.
         self._reapply_track_names()
+        # The Selection tab shapes the track checks on screen too: re-seed them the same way.
+        self._reapply_track_selection()
 
     @Slot()
     def _rip(self) -> None:
@@ -1797,6 +1809,9 @@ class MainWindow(QMainWindow):
         # A fresh scan drops the previous scan's corrections with its rows.
         self._classification_overrides = {}
         self._filename_overrides = {}
+        self._scan_tracks = {}
+        self._seeded_track_checks = {}
+        selection = self._settings.track_selection()
         for title in titles:
             item = QTreeWidgetItem(
                 [
@@ -1832,6 +1847,10 @@ class MainWindow(QMainWindow):
             # example) becomes a child of its parent track instead of a sibling.
             track_items: Dict[int, QTreeWidgetItem] = {}
             seen_video = False
+            # The seed: the "default" choices defer to the engine's own selection, the rest
+            # DiscPilot computes; the rip sends every checkbox explicitly anyway.
+            preselected = select_default_tracks(title.tracks, selection)
+            self._scan_tracks[title.number] = list(title.tracks)
             for position, track in enumerate(title.tracks):
                 track_item = QTreeWidgetItem(
                     [
@@ -1875,10 +1894,9 @@ class MainWindow(QMainWindow):
                     track_item.setFlags(track_item.flags() & ~Qt.ItemFlag.ItemIsUserCheckable)
                 track_item.setCheckState(
                     0,
-                    Qt.CheckState.Checked
-                    if track.selected or is_primary_video
-                    else Qt.CheckState.Unchecked,
+                    Qt.CheckState.Checked if track.number in preselected else Qt.CheckState.Unchecked,
                 )
+                self._seeded_track_checks[(title.number, track.number)] = track.number in preselected
                 parent = track_items.get(track.parent) if track.parent is not None else None
                 if parent is not None:
                     parent.addChild(track_item)
@@ -2143,6 +2161,43 @@ class MainWindow(QMainWindow):
                 )
         finally:
             self._applying_analysis = False
+        self.title_tree.viewport().update()
+
+    def _reapply_track_selection(self) -> None:
+        """Re-seed the on-screen tree's track checks under the settings that just changed (the
+        Selection tab): a row stands at the check state DiscPilot last wrote it to, and a row the
+        user toggled by hand — or the analysis moved, a duplicate audio track for instance — stands
+        as it is. The title rows do not move: they seed from the engine's own title selection."""
+        if not self._scan_tracks:
+            return
+        selection = self._settings.track_selection()
+        for index in range(self.title_tree.topLevelItemCount()):
+            title_item = self.title_tree.topLevelItem(index)
+            if title_item is None:
+                continue
+            title_number = title_item.data(0, Qt.ItemDataRole.UserRole)
+            tracks = self._scan_tracks.get(title_number)
+            if not tracks:
+                continue
+            by_number = {track.number: track for track in tracks}
+            preselected = select_default_tracks(tracks, selection)
+            for row in _all_descendants(title_item):
+                if not row.flags() & Qt.ItemFlag.ItemIsUserCheckable:
+                    continue
+                track_number = row.data(0, Qt.ItemDataRole.UserRole + 1)
+                track = by_number.get(track_number)
+                if track is None:
+                    continue
+                key = (title_number, track_number)
+                now = row.checkState(0) == Qt.CheckState.Checked
+                if self._seeded_track_checks.get(key, now) != now:
+                    # The row moved off the check state DiscPilot last wrote: the hand stands.
+                    continue
+                row.setCheckState(
+                    0,
+                    Qt.CheckState.Checked if track.number in preselected else Qt.CheckState.Unchecked,
+                )
+                self._seeded_track_checks[key] = track.number in preselected
         self.title_tree.viewport().update()
 
     @Slot()

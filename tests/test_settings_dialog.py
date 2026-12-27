@@ -13,7 +13,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtWidgets import QApplication, QDialogButtonBox
 
 from discpilot.naming import BOTH, FOLDERS, SEPARATOR_DOT, SUFFIX
-from discpilot.settings import DEFAULT_OUTPUT_FOLDER, AppSettings
+from discpilot.settings import DEFAULT_MIN_TITLE_LENGTH, DEFAULT_OUTPUT_FOLDER, AppSettings
 from discpilot.ui.settings_dialog import SettingsDialog
 
 
@@ -78,6 +78,49 @@ class SettingsDialogTests(unittest.TestCase):
         self.assertEqual(edited.play_all_mode, "auto")
         self.assertEqual(edited.play_all_minutes, 8)
         self.assertTrue(dialog.play_all_spin.isEnabled())
+
+    def test_the_selection_tab_seeds_edits_and_returns_the_track_selection(self):
+        dialog = SettingsDialog(AppSettings(min_title_length=30, audio_language="preferred",
+                                            subtitle_selection="none", core_audio="required",
+                                            select_secondary_video=True))
+        self.addCleanup(dialog.deleteLater)
+        self.assertEqual(dialog.min_title_spin.value(), 30)
+        self.assertEqual(dialog.audio_language_combo.currentData(), "preferred")
+        self.assertEqual(dialog.subtitle_selection_combo.currentData(), "none")
+        self.assertEqual(dialog.core_audio_combo.currentData(), "required")
+        self.assertFalse(dialog.prefer_multichannel_check.isChecked())
+        dialog.min_title_spin.setValue(5)
+        dialog.audio_language_combo.setCurrentIndex(dialog.audio_language_combo.findData("all"))
+        dialog.core_audio_combo.setCurrentIndex(dialog.core_audio_combo.findData("none"))
+        dialog.prefer_multichannel_check.setChecked(True)
+        edited = dialog.settings()
+        self.assertEqual(edited.min_title_length, 5)
+        self.assertEqual(edited.audio_language, "all")
+        self.assertEqual(edited.core_audio, "none")
+        self.assertTrue(edited.prefer_multichannel)
+
+    def test_the_reset_button_returns_every_tab_to_the_defaults(self):
+        dialog = SettingsDialog(AppSettings(min_title_length=30, audio_language="all",
+                                            core_audio="required", cut_preference="theatrical",
+                                            rename_audio_tracks=False, rename_commentary=False))
+        self.addCleanup(dialog.deleteLater)
+        spin_before = dialog.min_title_spin
+        reset = dialog.findChild(QDialogButtonBox).button(QDialogButtonBox.StandardButton.Reset)
+        reset.click()
+        # The tabs rebuild as fresh widgets standing at the app defaults; the dialog stays open.
+        self.assertIsNot(spin_before, dialog.min_title_spin)
+        self.assertEqual(dialog._tabs.count(), 5)
+        self.assertEqual(dialog.min_title_spin.value(), DEFAULT_MIN_TITLE_LENGTH)
+        self.assertEqual(dialog.audio_language_combo.currentData(), "default")
+        self.assertEqual(dialog.core_audio_combo.currentData(), "all")
+        self.assertEqual(dialog.cut_preference_combo.currentData(), "all")
+        self.assertTrue(dialog.rename_audio_check.isChecked())
+        self.assertTrue(dialog.rename_commentary_check.isChecked())
+        edited = dialog.settings()
+        self.assertEqual(edited.min_title_length, DEFAULT_MIN_TITLE_LENGTH)
+        self.assertEqual(edited.audio_language, "default")
+        self.assertEqual(edited.core_audio, "all")
+        self.assertTrue(edited.rename_commentary)
 
     def test_the_audio_tab_seeds_edits_and_returns_the_codec_mapping(self):
         dialog = SettingsDialog(AppSettings(track_codec_names={"DD": "Dolby Digital"}))

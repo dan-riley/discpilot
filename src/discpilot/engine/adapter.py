@@ -250,7 +250,7 @@ class _SessionDrive:
 class _EngineSession(Protocol):
     def list_drives(self) -> List[_SessionDrive]: ...
 
-    def open(self, source: str) -> Dict[int, _EngineTitle]: ...
+    def open(self, source: str, min_length: Optional[int] = None) -> Dict[int, _EngineTitle]: ...
 
     def rip(
         self,
@@ -412,14 +412,16 @@ class EngineAdapter:
             )
         return drives
 
-    def scan(self, source: str) -> List[ScannedTitle]:
+    def scan(self, source: str, min_title_length: Optional[int] = None) -> List[ScannedTitle]:
         self.close()
         self._session = self._session_factory(
             on_message=self._engine_message,
             on_progress=self._engine_progress,
         )
         try:
-            titles = self._session.open(source)
+            # The minimum title length is the one setting DiscPilot sends to the engine; the
+            # track selection it makes itself once the scan lands (track_selection.py).
+            titles = self._session.open(source, min_length=min_title_length)
             return [
                 ScannedTitle(
                     number=title.number,

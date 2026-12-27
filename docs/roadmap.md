@@ -463,6 +463,9 @@ Deferred here from the audio-naming work (2026-12-26), each an engine session ov
 - Forced subtitles: when that lone-language selection applies, set the forced flag on the
   subtitles.
 
+  2026-12-26: implemented minimum time override and custom track selection which can
+  override the default MakeMKV settings.
+
 #### Fully custom settings instead of inheriting from MakeMKV
 
 The broader direction behind the per-session overrides above: give DiscPilot its own settings model

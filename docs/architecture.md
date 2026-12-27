@@ -298,6 +298,13 @@ only through supported engine API calls. Do not silently write MakeMKV's
 settings or assume that a setting in the stock GUI is exposed through
 guiserver.
 
+The minimum title length overrides the MakeMKV setting. Other track selection settings
+can use MakeMKV's or custom Discpilot settings for language, codec, channels and stream
+flags. The choices apply when the disc
+is scanned and again when settings are saved. A lone language takes the preferred one's
+place for audio: a title whose audio is all in one language the preferred one is not
+selects that language rather than leaving the rip without audio.
+
 ## Domain model and state
 
 The app should use a small set of explicit models:

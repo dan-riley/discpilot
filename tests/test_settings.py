@@ -11,7 +11,8 @@ from pathlib import Path
 
 from discpilot.classify import SelectionPreferences
 from discpilot.naming import BOTH, FOLDERS, JELLYFIN, KODI, PLEX, SEPARATOR_DOT, SEPARATOR_HYPHEN, SUFFIX
-from discpilot.settings import AppSettings, load_settings, save_settings
+from discpilot.track_selection import TrackSelection
+from discpilot.settings import DEFAULT_MIN_TITLE_LENGTH, AppSettings, load_settings, save_settings
 
 
 class SettingsTests(unittest.TestCase):
@@ -291,6 +292,38 @@ class GroupingSettingTests(unittest.TestCase):
         settings = load_settings(self.path)
         self.assertTrue(settings.group_features)
         self.assertTrue(settings.group_trailers)
+
+
+class TrackSelectionSettingsTests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.path = Path(self._tmp.name) / "settings.json"
+
+    def test_the_defaults_ask_for_the_ten_second_floor_and_the_default_selection(self):
+        self.assertEqual(AppSettings().min_title_length, DEFAULT_MIN_TITLE_LENGTH)
+        # Commentary renaming is on by default, so the commentary tracks ride into the selection.
+        self.assertEqual(AppSettings().track_selection(), TrackSelection(select_commentary=True))
+
+    def test_the_preferred_language_rides_along_into_the_selection(self):
+        selection = AppSettings(preferred_language="English").track_selection()
+        self.assertEqual(selection.preferred_language, "English")
+
+    def test_the_selection_settings_survive_a_round_trip(self):
+        settings = AppSettings(min_title_length=30, audio_language="all", subtitle_selection="none",
+                               core_audio="required", prefer_multichannel=True, prefer_lossless=True,
+                               select_forced_subtitles=True, select_secondary_video=True)
+        save_settings(self.path, settings)
+        self.assertEqual(load_settings(self.path), settings)
+
+    def test_invalid_selection_values_fall_back_to_their_defaults(self):
+        self.path.write_text(json.dumps({"min_title_length": "x", "audio_language": "weird",
+                                         "subtitle_selection": 5, "core_audio": "weird"}), encoding="utf-8")
+        loaded = load_settings(self.path)
+        self.assertEqual(loaded.min_title_length, DEFAULT_MIN_TITLE_LENGTH)
+        self.assertEqual(loaded.audio_language, "default")
+        self.assertEqual(loaded.subtitle_selection, "default")
+        self.assertEqual(loaded.core_audio, "all")
 
 
 if __name__ == "__main__":

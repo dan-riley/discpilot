@@ -9,7 +9,7 @@ wiring."""
 import os
 import unittest
 from unittest import mock
-from typing import List, Tuple
+from typing import List, Optional, Tuple
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -28,8 +28,10 @@ class _FakeAdapter(EngineAdapter):
 
     def __init__(self) -> None:
         super().__init__(on_message=lambda message: None, on_progress=lambda progress: None)
+        self.min_title_length: Optional[int] = None
 
-    def scan(self, source: str) -> List[ScannedTitle]:
+    def scan(self, source: str, min_title_length: Optional[int] = None) -> List[ScannedTitle]:
+        self.min_title_length = min_title_length
         return [
             ScannedTitle(
                 number=0,
@@ -77,8 +79,14 @@ class EngineScanTests(unittest.TestCase):
         self.assertEqual(self.failures, [])
         self.assertEqual(len(self.finished), 1)
 
+    def test_scan_passes_the_minimum_title_length_to_the_adapter(self):
+        self.worker.min_title_length = 20
+        with mock.patch.object(worker_module, "analyze_disc"):
+            self.worker.scan("file:/movies/the-movie")
+        self.assertEqual(self.worker._adapter.min_title_length, 20)
+
     def test_a_failed_scan_reports_the_failure_and_still_finishes(self):
-        self.worker._adapter.scan = lambda source: (_ for _ in ()).throw(RuntimeError("boom"))
+        self.worker._adapter.scan = lambda source, min_title_length=None: (_ for _ in ()).throw(RuntimeError("boom"))
         with mock.patch.object(worker_module, "analyze_disc"):
             self.worker.scan("file:/movies/the-movie")
         self.assertEqual(self.scanned, [])

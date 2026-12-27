@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any, Dict, Optional
 
 from .classify import CUT_PREFERENCES, PLAY_ALL_MODES, SelectionPreferences
+from .track_selection import AUDIO_LANGUAGES, CORE_AUDIO_CHOICES, SUBTITLE_SELECTIONS, TrackSelection
 from .naming import (
     DESCRIPTIVE_NAME,
     AudioNameOptions,
@@ -44,6 +45,11 @@ DEFAULT_OUTPUT_FOLDER = str(Path.home() / "Videos")
 PLAY_ALL_MINUTES_RANGE = (1, 60)
 DEFAULT_PLAY_ALL_MINUTES = 15
 
+# The minimum title length's bounds and default: MakeMKV's GUI tops out at 9999 seconds, and
+# a floor below the real titles' length would hide them from the scan entirely.
+MIN_TITLE_LENGTH_RANGE = (0, 9999)
+DEFAULT_MIN_TITLE_LENGTH = 10
+
 
 @dataclass(frozen=True)
 class AppSettings:
@@ -64,10 +70,15 @@ class AppSettings:
     `track_codec_names` maps the codec the engine reports to the display name an audio track's
     derived name uses; empty means the engine's own text stands. The audio-track naming settings
     are app behaviour the same way: `rename_audio_tracks` gates the derived name on every track,
-    `rename_commentary` gates running the commentary identification at all, the three part toggles
+    `rename_commentary` gates running the commentary identification at all and pre-checking the
+    commentary tracks in the review tree, the three part toggles
     choose what the derived name carries (codec, channels, language), `preferred_language`
     with `language_only_for_non_preferred` decide when the language tag rides along, and
-    `descriptive_audio_name` renames the audio-description track's label.
+    `descriptive_audio_name` renames the audio-description track's label. The track-selection
+    preferences are app behaviour the same way: the minimum title length every scan asks the
+    engine for — the one setting sent to MakeMKV — and the menu choices the review tree's
+    default selection is built from: "default" defers to MakeMKV's own selection, the rest
+    DiscPilot applies itself.
     """
 
     tmdb_api_key: str = ""
@@ -95,6 +106,14 @@ class AppSettings:
     language_only_for_non_preferred: bool = True
     preferred_language: str = ""
     descriptive_audio_name: str = DESCRIPTIVE_NAME
+    min_title_length: int = DEFAULT_MIN_TITLE_LENGTH
+    audio_language: str = "default"
+    subtitle_selection: str = "default"
+    core_audio: str = "all"
+    prefer_multichannel: bool = False
+    prefer_lossless: bool = False
+    select_forced_subtitles: bool = False
+    select_secondary_video: bool = False
     output_folder: str = ""
 
     def selection_preferences(self) -> SelectionPreferences:
@@ -115,6 +134,20 @@ class AppSettings:
             language_only_for_non_preferred=self.language_only_for_non_preferred,
             preferred_language=self.preferred_language,
             descriptive_name=self.descriptive_audio_name,
+        )
+
+    def track_selection(self) -> TrackSelection:
+        """The default track selection the review tree seeds with, from the persisted values."""
+        return TrackSelection(
+            audio_language=self.audio_language,
+            subtitle_selection=self.subtitle_selection,
+            core_audio=self.core_audio,
+            prefer_multichannel=self.prefer_multichannel,
+            prefer_lossless=self.prefer_lossless,
+            select_forced_subtitles=self.select_forced_subtitles,
+            select_secondary_video=self.select_secondary_video,
+            select_commentary=self.rename_commentary,
+            preferred_language=self.preferred_language,
         )
 
     def resolved_style(self) -> NamingStyle:
@@ -150,6 +183,9 @@ def load_settings(path: Path) -> AppSettings:
     separator = raw.get("tag_separator")
     cut = raw.get("cut_preference")
     mode = raw.get("play_all_mode")
+    audio_language = raw.get("audio_language")
+    subtitle_selection = raw.get("subtitle_selection")
+    core_audio = raw.get("core_audio")
     return AppSettings(
         tmdb_api_key=_text(raw.get("tmdb_api_key")),
         naming_style=style if isinstance(style, str) and style in STYLES else JELLYFIN.key,
@@ -171,6 +207,17 @@ def load_settings(path: Path) -> AppSettings:
         preferred_language=_text(raw.get("preferred_language")),
         # An emptied label falls back to the default: the name always has one.
         descriptive_audio_name=_text(raw.get("descriptive_audio_name")) or DESCRIPTIVE_NAME,
+        min_title_length=_seconds(raw.get("min_title_length")),
+        audio_language=(audio_language if isinstance(audio_language, str)
+                        and audio_language in AUDIO_LANGUAGES else "default"),
+        subtitle_selection=(subtitle_selection if isinstance(subtitle_selection, str)
+                            and subtitle_selection in SUBTITLE_SELECTIONS else "default"),
+        core_audio=(core_audio if isinstance(core_audio, str)
+                    and core_audio in CORE_AUDIO_CHOICES else "all"),
+        prefer_multichannel=_checked(raw.get("prefer_multichannel"), default=False),
+        prefer_lossless=_checked(raw.get("prefer_lossless"), default=False),
+        select_forced_subtitles=_checked(raw.get("select_forced_subtitles"), default=False),
+        select_secondary_video=_checked(raw.get("select_secondary_video"), default=False),
         **{knob: _flag(raw.get(knob)) for knob in NAMING_KNOBS},
         output_folder=_text(raw.get("output_folder")),
     )
@@ -202,6 +249,14 @@ def _minutes(value: object) -> int:
     if isinstance(value, int) and not isinstance(value, bool) and low <= value <= high:
         return value
     return DEFAULT_PLAY_ALL_MINUTES
+
+
+def _seconds(value: object) -> int:
+    """A persisted minimum title length: an int within the range when it is one, the default otherwise."""
+    low, high = MIN_TITLE_LENGTH_RANGE
+    if isinstance(value, int) and not isinstance(value, bool) and low <= value <= high:
+        return value
+    return DEFAULT_MIN_TITLE_LENGTH
 
 
 def _codec_map(value: object) -> Dict[str, str]:

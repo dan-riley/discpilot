@@ -2,6 +2,7 @@ import os
 import tempfile
 import unittest
 from dataclasses import replace
+from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -28,6 +29,7 @@ from discpilot.commentary import BASIS_FEATURE_NOTE, BASIS_RELEASE_COMMENTARY, B
 from discpilot.discinfo import TrackFacts
 from discpilot.matcher import CONF_HIGH, SOURCE_DVDIGNORE, SOURCE_THEDISCDB, DiscMatch, MatchCandidate
 from discpilot.naming import propose_names
+from discpilot.settings import AppSettings, save_settings
 from discpilot.ui.main_window import (
     MainWindow,
     _UNIDENTIFIED_ROLE,
@@ -404,6 +406,133 @@ class MainWindowTreeTests(unittest.TestCase):
             window.close()
 
 
+    def test_the_track_seed_ignores_the_engine_and_follows_the_settings(self):
+        # DiscPilot is the source of truth for the track seed: the engine's own selection plays
+        # no part, and the settings' language choices decide what lands checked.
+        app = QApplication.instance() or QApplication([])
+        with tempfile.TemporaryDirectory() as tmp:
+            settings_path = Path(tmp) / "settings.json"
+            save_settings(settings_path, AppSettings(preferred_language="English",
+                                                     audio_language="preferred"))
+            window = MainWindow(auto_scan_drives=False, settings_path=settings_path)
+            try:
+                window._show_titles(
+                    [
+                        ScannedTitle(
+                            number=0,
+                            name="Fake movie",
+                            duration="1:30:00",
+                            size="20 GB",
+                            chapters="8",
+                            source="00502.mpls",
+                            output_name="fake_movie.mkv",
+                            selected=True,
+                            tracks=[
+                                ScannedTrack(
+                                    number=0, kind="Video", name="Main movie", selected=False,
+                                    tree_info="Video: AVC 1080p", label="AVC English", type="Video",
+                                    stream_flags=0, details=(("Type", "Video"),),
+                                ),
+                                ScannedTrack(
+                                    number=1, kind="Audio", name="English", selected=False,
+                                    tree_info="Audio: English, DD 5.1", label="DD English",
+                                    type="Audio", stream_flags=1024, language="English",
+                                    details=(("Type", "Audio"),),
+                                ),
+                                ScannedTrack(
+                                    number=2, kind="Audio", name="German", selected=True,
+                                    tree_info="Audio: German, DD 5.1", label="DD German",
+                                    type="Audio", stream_flags=1024, language="German",
+                                    details=(("Type", "Audio"),),
+                                ),
+                            ],
+                            tree_info="Title 0: Fake movie",
+                        ),
+                    ]
+                )
+                app.processEvents()
+                title_item = window.title_tree.topLevelItem(0)
+                self.assertIsNotNone(title_item)
+                # The engine left the English track unselected and the German one selected; the
+                # settings' preferred-language choice decides instead.
+                self.assertEqual(title_item.child(1).checkState(0), Qt.CheckState.Checked)
+                self.assertEqual(title_item.child(2).checkState(0), Qt.CheckState.Unchecked)
+            finally:
+                window._thread.quit()
+                self.assertTrue(window._thread.wait(2000))
+                window._allow_close = True
+                window.close()
+
+    def test_saving_settings_reseeds_the_checks_leaving_hand_toggled_rows_alone(self):
+        # The Selection tab's choices re-apply when the settings are saved: a row the user
+        # toggled by hand stands as they left it; every other row takes the new seed — including
+        # a switch back to MakeMKV's own selection.
+        app = QApplication.instance() or QApplication([])
+        with tempfile.TemporaryDirectory() as tmp:
+            settings_path = Path(tmp) / "settings.json"
+            save_settings(settings_path, AppSettings())
+            window = MainWindow(auto_scan_drives=False, settings_path=settings_path)
+            try:
+                window._show_titles(
+                    [
+                        ScannedTitle(
+                            number=0,
+                            name="Fake movie",
+                            duration="1:30:00",
+                            size="20 GB",
+                            chapters="8",
+                            source="00502.mpls",
+                            output_name="fake_movie.mkv",
+                            selected=True,
+                            tracks=[
+                                ScannedTrack(
+                                    number=0, kind="Video", name="Main movie", selected=False,
+                                    tree_info="Video: AVC 1080p", label="AVC English", type="Video",
+                                    stream_flags=0, details=(("Type", "Video"),),
+                                ),
+                                ScannedTrack(
+                                    number=1, kind="Audio", name="English", selected=False,
+                                    tree_info="Audio: English, DD 5.1", label="DD English",
+                                    type="Audio", stream_flags=0, language="English",
+                                    details=(("Type", "Audio"),),
+                                ),
+                                ScannedTrack(
+                                    number=2, kind="Audio", name="German", selected=True,
+                                    tree_info="Audio: German, DD 5.1", label="DD German",
+                                    type="Audio", stream_flags=0, language="German",
+                                    details=(("Type", "Audio"),),
+                                ),
+                            ],
+                            tree_info="Title 0: Fake movie",
+                        ),
+                    ]
+                )
+                app.processEvents()
+                title_item = window.title_tree.topLevelItem(0)
+                self.assertIsNotNone(title_item)
+                # The default settings defer to MakeMKV: the engine-selected German track is in,
+                # the unselected English one is out.
+                self.assertEqual(title_item.child(1).checkState(0), Qt.CheckState.Unchecked)
+                self.assertEqual(title_item.child(2).checkState(0), Qt.CheckState.Checked)
+                # The user unchecks the German row by hand.
+                title_item.child(2).setCheckState(0, Qt.CheckState.Unchecked)
+                # Saving settings that take every language re-seeds the untouched English row in;
+                # the hand-toggled German row stands.
+                window._apply_settings(AppSettings(audio_language="all"))
+                self.assertEqual(title_item.child(1).checkState(0), Qt.CheckState.Checked)
+                self.assertEqual(title_item.child(2).checkState(0), Qt.CheckState.Unchecked)
+                # Switching back to MakeMKV's default works on save too: the English row — untouched
+                # since the last re-seed — follows the engine's selection again, and the German row
+                # still stands at the user's uncheck.
+                window._apply_settings(AppSettings())
+                self.assertEqual(title_item.child(1).checkState(0), Qt.CheckState.Unchecked)
+                self.assertEqual(title_item.child(2).checkState(0), Qt.CheckState.Unchecked)
+            finally:
+                window._thread.quit()
+                self.assertTrue(window._thread.wait(2000))
+                window._allow_close = True
+                window.close()
+
     def test_selection_count_tally_follows_the_title_checks(self):
         # The action row's tally counts the checked titles as the checks move: what the rip would take.
         app = QApplication.instance() or QApplication([])
@@ -747,7 +876,7 @@ class MainWindowTreeTests(unittest.TestCase):
     def test_the_pane_keeps_the_commentary_text_while_the_track_carries_the_label(self):
         # The identified commentary track carries the catalog's label as its Name in the tree; the
         # pane keeps the release's entry text without the track number. The main feature takes no
-        # indicator and no selection defaults — its tracks stand as the engine left them.
+        # indicator and no selection defaults — its tracks stand under DiscPilot's defaults.
         app = QApplication.instance() or QApplication([])
         window = MainWindow(auto_scan_drives=False)
         try:
@@ -840,7 +969,7 @@ class MainWindowTreeTests(unittest.TestCase):
             self.assertIsNotNone(track_item)
             self.assertEqual(track_item.text(1), "Commentary by director Casey Mercer")
             # The engine's name stays the comparison baseline and the tooltip, and the track keeps
-            # the engine's check: a feature takes no selection defaults.
+            # its check: a feature takes no selection defaults.
             self.assertEqual(track_item.data(0, Qt.ItemDataRole.UserRole + 4), "Stereo")
             self.assertEqual(track_item.toolTip(1), "Stereo")
             self.assertEqual(track_item.checkState(0), Qt.CheckState.Checked)
@@ -1506,7 +1635,7 @@ class MainWindowTreeTests(unittest.TestCase):
             self.assertEqual(first_subtitle.text(1), "English")
             self.assertEqual(last_subtitle.text(1), "Text Commentary by Casey Mercer")
             # The engine's name stays the baseline and the tooltip, and the check stands: the
-            # other subtitles are real subtitles and the rip keeps them as the engine left them.
+            # other subtitles are real subtitles and the rip keeps them as the seed left them.
             self.assertEqual(last_subtitle.data(0, Qt.ItemDataRole.UserRole + 4), "English")
             self.assertEqual(last_subtitle.toolTip(1), "English")
             self.assertEqual(last_subtitle.checkState(0), Qt.CheckState.Checked)

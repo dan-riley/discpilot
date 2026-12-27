@@ -90,10 +90,11 @@ class FakeSession:
             _FakeDriveInfo(1, "Empty drive", 0, False),
         ]
 
-    def open(self, source):
+    def open(self, source, min_length=None):
         if source == "fail":
             raise ValueError("scan failed")
         self.source = source
+        self.open_min_length = min_length
         if getattr(self, "tracks", None) is not None:
             title = FakeTitle(**self.title_kwargs)
             title.tracks = self.tracks
@@ -163,6 +164,14 @@ class EngineAdapterTests(unittest.TestCase):
         self.assertEqual(len(self.sessions), 2)
         self.assertTrue(self.sessions[0].closed)
         self.assertFalse(self.sessions[1].closed)
+
+    def test_scan_sends_the_minimum_title_length_to_the_engine(self):
+        self.adapter.scan("disc:0", 20)
+        self.assertEqual(self.sessions[0].open_min_length, 20)
+
+    def test_scan_sends_no_minimum_length_when_none_is_given(self):
+        self.adapter.scan("disc:0")
+        self.assertIsNone(self.sessions[0].open_min_length)
 
     def test_scan_normalizes_title_without_exposing_engine_object(self):
         titles = self.adapter.scan("disc:0")
