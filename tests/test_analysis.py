@@ -38,6 +38,7 @@ from discpilot.commentary import BASIS_SHAPE, CommentaryIdentification
 from discpilot.discinfo import TrackFacts
 from discpilot.engine.adapter import ScannedTitle, ScannedTrack
 from discpilot.matcher import CONF_HIGH, CONF_MEDIUM, SOURCE_DVDIGNORE, SOURCE_THEDISCDB, MatchSelection
+from discpilot.sheet import ForcedSheet, SheetError
 
 
 # -- scan builders -------------------------------------------------------------------------------
@@ -533,6 +534,98 @@ def _discdb_row(index, description):
         season=None,
         episode=None,
     )
+
+
+# -- the forced-subtitles sheet ---------------------------------------------------------------------
+
+SHEET_CSV = (
+    "Type,Region,Title,TimeStamp,Description,Separate/Hardcoded/Forced,Track#,Main Title Stream/Playlist,IMDB\n"
+    "Movie,US,The Movie (2019),,1st English track has forced subs,Forced,2,,,\n"
+    "Movie,US,The Film (2020),,1st English track has forced subs,Forced,2,,,\n"
+    "Movie,US,The Film (1994),,older era,Forced,9,,,\n"
+    "Movie,UK,The Film (2020),,uk forced track,Separate,4,,,\n"
+)
+
+
+class SheetHintTests(unittest.TestCase):
+    """The forced-subtitles sheet through the pipeline: the rows ride the matched
+    title's assessment under the name the title answers to, the lookups gate on the work's year,
+    and a sheet that cannot be fetched degrades the analysis like any other source."""
+
+    def _run(self, titles=None, **kwargs):
+        messages: List[str] = []
+        analysis = analyze_disc("disc:0", titles if titles is not None else _titles(), on_message=messages.append, **kwargs)
+        return analysis, messages
+
+    def test_the_scan_named_title_carries_the_sheet_rows(self):
+        # The catalog is unreachable: every title is looked up under its own scanned name.
+        catalog = _FakeCatalog(search_error=CatalogUnavailable("site down"))
+        sheet = ForcedSheet(fetch=lambda: SHEET_CSV)
+        analysis, messages = self._run(catalog=catalog, thediscdb=_FakeDiscDb(), sheet=sheet)
+
+        self.assertEqual([row.title for row in analysis.assessments[0].sheet_rows], ["The Movie (2019)"])
+        self.assertEqual(analysis.assessments[1].sheet_rows, ())
+        self.assertTrue(any("forced-subtitles sheet: 'The Movie'" in message for message in messages))
+
+    def test_the_work_title_is_the_lookup_name_and_the_year_gates(self):
+        # The DiscDB layer does not pair, so the work names from the film page; the main feature
+        # answers under the work's title, the 1994 row of the same title drops under the work's
+        # year, and the UK row trails the US one.
+        catalog = _FakeCatalog(
+            search_results=(SearchResult(title="The Film", url="", film_id=1, year=2020, disc_format="Blu-ray"),),
+            films={1: _film_page(title="The Film", year=2020)},
+        )
+        sheet = ForcedSheet(fetch=lambda: SHEET_CSV)
+        analysis, messages = self._run(catalog=catalog, thediscdb=_FakeDiscDb(), sheet=sheet)
+
+        rows = analysis.assessments[0].sheet_rows
+        self.assertEqual([row.region for row in rows], ["US", "UK"])
+        self.assertEqual([row.classification for row in rows], ["Forced", "Separate"])
+        self.assertEqual(analysis.assessments[1].sheet_rows, ())
+        self.assertTrue(any("forced-subtitles sheet: 'The Film'" in message for message in messages))
+
+    def test_an_unpaired_main_feature_still_answers_under_the_work_title(self):
+        # The shape Letters from Iwo Jima surfaced: the page lists no main-feature row, so the main
+        # feature pairs with nothing and answers under its disc wording ("MAIN FEATURE"), which the
+        # sheet never carries. The sheet is keyed by the movie, so the main feature is looked up
+        # under the work's title instead — the trailer still pairs and stays named.
+        page = FilmComparison(
+            title="The Movie", year=2019, format="Blu-ray", film_id=1, imdb_id="tt0000001",
+            releases=(Release(
+                name="Blu-ray ALL America - Test",
+                discs=(Disc(number=1, format="Blu-ray", is_film=True, title="",
+                            features=(Feature(title="Theatrical Trailer", runtime_seconds=137),)),),
+            ),),
+        )
+        catalog = _FakeCatalog(
+            search_results=(SearchResult(title="The Movie", url="", film_id=1, year=2019, disc_format="Blu-ray"),),
+            films={1: page},
+        )
+        sheet = ForcedSheet(fetch=lambda: SHEET_CSV)
+        titles = [_scanned_title(0, "MAIN FEATURE", 7200), _scanned_title(1, "Theatrical Trailer", 137)]
+        analysis, messages = self._run(titles=titles, catalog=catalog, thediscdb=_FakeDiscDb(), sheet=sheet)
+
+        self.assertEqual(analysis.assessments[0].classification, MAIN_FEATURE)
+        self.assertEqual([row.title for row in analysis.assessments[0].sheet_rows], ["The Movie (2019)"])
+        self.assertEqual(analysis.assessments[1].sheet_rows, ())
+        self.assertTrue(any("forced-subtitles sheet: 'The Movie'" in message for message in messages))
+
+    def test_without_a_sheet_the_assessments_stand_plain(self):
+        analysis, messages = self._run(catalog=_FakeCatalog(), thediscdb=_FakeDiscDb())
+        self.assertTrue(all(assessment.sheet_rows == () for assessment in analysis.assessments))
+        self.assertFalse(any("forced-subtitles sheet" in message for message in messages))
+
+    def test_a_sheet_that_cannot_be_fetched_degrades_the_analysis(self):
+        def boom():
+            raise SheetError("the forced-subtitles sheet could not be fetched: ConnectError")
+
+        catalog = _FakeCatalog(search_error=CatalogUnavailable("site down"))
+        analysis, messages = self._run(catalog=catalog, thediscdb=_FakeDiscDb(), sheet=ForcedSheet(fetch=boom))
+
+        self.assertTrue(any("continuing without sheet hints" in message for message in messages))
+        self.assertTrue(all(assessment.sheet_rows == () for assessment in analysis.assessments))
+        # The analysis still stands: the scan alone classifies.
+        self.assertEqual(analysis.assessments[0].classification, MAIN_FEATURE)
 
 
 if __name__ == "__main__":

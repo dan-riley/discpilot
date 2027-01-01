@@ -1,7 +1,7 @@
 import os
 import tempfile
 import unittest
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, FrozenSet, List, Optional, Tuple
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -27,6 +27,7 @@ class _FakeAdapter(EngineAdapter):
         title_names: Optional[Dict[int, str]] = None,
         track_names: Optional[Dict[Tuple[int, int], str]] = None,
         output_names: Optional[Dict[int, str]] = None,
+        track_flags: Optional[Dict[Tuple[int, int], FrozenSet[str]]] = None,
     ):
         self.rip_args = (
             title_numbers,
@@ -35,6 +36,7 @@ class _FakeAdapter(EngineAdapter):
             title_names,
             track_names,
             output_names,
+            track_flags,
         )
         return []
 
@@ -55,8 +57,9 @@ class _RecordingAdapter(EngineAdapter):
         title_names: Optional[Dict[int, str]] = None,
         track_names: Optional[Dict[Tuple[int, int], str]] = None,
         output_names: Optional[Dict[int, str]] = None,
+        track_flags: Optional[Dict[Tuple[int, int], FrozenSet[str]]] = None,
     ):
-        self.calls.append((title_numbers, output_folder, title_names, output_names))
+        self.calls.append((title_numbers, output_folder, title_names, output_names, track_flags))
         if output_folder == self._fail_folder:
             raise RuntimeError("save failed")
         return [output_folder + "/" + name for name in (output_names or {}).values()]
@@ -93,6 +96,7 @@ class WorkerRipRequestTests(unittest.TestCase):
                 {2: "Renamed title"},
                 {(2, 1): "Alternate audio"},
                 {2: "Renamed title.mkv"},
+                {},
             ),
         )
 
@@ -117,14 +121,36 @@ class WorkerRipRequestTests(unittest.TestCase):
         self.assertEqual(
             adapter.calls,
             [
-                ([0], "/tmp/rips/The Movie", {0: "The Movie"}, {0: "The Movie.mkv"}),
+                ([0], "/tmp/rips/The Movie", {0: "The Movie"}, {0: "The Movie.mkv"}, {}),
                 (
                     [1],
                     os.path.join("/tmp/rips", "The Movie", "Trailers"),
                     {1: "Trailer"},
                     {1: "Trailer.mkv"},
+                    {},
                 ),
             ],
+        )
+
+    def test_track_flags_travel_with_their_group(self):
+        worker = EngineWorker()
+        adapter = _RecordingAdapter()
+        worker._adapter = adapter
+        worker.rip(
+            RipRequest(
+                title_numbers=[0, 1],
+                output_folder="/tmp/rips",
+                track_selections={},
+                title_names={},
+                track_names={},
+                output_names={0: "The Movie.mkv", 1: "Trailer.mkv"},
+                title_folders={0: "The Movie", 1: os.path.join("The Movie", "Trailers")},
+                track_flags={(0, 2): frozenset({"forced"}), (1, 1): frozenset({"default"})},
+            )
+        )
+        self.assertEqual(
+            [call[4] for call in adapter.calls],
+            [{(0, 2): frozenset({"forced"})}, {(1, 1): frozenset({"default"})}],
         )
 
     def test_a_title_without_a_folder_rips_into_the_output_folder(self):

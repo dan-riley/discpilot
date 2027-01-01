@@ -30,6 +30,7 @@ from discpilot.discinfo import TrackFacts
 from discpilot.matcher import CONF_HIGH, SOURCE_DVDIGNORE, SOURCE_THEDISCDB, DiscMatch, MatchCandidate
 from discpilot.naming import propose_names
 from discpilot.settings import AppSettings, save_settings
+from discpilot.sheet import SheetRow
 from discpilot.ui.main_window import (
     MainWindow,
     _UNIDENTIFIED_ROLE,
@@ -40,7 +41,7 @@ from discpilot.ui.main_window import (
     _with_release_audio,
 )
 from discpilot.ui.theme import verdict_tint
-from builders import details_pairs, details_tooltips, make_disc, make_title
+from builders import details_pairs, details_tooltips, flag_checks, make_disc, make_title
 
 
 class _RipRequestCapture(QObject):
@@ -271,6 +272,7 @@ class MainWindowTreeTests(unittest.TestCase):
                     {4: "Edited title"},
                     {(4, 1): "Renamed audio", (4, 2): "DTS core renamed"},
                     {4: "Edited title.mkv"},
+                    {},
                     {},
                 ),
             )
@@ -1060,7 +1062,7 @@ class MainWindowTreeTests(unittest.TestCase):
             self.assertFalse(title_item.icon(0).isNull())
             self.assertIn("2 English audio tracks", title_item.toolTip(0))
             first, second = title_item.child(1), title_item.child(2)
-            self.assertEqual(first.text(1), "DD stereo")
+            self.assertEqual(first.text(1), "DD Stereo")
             self.assertEqual(second.text(1), "Commentary by Casey Mercer")
             self.assertEqual(first.checkState(0), Qt.CheckState.Checked)
             self.assertEqual(second.checkState(0), Qt.CheckState.Checked)
@@ -1126,7 +1128,7 @@ class MainWindowTreeTests(unittest.TestCase):
             self.assertEqual(rows[0].checkState(0), Qt.CheckState.Checked)
             self.assertEqual(rows[1].checkState(0), Qt.CheckState.Unchecked)
             self.assertEqual(rows[2].checkState(0), Qt.CheckState.Unchecked)
-            self.assertEqual([row.text(1) for row in rows], ["DD stereo", "DD stereo", "DD stereo"])
+            self.assertEqual([row.text(1) for row in rows], ["DD Stereo", "DD Stereo", "DD Stereo"])
         finally:
             window._thread.quit()
             self.assertTrue(window._thread.wait(2000))
@@ -1282,7 +1284,7 @@ class MainWindowTreeTests(unittest.TestCase):
                 ),
             )
             self.assertEqual(item.child(1).text(1), "DTS-HD MA 5.1")
-            self.assertEqual(item.child(2).text(1), "DD stereo")
+            self.assertEqual(item.child(2).text(1), "DD Stereo")
         finally:
             window._thread.quit()
             self.assertTrue(window._thread.wait(2000))
@@ -1302,7 +1304,7 @@ class MainWindowTreeTests(unittest.TestCase):
                 (TrackFacts(number=1, kind="Audio", language="English", codec="DD", channels=2,
                             channel_layout="stereo"),),
             )
-            self.assertEqual(item.child(1).text(1), "Dolby Digital stereo")
+            self.assertEqual(item.child(1).text(1), "Dolby Digital Stereo")
         finally:
             window._thread.quit()
             self.assertTrue(window._thread.wait(2000))
@@ -1515,8 +1517,8 @@ class MainWindowTreeTests(unittest.TestCase):
                                channel_layout="stereo"),
                 ),
             )
-            self.assertEqual(item.child(1).text(1), "DD stereo")
-            self.assertEqual(item.child(2).text(1), "DD stereo (Japanese)")
+            self.assertEqual(item.child(1).text(1), "DD Stereo")
+            self.assertEqual(item.child(2).text(1), "DD Stereo (Japanese)")
         finally:
             window._thread.quit()
             self.assertTrue(window._thread.wait(2000))
@@ -1535,14 +1537,14 @@ class MainWindowTreeTests(unittest.TestCase):
                 (TrackFacts(number=1, kind="Audio", language="English", codec="DD", channels=2,
                             channel_layout="stereo"),),
             )
-            self.assertEqual(item.child(1).text(1), "DD stereo")
+            self.assertEqual(item.child(1).text(1), "DD Stereo")
             item.child(1).setText(1, "My own name")
             window._settings = replace(window._settings, audio_name_channels=False)
             window._reapply_track_names()
             app.processEvents()
             # The hand edit stands; the row's seeded name is what a re-apply would have written.
             self.assertEqual(item.child(1).text(1), "My own name")
-            item.child(1).setText(1, "DD stereo")
+            item.child(1).setText(1, "DD Stereo")
             window._reapply_track_names()
             app.processEvents()
             self.assertEqual(item.child(1).text(1), "DD")
@@ -1851,9 +1853,11 @@ class CheckStateColorTests(unittest.TestCase):
             window._allow_close = True
             window.close()
 
-    def test_expanding_a_title_expands_the_tracks_beneath_it(self):
-        # Expanding a title also opens the second level: a track carrying a derived stream (a DTS
-        # core under its DTS-HD track) shows without a second click on the track.
+    def test_expanding_a_title_expands_the_audio_tracks_and_leaves_subtitles_alone(self):
+        # Expanding a title also opens the second level for audio: a track carrying a derived stream
+        # (a DTS core under its DTS-HD track) shows without a second click on the track. Subtitle
+        # rows stay collapsed — their derived forced variants would clutter the tree — but the child
+        # is still there and still checked, so a collapsed row rides the rip.
         app = QApplication.instance() or QApplication([])
         window = MainWindow(auto_scan_drives=False)
         try:
@@ -1904,6 +1908,29 @@ class CheckStateColorTests(unittest.TestCase):
                                 parent=1,
                                 details=(("Type", "Audio"),),
                             ),
+                            ScannedTrack(
+                                number=3,
+                                kind="Subtitles",
+                                name="English",
+                                selected=True,
+                                tree_info="Subtitles: English PGS",
+                                label="PGS English",
+                                type="Subtitles",
+                                stream_flags=0,
+                                details=(("Type", "Subtitles"),),
+                            ),
+                            ScannedTrack(
+                                number=4,
+                                kind="Subtitles",
+                                name="English",
+                                selected=True,
+                                tree_info="Subtitles: English PGS forced",
+                                label="PGS English",
+                                type="Subtitles (Forced)",
+                                stream_flags=6144,
+                                parent=3,
+                                details=(("Type", "Subtitles"), ("Flags", "Forced")),
+                            ),
                         ],
                         tree_info="Title 1: Second title",
                     )
@@ -1914,13 +1941,21 @@ class CheckStateColorTests(unittest.TestCase):
             self.assertIsNotNone(title)
             dts_track = title.child(1)
             core = dts_track.child(0)
+            # The DTS core nests under the audio row, so the subtitle is the third direct child.
+            subtitle = title.child(2)
+            forced = subtitle.child(0)
             self.assertFalse(title.isExpanded())
             self.assertFalse(dts_track.isExpanded())
             title.setExpanded(True)
             app.processEvents()
-            # The title's expand carried the track with it, and the core shows without a click.
+            # The title's expand carried the audio track with it, and the core shows without a click.
             self.assertTrue(dts_track.isExpanded())
             self.assertTrue(window.title_tree.visualItemRect(core).isValid())
+            # The subtitle row stayed collapsed: the forced variant is hidden and its row does not
+            # expand on its own, yet the child exists and stays checked.
+            self.assertFalse(subtitle.isExpanded())
+            self.assertFalse(window.title_tree.visualItemRect(forced).isValid())
+            self.assertEqual(forced.checkState(0), Qt.CheckState.Checked)
             # Collapsing the title hides the second level again; re-expanding brings it back.
             title.setExpanded(False)
             app.processEvents()
@@ -2214,6 +2249,831 @@ def _analysis_for():
     assessments = classify_disc(facts, None)
     naming = propose_names(facts, assessments, DEFAULT_STYLE)
     return DiscAnalysis(facts=facts, match=None, assessments=assessments, naming=naming)
+
+
+class TrackFlagPaneTests(unittest.TestCase):
+    """The pane's MKV flags row: Default/Forced checkboxes over the selected track's flags, the
+    edits they record riding the rip request, and a fresh scan dropping them."""
+
+    def _track(self, number, kind, mkv_flags=()):
+        return ScannedTrack(
+            number=number, kind=kind, name="Name", selected=True,
+            tree_info="{}: Name".format(kind), label=kind, type=kind,
+            stream_flags=0, mkv_flags=frozenset(mkv_flags),
+            details=(("Type", kind),),
+        )
+
+    def _show(self, window, app):
+        window._show_titles(
+            [
+                ScannedTitle(
+                    number=0,
+                    name="Fake movie",
+                    duration="1:30:00",
+                    size="20 GB",
+                    chapters="8",
+                    source="00502.mpls",
+                    output_name="fake_movie.mkv",
+                    selected=True,
+                    tracks=[
+                        self._track(0, "Video"),
+                        self._track(1, "Audio", ("default",)),
+                        self._track(2, "Subtitles"),
+                    ],
+                    tree_info="Title 0: Fake movie",
+                ),
+            ]
+        )
+        app.processEvents()
+        title = window.title_tree.topLevelItem(0)
+        self.assertIsNotNone(title)
+        return title
+
+    def _boxes(self, window):
+        return [(box.text(), box.isChecked()) for box in flag_checks(window)]
+
+    def test_the_pane_offers_the_boxes_over_the_scans_flags(self):
+        app = QApplication.instance() or QApplication([])
+        window = MainWindow(auto_scan_drives=False)
+        try:
+            window.show()
+            title = self._show(window, app)
+            # A title row carries no flags row.
+            window.title_tree.setCurrentItem(title)
+            app.processEvents()
+            self.assertEqual(self._boxes(window), [])
+            # The audio track stands at the scan's own flags: Default checked, Forced not.
+            window.title_tree.setCurrentItem(title.child(1))
+            app.processEvents()
+            self.assertEqual(self._boxes(window), [("Default", True), ("Forced", False)])
+            # A track the scan reported no flags for still offers the row, both boxes unchecked.
+            window.title_tree.setCurrentItem(title.child(2))
+            app.processEvents()
+            self.assertEqual(self._boxes(window), [("Default", False), ("Forced", False)])
+        finally:
+            window._thread.quit()
+            self.assertTrue(window._thread.wait(2000))
+            window._allow_close = True
+            window.close()
+
+    def test_a_toggled_box_records_the_edit_and_the_rip_carries_it(self):
+        # Checking Forced on a track the scan flagged default stands the pair at both names: the
+        # edit starts from the scan's flags and the rip writes the result.
+        app = QApplication.instance() or QApplication([])
+        window = MainWindow(auto_scan_drives=False)
+        try:
+            window.show()
+            title = self._show(window, app)
+            window.title_tree.setCurrentItem(title.child(1))
+            app.processEvents()
+            flag_checks(window)[1].setChecked(True)
+            app.processEvents()
+            selections, title_names, track_names, output_names, folders, flags = window._rip_edits([0])
+            # Only the edited track enters the map; the rest keep the engine's flags.
+            self.assertEqual(flags, {(0, 1): frozenset({"default", "forced"})})
+            # The pane stands at the edit when the row is selected again.
+            window.title_tree.setCurrentItem(title)
+            window.title_tree.setCurrentItem(title.child(1))
+            app.processEvents()
+            self.assertEqual(self._boxes(window), [("Default", True), ("Forced", True)])
+            # The rip request carries the same map.
+            window.rip_requested.disconnect(window._worker.rip)
+            capture = _RipRequestCapture()
+            window.rip_requested.connect(capture.receive, Qt.ConnectionType.DirectConnection)
+            window.output_edit.setText(tempfile.gettempdir())
+            window._rip()
+            self.assertEqual(capture.request.title_numbers, [0])
+            self.assertEqual(capture.request.track_flags, {(0, 1): frozenset({"default", "forced"})})
+        finally:
+            window._thread.quit()
+            self.assertTrue(window._thread.wait(2000))
+            window._allow_close = True
+            window.close()
+
+    def test_unchecking_a_scanned_flag_clears_it_in_the_rip(self):
+        app = QApplication.instance() or QApplication([])
+        window = MainWindow(auto_scan_drives=False)
+        try:
+            window.show()
+            title = self._show(window, app)
+            window.title_tree.setCurrentItem(title.child(1))
+            app.processEvents()
+            flag_checks(window)[0].setChecked(False)
+            app.processEvents()
+            _, _, _, _, _, flags = window._rip_edits([0])
+            # The empty set is an edit of its own: the rip clears the scan's flag.
+            self.assertEqual(flags, {(0, 1): frozenset()})
+        finally:
+            window._thread.quit()
+            self.assertTrue(window._thread.wait(2000))
+            window._allow_close = True
+            window.close()
+
+    def test_a_fresh_scan_drops_the_flag_edits(self):
+        app = QApplication.instance() or QApplication([])
+        window = MainWindow(auto_scan_drives=False)
+        try:
+            window.show()
+            title = self._show(window, app)
+            window.title_tree.setCurrentItem(title.child(1))
+            app.processEvents()
+            flag_checks(window)[1].setChecked(True)
+            app.processEvents()
+            self.assertEqual(window._track_flag_edits, {(0, 1): {"default", "forced"}})
+            # A rescan rebuilds the rows; the boxes stand at the scan's flags again.
+            self._show(window, app)
+            window.title_tree.setCurrentItem(window.title_tree.topLevelItem(0).child(1))
+            app.processEvents()
+            self.assertEqual(window._track_flag_edits, {})
+            self.assertEqual(self._boxes(window), [("Default", True), ("Forced", False)])
+        finally:
+            window._thread.quit()
+            self.assertTrue(window._thread.wait(2000))
+            window._allow_close = True
+            window.close()
+
+
+class AutoForcedFlagTests(unittest.TestCase):
+    """The lone-language rule's MKV flags in the pane and the rip: a lone-foreign title's stand-in
+    audio and preferred-language main subtitles stand default, the main subtitles stand forced too,
+    without any edit; an edit overrides it, and a settings change moves it."""
+
+    def _track(self, number, kind, language="", mkv_flags=(), stream_flags=0, parent=None):
+        return ScannedTrack(
+            number=number, kind=kind, name="Name", selected=True,
+            tree_info="{}: Name".format(kind), label=kind, type=kind,
+            stream_flags=stream_flags, language=language, parent=parent,
+            mkv_flags=frozenset(mkv_flags), details=(("Type", kind),),
+        )
+
+    def _show(self, window, app, sub_mkv_flags=()):
+        # A lone-foreign title: Japanese audio, an English main subtitle, and the embedded
+        # forced variant nested under it.
+        window._show_titles(
+            [
+                ScannedTitle(
+                    number=0,
+                    name="Fake movie",
+                    duration="1:30:00",
+                    size="20 GB",
+                    chapters="8",
+                    source="00502.mpls",
+                    output_name="fake_movie.mkv",
+                    selected=True,
+                    tracks=[
+                        self._track(0, "Video"),
+                        self._track(1, "Audio", language="Japanese"),
+                        self._track(2, "Subtitles", language="English", mkv_flags=sub_mkv_flags),
+                        self._track(3, "Subtitles", language="English",
+                                    stream_flags=2048 | 4096, parent=2),
+                    ],
+                    tree_info="Title 0: Fake movie",
+                ),
+            ]
+        )
+        app.processEvents()
+        title = window.title_tree.topLevelItem(0)
+        self.assertIsNotNone(title)
+        return title
+
+    def _window(self):
+        window = MainWindow(auto_scan_drives=False)
+        window._settings = replace(
+            window._settings, audio_language="preferred", subtitle_selection="preferred",
+            preferred_language="English",
+        )
+        return window
+
+    def _boxes(self, window):
+        return [(box.text(), box.isChecked()) for box in flag_checks(window)]
+
+    def test_the_pane_shows_the_flags_the_rule_sets(self):
+        app = QApplication.instance() or QApplication([])
+        window = self._window()
+        try:
+            window.show()
+            title = self._show(window, app)
+            # The English main stands Default and Forced over the lone Japanese audio; the audio
+            # row stands Default — the rule's stand-in — and the embedded variant (usually empty,
+            # never flagged) stands as the scan made it.
+            window.title_tree.setCurrentItem(title.child(2))
+            app.processEvents()
+            self.assertEqual(self._boxes(window), [("Default", True), ("Forced", True)])
+            window.title_tree.setCurrentItem(title.child(1))
+            app.processEvents()
+            self.assertEqual(self._boxes(window), [("Default", True), ("Forced", False)])
+            window.title_tree.setCurrentItem(title.child(2).child(0))
+            app.processEvents()
+            self.assertEqual(self._boxes(window), [("Default", False), ("Forced", False)])
+        finally:
+            window._thread.quit()
+            self.assertTrue(window._thread.wait(2000))
+            window._allow_close = True
+            window.close()
+
+    def test_the_rip_carries_the_rule_flags_without_an_edit(self):
+        app = QApplication.instance() or QApplication([])
+        window = self._window()
+        try:
+            window.show()
+            self._show(window, app)
+            _, _, _, _, _, flags = window._rip_edits([0])
+            # The rule's tracks ride without an edit; the rest keep the engine's flags.
+            self.assertEqual(
+                flags,
+                {(0, 1): frozenset({"default"}), (0, 2): frozenset({"default", "forced"})},
+            )
+            # The rip request carries the same map.
+            window.rip_requested.disconnect(window._worker.rip)
+            capture = _RipRequestCapture()
+            window.rip_requested.connect(capture.receive, Qt.ConnectionType.DirectConnection)
+            window.output_edit.setText(tempfile.gettempdir())
+            window._rip()
+            self.assertEqual(
+                capture.request.track_flags,
+                {(0, 1): frozenset({"default"}), (0, 2): frozenset({"default", "forced"})},
+            )
+        finally:
+            window._thread.quit()
+            self.assertTrue(window._thread.wait(2000))
+            window._allow_close = True
+            window.close()
+
+    def test_the_scans_flags_ride_with_the_forced_one(self):
+        # The flag map replaces the whole set: the main subtitle the engine already flagged default
+        # carries both names in the rip, the stand-in audio rides the rule's default, and the pane
+        # stands at both.
+        app = QApplication.instance() or QApplication([])
+        window = self._window()
+        try:
+            window.show()
+            title = self._show(window, app, sub_mkv_flags=("default",))
+            window.title_tree.setCurrentItem(title.child(2))
+            app.processEvents()
+            self.assertEqual(self._boxes(window), [("Default", True), ("Forced", True)])
+            _, _, _, _, _, flags = window._rip_edits([0])
+            self.assertEqual(
+                flags,
+                {(0, 1): frozenset({"default"}), (0, 2): frozenset({"default", "forced"})},
+            )
+        finally:
+            window._thread.quit()
+            self.assertTrue(window._thread.wait(2000))
+            window._allow_close = True
+            window.close()
+
+    def test_an_edit_stands_over_the_forced_flag(self):
+        app = QApplication.instance() or QApplication([])
+        window = self._window()
+        try:
+            window.show()
+            title = self._show(window, app)
+            window.title_tree.setCurrentItem(title.child(2))
+            app.processEvents()
+            # The rule stands Default and Forced; unchecking Forced drops the rule's forced flag,
+            # the edit standing at the rule's default while the stand-in audio rides default too.
+            flag_checks(window)[1].setChecked(False)
+            app.processEvents()
+            self.assertEqual(window._track_flag_edits, {(0, 2): {"default"}})
+            _, _, _, _, _, flags = window._rip_edits([0])
+            self.assertEqual(
+                flags,
+                {(0, 1): frozenset({"default"}), (0, 2): frozenset({"default"})},
+            )
+            # Unchecking Default too empties the edit: it replaced the whole set, the audio still
+            # riding the rule's default.
+            flag_checks(window)[0].setChecked(False)
+            app.processEvents()
+            _, _, _, _, _, flags = window._rip_edits([0])
+            self.assertEqual(
+                flags,
+                {(0, 1): frozenset({"default"}), (0, 2): frozenset()},
+            )
+        finally:
+            window._thread.quit()
+            self.assertTrue(window._thread.wait(2000))
+            window._allow_close = True
+            window.close()
+
+    def test_a_settings_change_moves_the_forced_flag(self):
+        app = QApplication.instance() or QApplication([])
+        window = self._window()
+        try:
+            window.show()
+            title = self._show(window, app)
+            window.title_tree.setCurrentItem(title.child(2))
+            app.processEvents()
+            self.assertEqual(self._boxes(window), [("Default", True), ("Forced", True)])
+            # The rule stops firing under "all" audio: the pane's boxes drop at once, without a
+            # reselection — no check moved, so no itemChanged fires.
+            window._settings = replace(window._settings, audio_language="all")
+            window._reapply_track_selection()
+            app.processEvents()
+            self.assertEqual(self._boxes(window), [("Default", False), ("Forced", False)])
+            _, _, _, _, _, flags = window._rip_edits([0])
+            self.assertEqual(flags, {})
+        finally:
+            window._thread.quit()
+            self.assertTrue(window._thread.wait(2000))
+            window._allow_close = True
+            window.close()
+
+
+class AudioFallbackTests(unittest.TestCase):
+    """The page-ordered audio fallback in the tree: a disc carrying no preferred-language audio
+    seeds the page's first listed language the disc carries, the title row warns when nothing
+    stands in, an indicated extra keeps its analysis defaults, and the fallback's forced flag
+    rides the pane and the rip."""
+
+    def _track(self, number, kind, language="", stream_flags=0, parent=None):
+        return ScannedTrack(
+            number=number, kind=kind, name="Name", selected=True,
+            tree_info="{}: Name".format(kind), label=kind, type=kind,
+            stream_flags=stream_flags, language=language, parent=parent,
+            details=(("Type", kind),),
+        )
+
+    def _audio_facts(self, number, name, duration, languages, subtitles=("English",)):
+        """Facts for one title: the given audio languages in scan order, then the subtitles."""
+        audio = tuple(
+            TrackFacts(number=i + 1, kind="Audio", name="Stereo", language=lang, codec="DD",
+                       channels=6)
+            for i, lang in enumerate(languages)
+        )
+        subs = tuple(
+            TrackFacts(number=len(languages) + 1 + i, kind="Subtitles", language=lang)
+            for i, lang in enumerate(subtitles)
+        )
+        return make_title(number, name, duration=duration, audio_tracks=audio, subtitle_tracks=subs)
+
+    def _analysis(self, soundtrack, extra=None):
+        """The Iwo Jima shape: a main feature carrying Russian, Ukrainian and Japanese — no
+        English — against a page whose Soundtrack(s) section leads with Japanese. `extra` gives
+        the second title's audio languages."""
+        titles = [self._audio_facts(0, "Fake movie", 5400, ("Russian", "Ukrainian", "Japanese"))]
+        if extra is not None:
+            titles.append(self._audio_facts(1, "Fake special", 3000, extra))
+        facts = make_disc(titles)
+        assessments = classify_disc(facts, None)
+        naming = propose_names(facts, assessments, DEFAULT_STYLE)
+        release = Release(
+            name="Blu-ray ALL America - Fake movie",
+            discs=(),
+            commentaries=(),
+            sections=(("Soundtrack(s)", soundtrack),),
+        )
+        return DiscAnalysis(
+            facts=facts,
+            match=DiscMatch(
+                query="Fake movie", candidates=(), film=None, release=release, disc=None,
+                title_matches=(), confidence=CONF_HIGH, evidence=(),
+            ),
+            assessments=assessments,
+            naming=naming,
+        )
+
+    def _show(self, window, app, with_extra=False):
+        titles = [
+            ScannedTitle(
+                number=0,
+                name="Fake movie",
+                duration="1:30:00",
+                size="20 GB",
+                chapters="8",
+                source="00502.mpls",
+                output_name="fake_movie.mkv",
+                selected=True,
+                tracks=[
+                    self._track(0, "Video"),
+                    self._track(1, "Audio", language="Russian"),
+                    self._track(2, "Audio", language="Ukrainian"),
+                    self._track(3, "Audio", language="Japanese"),
+                    self._track(4, "Subtitles", language="English"),
+                ],
+                tree_info="Title 0: Fake movie",
+            ),
+        ]
+        if with_extra:
+            titles.append(
+                ScannedTitle(
+                    number=1,
+                    name="Fake special",
+                    duration="0:50:00",
+                    size="8 GB",
+                    chapters="6",
+                    source="00501.mpls",
+                    output_name="fake_special.mkv",
+                    selected=True,
+                    tracks=[
+                        self._track(0, "Video"),
+                        self._track(1, "Audio", language="English"),
+                        self._track(2, "Audio", language="English"),
+                        self._track(3, "Audio", language="Japanese"),
+                        self._track(4, "Subtitles", language="English"),
+                    ],
+                    tree_info="Title 1: Fake special",
+                )
+            )
+        window._show_titles(titles)
+        app.processEvents()
+        return window.title_tree
+
+    def _window(self):
+        window = MainWindow(auto_scan_drives=False)
+        window._settings = replace(
+            window._settings, audio_language="preferred", subtitle_selection="preferred",
+            preferred_language="English",
+        )
+        return window
+
+    def _boxes(self, window):
+        return [(box.text(), box.isChecked()) for box in flag_checks(window)]
+
+    def _close(self, window):
+        window._thread.quit()
+        self.assertTrue(window._thread.wait(2000))
+        window._allow_close = True
+        window.close()
+
+    def test_the_analysis_seeds_the_fallback_languages_audio(self):
+        app = QApplication.instance() or QApplication([])
+        window = self._window()
+        try:
+            window.show()
+            title = self._show(window, app).topLevelItem(0)
+            window._show_analysis(self._analysis(
+                "Japanese Dolby Digital 5.1\nRussian Dolby Digital 5.1\nUkrainian Dolby Digital 2.0"))
+            app.processEvents()
+            # Japanese — the page's first listed language the disc carries — stands in for the
+            # absent English, whatever the disc's own order (Japanese last) says.
+            self.assertEqual(title.child(3).checkState(0), Qt.CheckState.Checked)
+            self.assertEqual(title.child(1).checkState(0), Qt.CheckState.Unchecked)
+            self.assertEqual(title.child(2).checkState(0), Qt.CheckState.Unchecked)
+            # The preferred subtitles ride along, and audio stands selected: no warning.
+            self.assertEqual(title.child(4).checkState(0), Qt.CheckState.Checked)
+            self.assertEqual(window._audio_fallbacks, {0: "japanese"})
+            self.assertEqual(window._audio_warning_titles, set())
+        finally:
+            self._close(window)
+
+    def test_the_fallback_flags_the_audio_and_subtitles_in_the_pane_and_the_rip(self):
+        app = QApplication.instance() or QApplication([])
+        window = self._window()
+        try:
+            window.show()
+            title = self._show(window, app).topLevelItem(0)
+            window._show_analysis(self._analysis("Japanese Dolby Digital 5.1"))
+            app.processEvents()
+            # The Japanese audio row stands Default; the English main stands Default and Forced
+            # over the fallback's audio.
+            window.title_tree.setCurrentItem(title.child(3))
+            app.processEvents()
+            self.assertEqual(self._boxes(window), [("Default", True), ("Forced", False)])
+            window.title_tree.setCurrentItem(title.child(4))
+            app.processEvents()
+            self.assertEqual(self._boxes(window), [("Default", True), ("Forced", True)])
+            _, _, _, _, _, flags = window._rip_edits([0])
+            self.assertEqual(
+                flags,
+                {(0, 3): frozenset({"default"}), (0, 4): frozenset({"default", "forced"})},
+            )
+            # The rip request carries the same map.
+            window.rip_requested.disconnect(window._worker.rip)
+            capture = _RipRequestCapture()
+            window.rip_requested.connect(capture.receive, Qt.ConnectionType.DirectConnection)
+            window.output_edit.setText(tempfile.gettempdir())
+            window._rip()
+            self.assertEqual(
+                capture.request.track_flags,
+                {(0, 3): frozenset({"default"}), (0, 4): frozenset({"default", "forced"})},
+            )
+        finally:
+            self._close(window)
+
+    def test_the_row_warns_when_no_language_stands_in_and_a_toggle_lifts_it(self):
+        app = QApplication.instance() or QApplication([])
+        window = self._window()
+        try:
+            window.show()
+            title = self._show(window, app).topLevelItem(0)
+            # The page lists only French — a language the disc does not carry — so nothing stands
+            # in for the absent English and the title row says so.
+            window._show_analysis(self._analysis("French Dolby Digital 5.1"))
+            app.processEvents()
+            self.assertEqual(window._audio_fallbacks, {})
+            self.assertEqual(window._audio_warning_titles, {0})
+            self.assertIn("No audio is selected", title.toolTip(0))
+            # Checking an audio row by hand lifts the warning.
+            title.child(1).setCheckState(0, Qt.CheckState.Checked)
+            app.processEvents()
+            self.assertEqual(window._audio_warning_titles, set())
+            self.assertNotIn("No audio", title.toolTip(0))
+            self.assertTrue(title.icon(0).isNull())
+        finally:
+            self._close(window)
+
+    def test_rows_the_user_moved_stand(self):
+        app = QApplication.instance() or QApplication([])
+        window = self._window()
+        try:
+            window.show()
+            title = self._show(window, app).topLevelItem(0)
+            # The user checks the Russian audio row by hand before the analysis lands.
+            title.child(1).setCheckState(0, Qt.CheckState.Checked)
+            window._show_analysis(self._analysis("Japanese Dolby Digital 5.1"))
+            app.processEvents()
+            # The fallback checks Japanese additively; the user's Russian check stands.
+            self.assertEqual(title.child(1).checkState(0), Qt.CheckState.Checked)
+            self.assertEqual(title.child(3).checkState(0), Qt.CheckState.Checked)
+        finally:
+            self._close(window)
+
+    def test_an_indicated_extra_keeps_its_analysis_defaults(self):
+        app = QApplication.instance() or QApplication([])
+        window = self._window()
+        try:
+            window.show()
+            tree = self._show(window, app, with_extra=True)
+            extra = tree.topLevelItem(1)
+            window._show_analysis(self._analysis(
+                "Japanese Dolby Digital 5.1", extra=("English", "English", "Japanese")))
+            app.processEvents()
+            # The main feature takes the fallback; the extra — two English audio tracks, its audio
+            # defaults the analysis already set — keeps them: no Japanese sneaks in.
+            self.assertEqual(tree.topLevelItem(0).child(3).checkState(0), Qt.CheckState.Checked)
+            self.assertEqual(extra.child(1).checkState(0), Qt.CheckState.Checked)
+            self.assertEqual(extra.child(2).checkState(0), Qt.CheckState.Unchecked)
+            self.assertEqual(extra.child(3).checkState(0), Qt.CheckState.Unchecked)
+            self.assertEqual(window._audio_fallbacks, {0: "japanese"})
+        finally:
+            self._close(window)
+
+
+class SheetHintTests(unittest.TestCase):
+    """The forced-subtitles sheet's note on the title row: what the row wears when the
+    analysis carries sheet rows, what stands over it, and what a lift restores."""
+
+    def _track(self, number, kind, language=""):
+        return ScannedTrack(
+            number=number, kind=kind, name="Name", selected=True,
+            tree_info="{}: Name".format(kind), label=kind, type=kind,
+            stream_flags=0, language=language,
+            details=(("Type", kind),),
+        )
+
+    def _window(self):
+        window = MainWindow(auto_scan_drives=False)
+        window._settings = replace(
+            window._settings, audio_language="preferred", subtitle_selection="preferred",
+            preferred_language="English",
+        )
+        return window
+
+    def _close(self, window):
+        window._thread.quit()
+        self.assertTrue(window._thread.wait(2000))
+        window._allow_close = True
+        window.close()
+
+    def _show(self, window, app, audio_languages=("English",), subtitle_languages=("English",)):
+        tracks = [self._track(0, "Video")]
+        tracks.extend(
+            self._track(index + 1, "Audio", language=lang) for index, lang in enumerate(audio_languages)
+        )
+        tracks.extend(
+            self._track(len(audio_languages) + 1 + index, "Subtitles", language=lang)
+            for index, lang in enumerate(subtitle_languages)
+        )
+        window._show_titles(
+            [
+                ScannedTitle(
+                    number=0,
+                    name="Fake movie",
+                    duration="1:30:00",
+                    size="20 GB",
+                    chapters="8",
+                    source="00502.mpls",
+                    output_name="fake_movie.mkv",
+                    selected=True,
+                    tracks=tracks,
+                    tree_info="Title 0: Fake movie",
+                ),
+            ]
+        )
+        app.processEvents()
+        return window.title_tree
+
+    def _analysis(self, soundtrack, audio_languages=("English",), subtitle_languages=("English",)):
+        audio = tuple(
+            TrackFacts(number=index + 1, kind="Audio", name="Stereo", language=lang, codec="DD", channels=6)
+            for index, lang in enumerate(audio_languages)
+        )
+        subs = tuple(
+            TrackFacts(number=len(audio_languages) + 1 + index, kind="Subtitles", language=lang)
+            for index, lang in enumerate(subtitle_languages)
+        )
+        facts = make_disc(
+            [make_title(0, "Fake movie", duration=5400, audio_tracks=audio, subtitle_tracks=subs)]
+        )
+        assessments = classify_disc(facts, None)
+        naming = propose_names(facts, assessments, DEFAULT_STYLE)
+        release = Release(
+            name="Blu-ray ALL America - Fake movie",
+            discs=(),
+            commentaries=(),
+            sections=(("Soundtrack(s)", soundtrack),),
+        )
+        return DiscAnalysis(
+            facts=facts,
+            match=DiscMatch(
+                query="Fake movie", candidates=(), film=None, release=release, disc=None,
+                title_matches=(), confidence=CONF_HIGH, evidence=(),
+            ),
+            assessments=assessments,
+            naming=naming,
+        )
+
+    def _with_sheet_row(self, analysis, track="2", description="1st English track has forced subs"):
+        row = SheetRow(
+            disc_type="Movie", region="US", title="Fake movie (2001)", year=2001, timestamp="",
+            description=description, classification="Forced",
+            track=track, playlist="", imdb="",
+        )
+        assessments = tuple(
+            replace(a, sheet_rows=(row,)) if a.classification == MAIN_FEATURE else a
+            for a in analysis.assessments
+        )
+        return replace(analysis, assessments=assessments)
+
+    def test_the_sheet_note_decorates_the_title_row(self):
+        app = QApplication.instance() or QApplication([])
+        window = self._window()
+        try:
+            window.show()
+            title = self._show(window, app).topLevelItem(0)
+            window._show_analysis(self._with_sheet_row(self._analysis("English Dolby Digital 5.1")))
+            app.processEvents()
+            self.assertIn("Forced subtitles noted", title.toolTip(0))
+            self.assertIn("1st English track has forced subs", title.toolTip(0))
+            self.assertFalse(title.icon(0).isNull())
+        finally:
+            self._close(window)
+
+    def test_the_audio_warning_stands_over_the_note_and_its_lift_restores_it(self):
+        app = QApplication.instance() or QApplication([])
+        window = self._window()
+        try:
+            window.show()
+            # Two foreign languages, not one: a lone non-preferred language is selected anyway,
+            # and the warning stands only while nothing is checked.
+            title = self._show(window, app, audio_languages=("Russian", "Ukrainian")).topLevelItem(0)
+            # The page lists only French — a language the disc does not carry — so nothing stands
+            # in for the absent English and the warning owns the row over the sheet note.
+            window._show_analysis(
+                self._with_sheet_row(self._analysis("French Dolby Digital 5.1", ("Russian", "Ukrainian")))
+            )
+            app.processEvents()
+            self.assertEqual(window._audio_warning_titles, {0})
+            self.assertIn("No audio is selected", title.toolTip(0))
+            # Checking an audio row by hand lifts the warning; the sheet note comes back.
+            title.child(1).setCheckState(0, Qt.CheckState.Checked)
+            app.processEvents()
+            self.assertEqual(window._audio_warning_titles, set())
+            self.assertIn("Forced subtitles noted", title.toolTip(0))
+            self.assertFalse(title.icon(0).isNull())
+        finally:
+            self._close(window)
+
+    def test_a_title_the_sheet_does_not_carry_stands_plain(self):
+        app = QApplication.instance() or QApplication([])
+        window = self._window()
+        try:
+            window.show()
+            title = self._show(window, app).topLevelItem(0)
+            window._show_analysis(self._analysis("English Dolby Digital 5.1"))
+            app.processEvents()
+            self.assertEqual(window._sheet_notes, {})
+            self.assertTrue(title.icon(0).isNull())
+        finally:
+            self._close(window)
+
+    def test_a_resolved_row_checks_and_flags_its_track(self):
+        app = QApplication.instance() or QApplication([])
+        window = self._window()
+        try:
+            window.show()
+            # Spanish is not the preferred language, so the scan leaves the subtitle unchecked.
+            title = self._show(window, app, subtitle_languages=("Spanish",)).topLevelItem(0)
+            analysis = self._analysis("English Dolby Digital 5.1", subtitle_languages=("Spanish",))
+            # Track 3 is the subtitle row: the sheet's number lands on it and the row rides the rip.
+            window._show_analysis(self._with_sheet_row(analysis, track="3"))
+            app.processEvents()
+            subtitle = title.child(2)
+            self.assertEqual(subtitle.checkState(0), Qt.CheckState.Checked)
+            self.assertEqual(window._sheet_flagged_tracks, {0: {2}})
+            self.assertIn("selected and flagged track 3", title.toolTip(0))
+            _, _, _, _, _, flags = window._rip_edits([0])
+            self.assertEqual(flags, {(0, 2): frozenset({"forced"})})
+            # The pane's Forced box stands at the flag the sheet put on the row.
+            window.title_tree.setCurrentItem(subtitle)
+            app.processEvents()
+            self.assertEqual(
+                [(box.text(), box.isChecked()) for box in flag_checks(window)],
+                [("Default", False), ("Forced", True)],
+            )
+        finally:
+            self._close(window)
+
+    def test_an_unresolved_row_keeps_the_review_alert(self):
+        app = QApplication.instance() or QApplication([])
+        window = self._window()
+        try:
+            window.show()
+            title = self._show(window, app, subtitle_languages=("Spanish",)).topLevelItem(0)
+            analysis = self._analysis("English Dolby Digital 5.1", subtitle_languages=("Spanish",))
+            # Track 2 is the audio track: the row names no subtitle this disc carries, so nothing
+            # is touched and the note asks for the user's own review.
+            window._show_analysis(self._with_sheet_row(analysis, track="2"))
+            app.processEvents()
+            self.assertEqual(title.child(2).checkState(0), Qt.CheckState.Unchecked)
+            self.assertEqual(window._sheet_flagged_tracks, {0: set()})
+            self.assertIn("no row matched a track", title.toolTip(0))
+            self.assertIn("review the subtitle tracks manually", title.toolTip(0))
+            _, _, _, _, _, flags = window._rip_edits([0])
+            self.assertEqual(flags, {})
+        finally:
+            self._close(window)
+
+    def test_a_partial_match_names_what_was_done_and_what_stands(self):
+        app = QApplication.instance() or QApplication([])
+        window = self._window()
+        try:
+            window.show()
+            title = self._show(window, app, subtitle_languages=("Spanish",)).topLevelItem(0)
+            analysis = self._analysis("English Dolby Digital 5.1", subtitle_languages=("Spanish",))
+            rows = (
+                SheetRow(
+                    disc_type="Movie", region="US", title="Fake movie (2001)", year=2001, timestamp="",
+                    description="forced subs", classification="Forced", track="3", playlist="", imdb="",
+                ),
+                SheetRow(
+                    disc_type="Movie", region="US", title="Fake movie (2001)", year=2001, timestamp="",
+                    description="unclear", classification="Separate", track="?", playlist="", imdb="",
+                ),
+            )
+            assessments = tuple(
+                replace(a, sheet_rows=rows) if a.classification == MAIN_FEATURE else a
+                for a in analysis.assessments
+            )
+            window._show_analysis(replace(analysis, assessments=assessments))
+            app.processEvents()
+            note = title.toolTip(0)
+            self.assertIn("selected and flagged track 3", note)
+            self.assertIn("could not match 1 of 2 rows", note)
+            self.assertIn("review the subtitle tracks manually", note)
+        finally:
+            self._close(window)
+
+    def test_a_hand_uncheck_stands_over_the_sheets_check(self):
+        app = QApplication.instance() or QApplication([])
+        window = self._window()
+        try:
+            window.show()
+            title = self._show(window, app, subtitle_languages=("Spanish",)).topLevelItem(0)
+            analysis = self._analysis("English Dolby Digital 5.1", subtitle_languages=("Spanish",))
+            shown = self._with_sheet_row(analysis, track="3")
+            window._show_analysis(shown)
+            app.processEvents()
+            subtitle = title.child(2)
+            self.assertEqual(subtitle.checkState(0), Qt.CheckState.Checked)
+            subtitle.setCheckState(0, Qt.CheckState.Unchecked)
+            app.processEvents()
+            # A re-render does not re-check the row the hand moved off.
+            window._show_analysis(shown)
+            app.processEvents()
+            self.assertEqual(subtitle.checkState(0), Qt.CheckState.Unchecked)
+            selections, _, _, _, _, _ = window._rip_edits([0])
+            self.assertFalse(selections[(0, 2)])
+        finally:
+            self._close(window)
+
+    def test_a_settings_change_keeps_the_sheets_check(self):
+        app = QApplication.instance() or QApplication([])
+        window = self._window()
+        try:
+            window.show()
+            title = self._show(window, app, subtitle_languages=("Spanish",)).topLevelItem(0)
+            analysis = self._analysis("English Dolby Digital 5.1", subtitle_languages=("Spanish",))
+            window._show_analysis(self._with_sheet_row(analysis, track="3"))
+            app.processEvents()
+            window._settings = replace(window._settings, audio_language="all")
+            window._reapply_track_selection()
+            app.processEvents()
+            self.assertEqual(title.child(2).checkState(0), Qt.CheckState.Checked)
+            _, _, _, _, _, flags = window._rip_edits([0])
+            self.assertEqual(flags, {(0, 2): frozenset({"forced"})})
+        finally:
+            self._close(window)
 
 
 if __name__ == "__main__":

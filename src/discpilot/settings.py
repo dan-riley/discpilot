@@ -74,8 +74,10 @@ class AppSettings:
     commentary tracks in the review tree, the three part toggles
     choose what the derived name carries (codec, channels, language), `preferred_language`
     with `language_only_for_non_preferred` decide when the language tag rides along, and
-    `descriptive_audio_name` renames the audio-description track's label. The track-selection
-    preferences are app behaviour the same way: the minimum title length every scan asks the
+    `descriptive_audio_name` renames the audio-description track's label. `use_forced_subs_sheet`
+    gates the forced-subtitles sheet, off by default so the sheet is never fetched and its use
+    never a surprise. The track-selection preferences are app behaviour the same way: the
+    minimum title length every scan asks the
     engine for — the one setting sent to MakeMKV — and the menu choices the review tree's
     default selection is built from: "default" defers to MakeMKV's own selection, the rest
     DiscPilot applies itself.
@@ -100,6 +102,7 @@ class AppSettings:
     track_codec_names: Dict[str, str] = field(default_factory=dict)
     rename_audio_tracks: bool = True
     rename_commentary: bool = True
+    use_forced_subs_sheet: bool = False
     audio_name_codec: bool = True
     audio_name_channels: bool = True
     audio_name_language: bool = False
@@ -200,6 +203,7 @@ def load_settings(path: Path) -> AppSettings:
         track_codec_names=_codec_map(raw.get("track_codec_names")),
         rename_audio_tracks=_checked(raw.get("rename_audio_tracks")),
         rename_commentary=_checked(raw.get("rename_commentary")),
+        use_forced_subs_sheet=_checked(raw.get("use_forced_subs_sheet"), default=False),
         audio_name_codec=_checked(raw.get("audio_name_codec")),
         audio_name_channels=_checked(raw.get("audio_name_channels")),
         audio_name_language=_checked(raw.get("audio_name_language"), default=False),

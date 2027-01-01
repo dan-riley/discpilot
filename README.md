@@ -168,6 +168,18 @@ proprietary EULA (some of its source components are under open-source
 licenses). It is not included in DiscPilot; users must install it separately
 and agree to its own license. DiscPilot contains no code from MakeMKV.
 
+### Community Data Sources
+
+When the user enables it (off by default), DiscPilot consults a community-maintained
+Google Spreadsheet listing releases whose subtitles carry forced content and what to
+do about each — flag the forced track, select a separate track, or ignore burned-in
+(hardcoded) subtitles:
+https://docs.google.com/spreadsheets/d/1nAMVVnmk3vSaUiuFXcN7D0R69FHIP4tfIkTdThTkXEk
+
+The sheet is a community resource, not part of DiscPilot or MakeMKV. DiscPilot reads
+a cached copy and matches releases by title; it never writes to the sheet, and it is
+not affiliated with or endorsed by the sheet's maintainers.
+
 This product uses the TMDb API but is not endorsed or certified by TMDb.
 
 Developed with the assistance of Claude Sonnet 5.5 and Qwen 3.8/4.0.

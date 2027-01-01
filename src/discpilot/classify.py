@@ -23,6 +23,7 @@ from .matcher import DiscMatch, MatchCandidate, TitleMatch
 
 if TYPE_CHECKING:
     from .commentary import CommentaryIdentification
+    from .sheet import SheetRow
 
 # -- categories and selection recommendations ---------------------------------------
 
@@ -150,7 +151,9 @@ class TitleAssessment:
     name; a play-all's note inherits down to its parts, which play the same commentary track.
     `commentary_tracks` are the identifications the commentary rules landed on this title
     (commentary.py): which track is the commentary and with what label — empty when the rules
-    identified none.
+    identified none. `sheet_rows` are the forced-subtitles sheet's rows matching this
+    title exactly (sheet.py) — the alert the title row surfaces; empty when the sheet matched
+    none.
     """
 
     scan_local_key: str
@@ -162,6 +165,7 @@ class TitleAssessment:
     selected_match: Optional[MatchCandidate] = None
     commentary: Optional[str] = None
     commentary_tracks: Tuple["CommentaryIdentification", ...] = ()
+    sheet_rows: Tuple["SheetRow", ...] = ()
 
 
 # -- the structural rules -------------------------------------------------------------------

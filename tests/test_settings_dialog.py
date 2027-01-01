@@ -62,6 +62,19 @@ class SettingsDialogTests(unittest.TestCase):
             ),
         )
 
+    def test_the_forced_subs_sheet_check_seeds_and_returns_the_setting(self):
+        # Off by default so the sheet is never a surprise; the checkbox reflects the setting and
+        # hands the edited value back.
+        dialog = SettingsDialog(AppSettings())
+        self.addCleanup(dialog.deleteLater)
+        self.assertFalse(dialog.forced_subs_sheet_check.isChecked())
+        dialog.forced_subs_sheet_check.setChecked(True)
+        self.assertTrue(dialog.settings().use_forced_subs_sheet)
+
+        opened = SettingsDialog(AppSettings(use_forced_subs_sheet=True))
+        self.addCleanup(opened.deleteLater)
+        self.assertTrue(opened.forced_subs_sheet_check.isChecked())
+
     def test_the_selection_tab_shows_and_returns_the_preferences(self):
         dialog = SettingsDialog(AppSettings(cut_preference="extended", play_all_mode="parts", play_all_minutes=20))
         self.addCleanup(dialog.deleteLater)

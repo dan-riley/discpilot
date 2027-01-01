@@ -226,7 +226,7 @@ class ReviewFieldTests(unittest.TestCase):
 
     def test_what_is_visible_is_what_rips(self):
         window = self._open(_analysis())
-        _, title_names, _, output_names, title_folders = window._rip_edits([0])
+        _, title_names, _, output_names, title_folders, _ = window._rip_edits([0])
         self.assertEqual(title_names, {0: "The Example Movie"})
         self.assertEqual(output_names[0], "The Example Movie.mkv")
         # The proposal's stem rips under the analysis's library folder.
@@ -428,7 +428,7 @@ class ReviewFieldTests(unittest.TestCase):
         original = window._assessment_for(key).classification
         window._classification_chosen(key, TRAILERS)
         self.assertEqual(window._classification_overrides[key], TRAILERS)
-        _, _, _, output_names, title_folders = window._rip_edits([1])
+        _, _, _, output_names, title_folders, _ = window._rip_edits([1])
         self.assertTrue(title_folders[1].endswith(TRAILERS))
         self.assertEqual(self._details(window)["Classification"], TRAILERS)
         window._classification_chosen(key, original)
@@ -444,7 +444,7 @@ class ReviewFieldTests(unittest.TestCase):
         editor = QLineEdit("My Own File.mkv")
         window._filename_chosen(key, editor)
         self.assertEqual(window._filename_overrides[key], "My Own File.mkv")
-        _, _, _, output_names, title_folders = window._rip_edits([0])
+        _, _, _, output_names, title_folders, _ = window._rip_edits([0])
         self.assertEqual(output_names[0], "My Own File.mkv")
         details = self._details(window)
         self.assertEqual(details["Filename"], "My Own File.mkv")

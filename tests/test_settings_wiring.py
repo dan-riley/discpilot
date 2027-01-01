@@ -106,6 +106,10 @@ class SettingsWiringTests(unittest.TestCase):
         window = self._open(AppSettings(min_title_length=30))
         self.assertEqual(window._worker.min_title_length, 30)
 
+    def test_the_catalog_worker_starts_with_the_forced_subs_sheet_setting(self):
+        window = self._open(AppSettings(use_forced_subs_sheet=True))
+        self.assertTrue(window._catalog_worker.use_forced_subs_sheet)
+
     # -- applying -------------------------------------------------------------------------------
 
     def test_applying_settings_persists_and_updates_the_window_and_worker(self):
@@ -118,6 +122,7 @@ class SettingsWiringTests(unittest.TestCase):
                 play_all_mode="play_all",
                 play_all_minutes=20,
                 rename_commentary=False,
+                use_forced_subs_sheet=True,
                 output_folder="/movies",
             )
         )
@@ -130,6 +135,7 @@ class SettingsWiringTests(unittest.TestCase):
             ("theatrical", "play_all", 20),
         )
         self.assertFalse(window._catalog_worker.rename_commentary)
+        self.assertTrue(window._catalog_worker.use_forced_subs_sheet)
         self.assertEqual(
             load_settings(self.settings_path),
             AppSettings(
@@ -139,6 +145,7 @@ class SettingsWiringTests(unittest.TestCase):
                 play_all_mode="play_all",
                 play_all_minutes=20,
                 rename_commentary=False,
+                use_forced_subs_sheet=True,
                 output_folder="/movies",
             ),
         )
@@ -175,7 +182,7 @@ class SettingsWiringTests(unittest.TestCase):
         window._apply_settings(AppSettings(naming_style="kodi"))
         # Kodi files no id tag by default: the folder and the rip's names follow at once, no rescan.
         self.assertEqual(window._library_folder(), "The Example Movie (1999)")
-        _, _, _, output_names, title_folders = window._rip_edits([0])
+        _, _, _, output_names, title_folders, _ = window._rip_edits([0])
         self.assertEqual(output_names[0], "The Example Movie (1999).mkv")
         self.assertEqual(title_folders[0], "The Example Movie (1999)")
 
@@ -184,7 +191,7 @@ class SettingsWiringTests(unittest.TestCase):
         window._apply_settings(AppSettings(include_id=False, year_in_folder=False))
         # The folder template carries the year and the id only: both knobs off, the folder is the bare title.
         self.assertEqual(window._library_folder(), "The Example Movie")
-        _, _, _, output_names, _ = window._rip_edits([0])
+        _, _, _, output_names, _, _ = window._rip_edits([0])
         # The file keeps its year: year_in_file is untouched.
         self.assertEqual(output_names[0], "The Example Movie (1999).mkv")
 
@@ -195,7 +202,7 @@ class SettingsWiringTests(unittest.TestCase):
         window._movie_name_edited()
         # The re-render stands under the new preset, not the one the scan proposed under.
         self.assertEqual(window._library_folder(), "A Better Movie (1999)")
-        _, _, _, output_names, _ = window._rip_edits([0])
+        _, _, _, output_names, _, _ = window._rip_edits([0])
         self.assertEqual(output_names[0], "A Better Movie (1999).mkv")
 
     def test_an_edited_main_feature_keeps_its_label_under_the_new_style(self):
@@ -204,7 +211,7 @@ class SettingsWiringTests(unittest.TestCase):
         window._apply_settings(AppSettings(naming_style="kodi"))
         # The row re-parses to the same text; the rip re-renders it without the id tag.
         self.assertEqual(window.title_tree.topLevelItem(0).text(0), "The Example Movie - Theatrical Cut")
-        _, _, _, output_names, _ = window._rip_edits([0])
+        _, _, _, output_names, _, _ = window._rip_edits([0])
         self.assertEqual(output_names[0], "The Example Movie (1999) - Theatrical Cut.mkv")
 
     def test_an_analysis_landing_under_an_old_style_renders_under_the_current_one(self):

@@ -383,11 +383,12 @@ def audio_track_name(
         else:
             parts.append(_renamed_codec(opts.codec_names, codec))
     # The engine's own layout word, parenthetical modifiers left off ("5.1(side)" names "5.1"); a
-    # format word that implies the layout stands in for it.
+    # format word that implies the layout stands in for it. The engine's word arrives lower-case
+    # ("stereo"); the name capitalises it.
     if not descriptive and opts.include_channels and not has_format:
         layout = re.sub(r"\s*\([^)]*\)", "", track.channel_layout).strip()
         if layout:
-            parts.append(layout)
+            parts.append(layout[:1].upper() + layout[1:])
     if opts.include_language:
         language = track.language.strip()
         preferred = opts.preferred_language.strip()

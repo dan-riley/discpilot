@@ -466,6 +466,16 @@ Deferred here from the audio-naming work (2026-12-26), each an engine session ov
   2026-12-26: implemented minimum time override and custom track selection which can
   override the default MakeMKV settings.
 
+  2026-12-31: implemented — when the lone-language rule fires, the preferred
+  language's main subtitle tracks ride the rip carrying the forced flag.
+
+  2026-12-31: implemented — the page-ordered audio fallback: when the preferred
+  language matches no audio track among several, the first language the release's
+  Soundtrack(s) section lists that the disc carries stands in for it, seeded when
+  the analysis lands; the forced flag follows the same rule, the fallback's
+  selected audio and subtitle tracks also stand default, and a title neither
+  rule reaches keeps its audio unselected with a warning on its row.
+
 #### Fully custom settings instead of inheriting from MakeMKV
 
 The broader direction behind the per-session overrides above: give DiscPilot its own settings model
@@ -552,6 +562,25 @@ user-facing decision:
   review UI is where the default and the alternatives are shown.
 
 How this should look in the UI is still open; design it when the review UI is built.
+
+#### The community forced-subtitles sheet
+
+The sheet lists releases whose subtitles carry forced content and what to do — "Forced" rows want the
+dedicated/derived forced track flagged, "Separate" rows want its dedicated track selected,
+"Hardcoded" rows burned in and ignored; distinct from the lone-language override above (there the
+whole track is the translation and the main track takes the flag; here the sheet names a dedicated
+track); lookups match exact normalized titles gated on the work's year; what remains is the
+track-touching half — identifying which subtitle track a row means (Track# cells messy, most rows
+name no track) and setting the flag/selection it asks for.
+
+  2026-12-31: implemented Phase A — the fetch, cache, exact-title match with its year gate, and the
+  title-row alert (subtitles icon and the sheet's note in the tooltip; the no-audio warning owns the
+  row over it, and its lift restores the note).
+
+**Done 2026-12-31** — the track-touching half: a row's Track# (or its description, when the cell
+carries nothing usable) resolves against the disc's full scan by position or language ordinal;
+resolved tracks are checked and carry the forced flag into the rip; rows that resolve to nothing keep
+the alert, the note naming what stands and what to review by hand.
 
 #### Matching disc comment names
 

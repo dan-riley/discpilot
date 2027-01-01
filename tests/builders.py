@@ -98,3 +98,23 @@ def details_tooltips(window):
         value = widget.currentText() if isinstance(widget, QComboBox) else widget.text()
         tips.append((value, tip))
     return tips
+
+
+def flag_checks(window):
+    """The pane's MKV-flag checkboxes, in display order. The boxes carry their own object name, so
+    the walk reads them straight from the stacked rows the way pane_widgets does."""
+    from discpilot.ui.main_window import _DETAIL_FLAG_OBJECT
+
+    def walk(layout):
+        for index in range(layout.count()):
+            item = layout.itemAt(index)
+            widget = item.widget()
+            if widget is None:
+                nested = item.layout()
+                if nested is not None:
+                    yield from walk(nested)
+                continue
+            if widget.objectName() == _DETAIL_FLAG_OBJECT:
+                yield widget
+
+    return list(walk(window.details_view.widget().layout()))

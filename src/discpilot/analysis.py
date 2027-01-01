@@ -14,15 +14,17 @@ from .catalog.base import CatalogError, CatalogSource, SearchResult
 from .catalog.cache import FileCache, default_cache_dir
 from .catalog.dvdcompare import DvdCompareCatalog
 from .catalog.thediscdb import TheDiscDbCatalog, TheDiscDbMatch
-from .classify import SelectionPreferences, TitleAssessment, classify_disc
+from .classify import MAIN_FEATURE, SelectionPreferences, TitleAssessment, classify_disc
 from .commentary import identify_commentaries
-from .discinfo import DiscFacts, disc_facts
+from .discinfo import DiscFacts, TitleFacts, disc_facts
 from .fingerprint import fingerprint_disc
 from .matcher import DiscMatch, MatchSelection, first_title, match_disc
 from .naming import JELLYFIN, DiscNaming, NamingStyle, WorkInfo, propose_names
+from .sheet import ForcedSheet, SheetError, note_for
 
 if TYPE_CHECKING:
     from .engine.adapter import ScannedTitle
+    from .sheet import SheetRow
 
 # The style the pipeline proposes names for until the settings dialog picks one
 DEFAULT_STYLE = JELLYFIN
@@ -62,6 +64,7 @@ def analyze_disc(
     selection: Optional[MatchSelection] = None,
     candidates: Sequence[SearchResult] = (),
     precision: Optional[Sequence[TheDiscDbMatch]] = None,
+    sheet: Optional[ForcedSheet] = None,
     scan_id: Optional[str] = None,
 ) -> DiscAnalysis:
     """Run one scanned source through the full naming pipeline and report the trail.
@@ -90,6 +93,8 @@ def analyze_disc(
     preferred when a disc carries several, and how a play-all and its parts are selected — that
     classification's defaults follow. `rename_commentary` off skips the commentary identification
     entirely — no track is labelled a commentary, so none carries a catalog label or a selection keep.
+    `sheet` carries the forced-subtitles sheet: None skips the pass entirely, and a
+    sheet that cannot be fetched is reported and degrades the analysis like any other source.
     `scan_id` keeps the scan's identity across a re-match: a reused precision
     candidate's pairings are keyed by scan_local_key ("scan_id:title number"), so a
     re-match under a fresh id would drop every pairing.
@@ -117,6 +122,7 @@ def analyze_disc(
         facts, match, classify_disc(facts, match, preferences=preferences), rename_commentary
     )
     work = _work_info(match)
+    assessments = _attach_sheet_hints(facts, assessments, sheet, work, report)
     naming = propose_names(facts, assessments, naming_style, work=work)
     report(_summary(match, assessments, naming))
     return DiscAnalysis(facts=facts, match=match, assessments=assessments, naming=naming, work=work)
@@ -214,6 +220,61 @@ def _attach_commentaries(
         else assessment
         for assessment in assessments
     )
+
+
+def _attach_sheet_hints(
+    facts: DiscFacts,
+    assessments: Sequence[TitleAssessment],
+    sheet: Optional[ForcedSheet],
+    work: Optional[WorkInfo],
+    report: Callable[[str], None],
+) -> Tuple[TitleAssessment, ...]:
+    """The assessments with each title's forced-subtitles sheet rows attached: the rows the sheet
+    carries for the title's name, which the UI surfaces as the title-row alert and answers by
+    selecting and flagging the tracks the rows resolve to. The pass itself touches no track. A
+    sheet that cannot be fetched degrades it like any other source: the analysis stands, the
+    hints do not."""
+    if sheet is None:
+        return tuple(assessments)
+    try:
+        sheet.rows()
+    except SheetError as error:
+        report("{:s} — continuing without sheet hints".format(str(error)))
+        return tuple(assessments)
+    year = work.year if work is not None else None
+    movie_name = work.title if work is not None else ""
+    attached: Dict[str, Tuple["SheetRow", ...]] = {}
+    for assessment, title in zip(assessments, facts.titles):
+        name = _sheet_query_name(assessment, title, movie_name)
+        if not name:
+            continue
+        matched = sheet.lookup(name, year)
+        if matched:
+            attached[assessment.scan_local_key] = matched
+            report("forced-subtitles sheet: '{:s}' — {:s}".format(name, note_for(matched)))
+    if not attached:
+        return tuple(assessments)
+    return tuple(
+        replace(assessment, sheet_rows=attached[assessment.scan_local_key])
+        if assessment.scan_local_key in attached
+        else assessment
+        for assessment in assessments
+    )
+
+
+def _sheet_query_name(assessment: TitleAssessment, title: TitleFacts, movie_name: Optional[str]) -> str:
+    """The name a title is looked up under. The sheet lists releases by their movie, and the main
+    feature is the disc's movie: it is looked up under the work's title — the disc-level
+    identification naming builds from — because a matcher label names the catalog's feature row
+    (a page often lists no main-feature row at all) and the scanned name is the disc's own
+    wording. Any other title answers under its label when the catalog named it, else its scanned
+    name."""
+    if assessment.classification == MAIN_FEATURE and movie_name:
+        return movie_name
+    match = assessment.selected_match
+    if match is not None and match.named:
+        return match.label
+    return title.original_name
 
 
 def _work_info(match: Optional[DiscMatch]) -> Optional[WorkInfo]:

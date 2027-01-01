@@ -33,7 +33,9 @@ class FakeTrack:
     selected = False
     name = "English"
 
-    def __init__(self, kind="Audio", codec="DTS-HD MA", language="English", flags="0", channels="6"):
+    def __init__(self, kind="Audio", codec="DTS-HD MA", language="English", flags="0", channels="6",
+                 mkv_flags=None):
+        self.mkv_flags = set(mkv_flags or ())
         self._values = {
             1: kind,
             2: "English",
@@ -109,8 +111,9 @@ class FakeSession:
         titles=None,
         track_selections=None,
         track_names=None,
+        track_flags=None,
     ):
-        self.rip_args = numbers, folder, names, titles, track_selections, track_names
+        self.rip_args = numbers, folder, names, titles, track_selections, track_names, track_flags
         return [folder + "/title.mkv"]
 
     def cancel(self):
@@ -312,6 +315,23 @@ class EngineAdapterTests(unittest.TestCase):
         self.assertEqual(tracks[2].label, "DTS English")
         self.assertEqual(tracks[2].type, "Audio (Core audio)")
 
+    def test_scan_carries_the_mkv_flags_the_engine_reports(self):
+        # The flags a disc carries ride along on the scanned track: the review UI reads them to
+        # show its current state, and the rip plan writes reviewed values back through track_flags.
+        self.queued_tracks = {
+            0: FakeTrack(kind="Video", codec="MpegH", language=""),
+            1: FakeTrack(kind="Audio", codec="DTS-HD MA", flags="1024", mkv_flags={"default"}),
+            2: FakeTrack(kind="Subtitles", codec="PGS", language="English", flags="6144",
+                         mkv_flags={"default", "forced"}),
+        }
+
+        titles = self.adapter.scan("disc:0")
+        tracks = titles[0].tracks
+
+        self.assertEqual(tracks[0].mkv_flags, frozenset())
+        self.assertEqual(tracks[1].mkv_flags, frozenset({"default"}))
+        self.assertEqual(tracks[2].mkv_flags, frozenset({"default", "forced"}))
+
     def test_rip_uses_selected_title_numbers_and_output_folder(self):
         self.adapter.scan("disc:0")
 
@@ -334,7 +354,18 @@ class EngineAdapterTests(unittest.TestCase):
                 {3: "Renamed title"},
                 {(3, 0): True},
                 {(3, 0): "Main audio"},
+                {},
             ),
+        )
+
+    def test_rip_passes_track_flags_to_the_session(self):
+        self.adapter.scan("disc:0")
+
+        self.adapter.rip([3], "/tmp/output", track_flags={(3, 0): frozenset({"forced"})})
+
+        self.assertEqual(
+            self.sessions[0].rip_args,
+            ([3], "/tmp/output", {}, {}, {}, {}, {(3, 0): frozenset({"forced"})}),
         )
 
     def test_title_name_generates_safe_unique_filename(self):

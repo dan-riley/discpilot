@@ -176,9 +176,11 @@ last English subtitle. The identified track's Name becomes the catalog's label,
 and the selection default keeps it.
 
 **Audio track naming.** Every audio track is seeded with a descriptive default:
-the codec plus the engine's channel-layout, and optionally a trailing language tag. The
-derived name overwrites the engine's label. The formats the codec short does
-not state — Atmos, DTS:X — are read from the matched release's Soundtrack(s)
+the codec plus the engine's channel-layout — the engine's layout words arrive
+lower-case ("stereo"), the name capitalises them — and optionally a trailing
+language tag. The derived name overwrites the engine's label. The formats the
+codec short does not state — Atmos, DTS:X — are read from the matched release's
+Soundtrack(s)
 lines, which pair to the disc's tracks one to one in order: the page lists the
 feature's audio in track order minus the commentaries, so same-shaped tracks
 still tell apart which line is which. The description line lands on the track
@@ -204,6 +206,35 @@ release's discs. The combined match spans the page's releases, its gaps real, bu
 only across siblings of the scan's own disc type: a 4K disc's extras are not the
 Blu-ray's, and a scan of unknown type has no basis to filter on.
 
+**Forced-subtitles sheet.** A community-maintained spreadsheet lists releases whose
+subtitles carry forced content and what to do about each: a "Forced" row wants the
+dedicated/derived forced track flagged, a "Separate" row wants its dedicated track
+selected, and a "Hardcoded" row is burned into the picture and ignored. This is a
+different scenario from the lone-language rule — there the whole track is the
+translation and the main track takes the flag; here the sheet names a dedicated
+track. It is off by default so fetching it is never a surprise: the user opts in
+from the Metadata settings, and while off the sheet is neither fetched, cached nor
+consulted. On, it is fetched by its CSV export (the endpoint the edit view serves
+corrupts cells), cached a week like the other sources, and matched by exact
+normalized title only — a containing title false-hits across sequels and
+franchises — gated on the work's year, so a same-titled earlier film does not pick
+up the later row's note, US rows leading. The main feature is the disc's movie and
+the sheet lists releases by their movie, so the main feature is looked up under the
+work's title: a page often lists no main-feature row, and the matcher's label names
+the catalog's feature row while the scanned name is the disc's own wording. A
+matched title wears the sheet's note on its row — the subtitles icon and the note in
+the tooltip — with the no-audio warning owning the row over it and its lift
+restoring the note; a sheet that cannot be fetched degrades the analysis like any
+other source. A row names its track with a Track# cell, or with a description's
+language ordinal when the cell carries nothing usable, and resolves against the
+disc's full scan by position or ordinal in the engine's track order — the list
+the MakeMKV GUI shows, so both read the disc the way its ripper saw it. A
+resolved row answers the same whether it asks for Forced or Separate: its track
+is selected for the rip and carries the forced flag. A row that resolves to
+nothing — the Track# cells are messy and most rows name no track — keeps the
+alert, the note naming the tracks resolved and flagged and the rows left to
+review by hand.
+
 ## Main window and workflows
 
 ### Source and idle state
@@ -224,7 +255,12 @@ Use a splitter layout:
   pairs, mirroring the stock GUI's info pane (source, output filename,
   codec/channels/sample-rate/resolution/aspect/frame-rate, MKV flags,
   conversion). The tree's Source and output-filename facts live here, not in
-  the tree columns.
+  the tree columns. A track's MKV flags row is the one editing surface:
+  Default/Forced checkboxes standing at the flags the track carries, the
+  user's edits over the scan's own, the selection rules' forced and default
+  flags, and the forced-subtitles sheet's forced flag on the tracks its rows resolve
+  to. Edited tracks, the rules' own and the sheet's resolved tracks ride the
+  rip's flag map; the rest keep the engine's flags.
 - **Naming review:** the title tree's Name field is the review surface — after
   an analysis it holds the proposed name (what you see is what rips), clicking
   it still edits, and a title with named ranked match candidates gets them in
@@ -303,7 +339,20 @@ can use MakeMKV's or custom Discpilot settings for language, codec, channels and
 flags. The choices apply when the disc
 is scanned and again when settings are saved. A lone language takes the preferred one's
 place for audio: a title whose audio is all in one language the preferred one is not
-selects that language rather than leaving the rip without audio.
+selects that language rather than leaving the rip without audio. The same stands when
+the preferred language matches no track among several: the page's Soundtrack(s) order
+supplies the default — the first language the page lists that the disc actually
+carries, the page leading with a release's primary language. The page's ordering
+arrives with the catalog match, so the fallback seeds when the analysis lands,
+additively over the scan's seed. Whichever rule stands the audio in a language the
+preferred one is not, the subtitles stand forced and the stand-ins stand default:
+the preferred language's main subtitle tracks ride the rip carrying the forced MKV
+flag so players show them over the foreign audio, and the audio the rule stands in
+and the preferred language's main subtitles carry the MKV default flag so players
+start the rip on the tracks DiscPilot chose. The embedded derived variants never
+take either — they are usually empty, and the main track is the one that rides.
+A title neither rule reaches keeps its audio unselected and its row warns, for
+the user to expand and choose a language.
 
 ## Domain model and state
 

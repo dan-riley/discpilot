@@ -21,6 +21,7 @@ from discpilot.classify import SelectionPreferences
 from discpilot.engine.adapter import EngineAdapter, ScannedTitle
 from discpilot.matcher import MatchSelection
 from discpilot.naming import KODI
+from discpilot.sheet import ForcedSheet
 
 
 class _FakeAdapter(EngineAdapter):
@@ -120,7 +121,7 @@ class CatalogAnalyzeTests(unittest.TestCase):
         calls = []
 
         def fake_analyze(source, titles, on_message=None, on_progress=None, style=None,
-                         disc_label="", preferences=None, rename_commentary=True):
+                         disc_label="", preferences=None, rename_commentary=True, sheet=None):
             calls.append((source, titles))
             if on_progress is not None:
                 on_progress("Checking TheDiscDB for this disc…")
@@ -141,7 +142,7 @@ class CatalogAnalyzeTests(unittest.TestCase):
 
     def test_a_pipeline_failure_reports_on_the_message_log_and_still_finishes(self):
         def fake_analyze(source, titles, on_message=None, on_progress=None, style=None,
-                         disc_label="", preferences=None, rename_commentary=True):
+                         disc_label="", preferences=None, rename_commentary=True, sheet=None):
             raise RuntimeError("boom")
 
         with mock.patch.object(worker_module, "analyze_disc", fake_analyze):
@@ -177,6 +178,19 @@ class CatalogAnalyzeTests(unittest.TestCase):
         with mock.patch.object(worker_module, "analyze_disc") as analyze:
             self.worker.analyze("disc:0", [])
         self.assertEqual(analyze.call_args.kwargs["rename_commentary"], False)
+
+    def test_analyze_gates_the_forced_subs_sheet_on_the_setting(self):
+        # The sheet rides analyze only when the setting is on. Off by default the worker never
+        # builds it, so the pipeline gets None; turned on, analyze_disc receives a ForcedSheet.
+        sentinel = mock.Mock()
+        sentinel.match = mock.Mock(precision=None, candidates=())
+        with mock.patch.object(worker_module, "analyze_disc", return_value=sentinel) as analyze:
+            self.worker.analyze("disc:0", [])
+            self.assertIsNone(analyze.call_args.kwargs["sheet"])
+            analyze.reset_mock()
+            self.worker.use_forced_subs_sheet = True
+            self.worker.analyze("disc:0", [])
+            self.assertIsInstance(analyze.call_args.kwargs["sheet"], ForcedSheet)
 
     def test_the_drive_label_rides_into_every_pipeline_run(self):
         # analyze stores the drive-reported label with the scan; the re-match, the search, and the

@@ -1,11 +1,16 @@
 """Track-selection module tests: the default-selection choices the review tree's seed applies,
+the lone-language and page-ordered fallback rules that stand a non-preferred audio language in,
 the core-audio choice, and the quality preferences that compare a track against its language's
 siblings."""
 
 import unittest
 
 from discpilot.engine.adapter import ScannedTrack
-from discpilot.track_selection import TrackSelection, select_default_tracks
+from discpilot.soundtrack import ListedTrack
+from discpilot.track_selection import (
+    TrackSelection, auto_default_tracks, auto_forced_tracks, fallback_audio_language,
+    select_default_tracks,
+)
 
 
 def track(number, kind="Audio", language="", codec="", channels=None, flags=0, parent=None,
@@ -18,6 +23,13 @@ def track(number, kind="Audio", language="", codec="", channels=None, flags=0, p
         label="", type=kind, stream_flags=flags, parent=parent, language=language,
         codec=codec, channels=channels, commentary=commentary,
     )
+
+
+def listed_line(language, descriptive=False):
+    """One Soundtrack(s) section line as the page lists it: its language, and whether it names
+    the disc's audio-description track."""
+    return ListedTrack(language=language, channels=None, families=frozenset(),
+                       descriptive=descriptive)
 
 
 class LanguageChoiceTests(unittest.TestCase):
@@ -155,6 +167,338 @@ class LoneLanguageTests(unittest.TestCase):
         german = track(0, language="German")
         selection = TrackSelection(preferred_language="English")
         self.assertEqual(select_default_tracks([german], selection), set())
+
+
+class AutoForcedFlagTests(unittest.TestCase):
+    """The lone-language rule's forced MKV flag: when the title's audio is all in one language the
+    preferred one is not, the preferred language's own selected main subtitle tracks stand forced,
+    so players show them over the foreign audio."""
+
+    def _title(self, subs=(("English", 0, False),), audio=("Japanese",)):
+        """One video track, the given audio languages, and subtitle tracks as
+        (language, stream flags, engine-selected) triples."""
+        tracks = [track(0, "Video")]
+        for number, language in enumerate(audio, start=1):
+            tracks.append(track(number, language=language))
+        for offset, (language, flags, selected) in enumerate(subs):
+            tracks.append(
+                track(len(audio) + 1 + offset, "Subtitles", language, flags=flags, selected=selected))
+        return tracks
+
+    def _selection(self, **kwargs):
+        defaults = dict(audio_language="preferred", subtitle_selection="preferred",
+                        preferred_language="English")
+        defaults.update(kwargs)
+        return TrackSelection(**defaults)
+
+    def test_the_rule_forces_the_preferred_subtitles(self):
+        # The English main stands forced over the Japanese audio; the French main does not.
+        tracks = self._title(subs=(("English", 0, False), ("French", 0, False)))
+        self.assertEqual(auto_forced_tracks(tracks, self._selection(preferred_language="english")), {2})
+
+    def test_the_derived_variant_never_takes_the_flag(self):
+        # The embedded forced variant is usually empty; the main track is the one that rides.
+        tracks = self._title(subs=(("English", 0, False), ("English", 2048 | 4096, False)))
+        self.assertEqual(auto_forced_tracks(tracks, self._selection()), {2})
+
+    def test_commentary_audio_does_not_break_the_lone_rule(self):
+        # The commentary is the lone language too, but commentary does not count toward the rule.
+        tracks = self._title() + [track(3, language="Japanese", commentary=True)]
+        self.assertEqual(auto_forced_tracks(tracks, self._selection()), {2})
+
+    def test_several_audio_languages_force_nothing(self):
+        tracks = self._title(audio=("Japanese", "English"))
+        self.assertEqual(auto_forced_tracks(tracks, self._selection()), set())
+
+    def test_the_lone_audio_in_the_preferred_language_forces_nothing(self):
+        tracks = self._title(audio=("English",))
+        self.assertEqual(auto_forced_tracks(tracks, self._selection()), set())
+
+    def test_the_rule_needs_the_preferred_audio_choice(self):
+        tracks = self._title()
+        self.assertEqual(auto_forced_tracks(tracks, self._selection(audio_language="all")), set())
+        self.assertEqual(auto_forced_tracks(tracks, self._selection(audio_language="default")), set())
+
+    def test_an_empty_preferred_language_forces_nothing(self):
+        tracks = self._title()
+        self.assertEqual(auto_forced_tracks(tracks, self._selection(preferred_language="")), set())
+
+    def test_none_takes_no_subtitles_to_force(self):
+        tracks = self._title()
+        self.assertEqual(auto_forced_tracks(tracks, self._selection(subtitle_selection="none")), set())
+
+    def test_default_defers_to_the_engine_selection(self):
+        selected = self._title(subs=(("English", 0, True),))
+        unselected = self._title(subs=(("English", 0, False),))
+        self.assertEqual(auto_forced_tracks(selected, self._selection(subtitle_selection="default")), {2})
+        self.assertEqual(auto_forced_tracks(unselected, self._selection(subtitle_selection="default")), set())
+
+    def test_all_forces_only_the_preferred_languages_main(self):
+        # Under "all" every main is selected, but only the preferred language's stands forced.
+        tracks = self._title(subs=(("English", 0, False), ("French", 0, False)))
+        self.assertEqual(
+            auto_forced_tracks(tracks, self._selection(subtitle_selection="all")), {2})
+
+
+class FallbackLanguageTests(unittest.TestCase):
+    """The page-ordered fallback language: the first language the Soundtrack(s) section lists that
+    the disc's audio actually carries — the page leads with a release's primary language, and the
+    disc need not match the page track for track."""
+
+    def test_the_first_listed_language_the_disc_carries_wins(self):
+        # The disc carries Japanese last; the page's order is the signal, not the disc's.
+        tracks = [track(0, "Video"), track(1, language="Russian"), track(2, language="Ukrainian"),
+                  track(3, language="Japanese")]
+        listed = [listed_line("Japanese"), listed_line("English")]
+        self.assertEqual(fallback_audio_language(tracks, listed), "japanese")
+
+    def test_a_listed_language_the_disc_lacks_is_passed_over(self):
+        tracks = [track(0, "Video"), track(1, language="Russian")]
+        listed = [listed_line("Japanese"), listed_line("French"), listed_line("Russian")]
+        self.assertEqual(fallback_audio_language(tracks, listed), "russian")
+
+    def test_a_descriptive_line_is_not_a_default_language(self):
+        # The audio-description line does not stand as the release's default language.
+        tracks = [track(0, "Video"), track(1, language="English"), track(2, language="Japanese")]
+        listed = [listed_line("English", descriptive=True), listed_line("Japanese")]
+        self.assertEqual(fallback_audio_language(tracks, listed), "japanese")
+
+    def test_regional_variants_match_their_base_language(self):
+        # The page qualifies a variant the engine reports bare ("Spanish (Latin)" vs "Spanish").
+        tracks = [track(0, "Video"), track(1, language="Spanish")]
+        listed = [listed_line("Spanish (Latin America)")]
+        self.assertEqual(fallback_audio_language(tracks, listed), "spanish")
+
+    def test_commentary_does_not_supply_a_language(self):
+        tracks = [track(0, "Video"), track(1, language="Japanese", commentary=True)]
+        listed = [listed_line("Japanese")]
+        self.assertEqual(fallback_audio_language(tracks, listed), None)
+
+    def test_no_shared_language_returns_none(self):
+        tracks = [track(0, "Video"), track(1, language="Russian")]
+        listed = [listed_line("Japanese"), listed_line("French")]
+        self.assertEqual(fallback_audio_language(tracks, listed), None)
+
+    def test_an_empty_list_returns_none(self):
+        tracks = [track(0, "Video"), track(1, language="Japanese")]
+        self.assertEqual(fallback_audio_language(tracks, []), None)
+
+    def test_a_title_without_audio_returns_none(self):
+        tracks = [track(0, "Video"), track(1, "Subtitles", "English")]
+        listed = [listed_line("English")]
+        self.assertEqual(fallback_audio_language(tracks, listed), None)
+
+
+class FallbackSelectionTests(unittest.TestCase):
+    """The fallback language standing in for the preferred one: several audio languages on the
+    disc, the preferred matching none — the page's ordering's answer beats a rip without audio."""
+
+    def _selection(self, **kwargs):
+        defaults = dict(audio_language="preferred", subtitle_selection="preferred",
+                        preferred_language="English")
+        defaults.update(kwargs)
+        return TrackSelection(**defaults)
+
+    def test_the_fallback_language_is_selected_when_the_preferred_matches_nothing(self):
+        tracks = [track(0, "Video"), track(1, language="Russian"), track(2, language="Japanese"),
+                  track(3, language="Ukrainian")]
+        selection = self._selection()
+        self.assertEqual(select_default_tracks(tracks, selection, fallback_language="Japanese"), {0, 2})
+
+    def test_the_fallback_yields_when_the_preferred_matches(self):
+        tracks = [track(0, "Video"), track(1, language="English"), track(2, language="Japanese")]
+        selection = self._selection()
+        self.assertEqual(select_default_tracks(tracks, selection, fallback_language="Japanese"), {0, 1})
+
+    def test_the_lone_rule_answers_first(self):
+        # One language on the disc: the lone rule selects it whatever the page's ordering says.
+        tracks = [track(0, "Video"), track(1, language="Japanese")]
+        selection = self._selection()
+        self.assertEqual(select_default_tracks(tracks, selection, fallback_language="French"), {0, 1})
+
+    def test_a_fallback_language_the_disc_lacks_selects_no_audio(self):
+        # Several languages, none of them the page's ordering's answer: the rip comes up without
+        # audio, and the title row warns.
+        tracks = [track(0, "Video"), track(1, language="Russian"), track(2, language="Ukrainian")]
+        selection = self._selection()
+        self.assertEqual(select_default_tracks(tracks, selection, fallback_language="German"), {0})
+
+    def test_the_fallback_needs_the_preferred_audio_choice(self):
+        # "all" takes every language anyway; "default" defers to MakeMKV — no fallback bending.
+        tracks = [track(0, "Video"), track(1, language="Japanese"), track(2, language="Russian")]
+        self.assertEqual(
+            select_default_tracks(tracks, self._selection(audio_language="all"),
+                                  fallback_language="Japanese"), {0, 1, 2})
+        self.assertEqual(
+            select_default_tracks(tracks, self._selection(audio_language="default"),
+                                  fallback_language="Japanese"), {0})
+
+    def test_the_quality_preferences_still_weigh_the_fallback_language(self):
+        stereo = track(1, language="Japanese", codec="DD", channels=2)
+        surround = track(2, language="Japanese", codec="DD", channels=6)
+        tracks = [track(0, "Video"), stereo, surround, track(3, language="Russian")]
+        selection = self._selection(prefer_multichannel=True)
+        self.assertEqual(
+            select_default_tracks(tracks, selection, fallback_language="Japanese"), {0, 2})
+
+
+class AutoDefaultFlagTests(unittest.TestCase):
+    """The stand-in's default MKV flag: when an audio stands in for the preferred one — the
+    page-ordered fallback or the lone-language rule — the stand-in language's selected audio tracks
+    and the preferred language's selected main subtitle tracks stand default too, so players open
+    the rip on the tracks DiscPilot chose whichever rule stood the audio in."""
+
+    def _title(self, subs=(("English", 0, False),), audio=("Japanese", "Russian")):
+        """One video track, the given audio languages, and subtitle tracks as
+        (language, stream flags, engine-selected) triples."""
+        tracks = [track(0, "Video")]
+        for number, language in enumerate(audio, start=1):
+            tracks.append(track(number, language=language))
+        for offset, (language, flags, selected) in enumerate(subs):
+            tracks.append(
+                track(len(audio) + 1 + offset, "Subtitles", language, flags=flags, selected=selected))
+        return tracks
+
+    def _selection(self, **kwargs):
+        defaults = dict(audio_language="preferred", subtitle_selection="preferred",
+                        preferred_language="English")
+        defaults.update(kwargs)
+        return TrackSelection(**defaults)
+
+    def test_the_fallback_defaults_the_selected_audio_and_subtitles(self):
+        # Japanese audio stands in and rides default; the English main subtitle rides default and
+        # forced, the French one neither.
+        tracks = self._title(subs=(("English", 0, False), ("French", 0, False)))
+        self.assertEqual(
+            auto_default_tracks(tracks, self._selection(), fallback_language="Japanese"), {1, 3})
+
+    def test_the_lone_rule_defaults_the_selected_audio_and_subtitles(self):
+        # One language on the disc: the lone rule stands the audio in, and the audio and the
+        # preferred-language subtitle both ride default like any other stand-in.
+        tracks = self._title(audio=("Japanese",))
+        self.assertEqual(
+            auto_default_tracks(tracks, self._selection(), fallback_language="French"), {1, 2})
+
+    def test_the_preferred_audio_defaults_nothing(self):
+        tracks = self._title(audio=("English", "Japanese"))
+        self.assertEqual(
+            auto_default_tracks(tracks, self._selection(), fallback_language="Japanese"), set())
+
+    def test_the_derived_variant_never_takes_the_flag(self):
+        # The embedded forced variant is usually empty; the main track is the one that rides.
+        tracks = self._title(subs=(("English", 0, False), ("English", 2048 | 4096, False)))
+        self.assertEqual(
+            auto_default_tracks(tracks, self._selection(), fallback_language="Japanese"), {1, 3})
+
+    def test_a_core_audio_track_never_takes_the_flag(self):
+        # The DD core under the TrueHD track is a copy of its parent: the parent rides default.
+        tracks = [
+            track(0, "Video"),
+            track(1, language="Japanese", codec="TrueHD", channels=6, flags=1024),
+            track(2, language="Japanese", codec="DD", channels=6, flags=2304, parent=1),
+            track(3, language="Russian"),
+            track(4, "Subtitles", "English"),
+        ]
+        self.assertEqual(
+            auto_default_tracks(tracks, self._selection(), fallback_language="Japanese"), {1, 4})
+
+    def test_a_commentary_never_takes_the_flag(self):
+        tracks = self._title() + [track(4, language="Japanese", commentary=True)]
+        self.assertEqual(
+            auto_default_tracks(tracks, self._selection(select_commentary=True),
+                                fallback_language="Japanese"), {1, 3})
+
+    def test_the_quality_preferences_weigh_which_track_defaults(self):
+        # Only the track the preferences keep rides default, not its losing sibling.
+        stereo = track(1, language="Japanese", codec="DD", channels=2)
+        surround = track(2, language="Japanese", codec="DD", channels=6)
+        tracks = [track(0, "Video"), stereo, surround, track(3, language="Russian"),
+                  track(4, "Subtitles", "English")]
+        selection = self._selection(prefer_multichannel=True)
+        self.assertEqual(auto_default_tracks(tracks, selection, fallback_language="Japanese"), {2, 4})
+
+    def test_subtitles_none_still_defaults_the_audio(self):
+        tracks = self._title()
+        self.assertEqual(
+            auto_default_tracks(tracks, self._selection(subtitle_selection="none"),
+                                fallback_language="Japanese"), {1})
+
+    def test_the_rule_needs_the_preferred_audio_choice(self):
+        tracks = self._title()
+        self.assertEqual(
+            auto_default_tracks(tracks, self._selection(audio_language="all"),
+                                fallback_language="Japanese"), set())
+        self.assertEqual(
+            auto_default_tracks(tracks, self._selection(audio_language="default"),
+                                fallback_language="Japanese"), set())
+
+    def test_an_empty_preferred_language_defaults_nothing(self):
+        tracks = self._title()
+        self.assertEqual(
+            auto_default_tracks(tracks, self._selection(preferred_language=""),
+                                fallback_language="Japanese"), set())
+
+    def test_no_fallback_language_defaults_nothing(self):
+        tracks = self._title()
+        self.assertEqual(auto_default_tracks(tracks, self._selection(), fallback_language=None), set())
+
+
+class FallbackForcedFlagTests(unittest.TestCase):
+    """The fallback's forced flag: when the page-ordered language stands in for the preferred one,
+    the preferred language's selected main subtitle tracks ride forced — the lone-language
+    rule's answer, for audio in any language the preferred one is not."""
+
+    def _title(self, subs=(("English", 0, False),), audio=("Japanese", "Russian")):
+        """One video track, the given audio languages, and subtitle tracks as
+        (language, stream flags, engine-selected) triples."""
+        tracks = [track(0, "Video")]
+        for number, language in enumerate(audio, start=1):
+            tracks.append(track(number, language=language))
+        for offset, (language, flags, selected) in enumerate(subs):
+            tracks.append(
+                track(len(audio) + 1 + offset, "Subtitles", language, flags=flags, selected=selected))
+        return tracks
+
+    def _selection(self, **kwargs):
+        defaults = dict(audio_language="preferred", subtitle_selection="preferred",
+                        preferred_language="English")
+        defaults.update(kwargs)
+        return TrackSelection(**defaults)
+
+    def test_the_fallback_forces_the_preferred_subtitles(self):
+        # Japanese audio stands in; the English main rides forced, the French one does not.
+        tracks = self._title(subs=(("English", 0, False), ("French", 0, False)))
+        self.assertEqual(
+            auto_forced_tracks(tracks, self._selection(), fallback_language="Japanese"), {3})
+
+    def test_the_derived_variant_never_takes_the_flag(self):
+        # The embedded forced variant is usually empty; the main track is the one that rides.
+        tracks = self._title(subs=(("English", 0, False), ("English", 2048 | 4096, False)))
+        self.assertEqual(auto_forced_tracks(tracks, self._selection(), fallback_language="Japanese"), {3})
+
+    def test_the_preferred_audio_forces_nothing_under_a_fallback(self):
+        tracks = self._title(audio=("English", "Japanese"))
+        self.assertEqual(
+            auto_forced_tracks(tracks, self._selection(), fallback_language="Japanese"), set())
+
+    def test_the_rule_needs_the_preferred_audio_choice(self):
+        tracks = self._title()
+        self.assertEqual(
+            auto_forced_tracks(tracks, self._selection(audio_language="all"),
+                               fallback_language="Japanese"), set())
+        self.assertEqual(
+            auto_forced_tracks(tracks, self._selection(audio_language="default"),
+                               fallback_language="Japanese"), set())
+
+    def test_an_empty_preferred_language_forces_nothing(self):
+        tracks = self._title()
+        self.assertEqual(
+            auto_forced_tracks(tracks, self._selection(preferred_language=""),
+                               fallback_language="Japanese"), set())
+
+    def test_no_fallback_language_forces_nothing(self):
+        tracks = self._title()
+        self.assertEqual(auto_forced_tracks(tracks, self._selection(), fallback_language=None), set())
 
 
 class VideoChoiceTests(unittest.TestCase):

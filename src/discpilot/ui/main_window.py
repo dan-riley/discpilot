@@ -4,7 +4,7 @@ import os
 import re
 from dataclasses import replace
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, FrozenSet, List, Optional, Set, Tuple
 
 from PySide6.QtCore import (
     QEvent,
@@ -28,6 +28,7 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QCheckBox,
     QComboBox,
     QCompleter,
     QDialog,
@@ -98,8 +99,11 @@ from discpilot.settings import (
     load_settings,
     save_settings,
 )
+from discpilot.sheet import identify_row_track, resolution_note
 from discpilot.soundtrack import ListedTrack, listed_tracks, pair_audio_lines
-from discpilot.track_selection import select_default_tracks
+from discpilot.track_selection import (
+    auto_default_tracks, auto_forced_tracks, fallback_audio_language, select_default_tracks,
+)
 from discpilot.ui.settings_dialog import SettingsDialog
 from discpilot.engine.adapter import (
     DiscDrive,
@@ -652,6 +656,12 @@ _DETAIL_FIELD_OBJECT = "detailField"
 _DETAIL_VALUE_OBJECT = "detailValue"
 _DETAIL_EDITOR_OBJECT = "detailEditor"
 _DETAIL_NAME_OBJECT = "detailName"
+# A track's MKV-flag checkbox in the pane's flags row.
+_DETAIL_FLAG_OBJECT = "detailFlag"
+
+# The MKV flags the pane's track checkboxes offer, in display order: the two DiscPilot exposes.
+# Each write replaces the track's whole flag set, so a track stands at exactly these names.
+_MKV_FLAG_NAMES = ("default", "forced")
 
 # Fields standing on one line — the bold label beside a short value — while the longer fields keep
 # the label over its wrapped value. The classification joins them with its combo on the label's line.
@@ -1016,6 +1026,19 @@ class MainWindow(QMainWindow):
         # each title's tracks by title number, and the check state every track row last stood at.
         self._scan_tracks: Dict[int, List[ScannedTrack]] = {}
         self._seeded_track_checks: Dict[Tuple[int, int], bool] = {}
+        # The MKV flag names the user set per (title, track) pair in the pane's flags row, standing
+        # over the scan's own flags; only edited tracks enter it, and the rip writes those alone.
+        self._track_flag_edits: Dict[Tuple[int, int], Set[str]] = {}
+        # The page-ordered audio fallback per title — the first language the release's Soundtrack(s)
+        # section lists that the disc carries — and the titles wearing the no-audio warning.
+        self._audio_fallbacks: Dict[int, str] = {}
+        self._audio_warning_titles: Set[int] = set()
+        # The forced-subtitles sheet's note per title — what the title row wears when the
+        # sheet carries the title; rebuilt by each analysis, dropped with the scan.
+        self._sheet_notes: Dict[int, str] = {}
+        # The track numbers the sheet's rows resolved to per title: checked for the rip and
+        # carrying the forced flag into it. Rebuilt by each analysis, dropped with the scan.
+        self._sheet_flagged_tracks: Dict[int, Set[int]] = {}
         # The current scan's review decisions; a fresh session per analysis, None without one
         self._review: Optional[ReviewSession] = None
         # User corrections over the classifier's verdicts, keyed by scan_local_key: a classification
@@ -1212,8 +1235,9 @@ class MainWindow(QMainWindow):
         self.title_tree.itemChanged.connect(self._item_changed)
         self.title_tree.itemClicked.connect(self._edit_name_on_click)
         self.title_tree.currentItemChanged.connect(self._update_details_panel)
-        # Expanding a title also expands the second level beneath it, so the derived streams (DTS
-        # cores, forced subtitles) show without a second click on each track.
+        # Expanding a title also expands the audio tracks beneath it that carry children, so the
+        # derived streams (DTS cores) show without a second click; subtitle rows stay collapsed —
+        # their derived forced variants would clutter the tree.
         self.title_tree.itemExpanded.connect(self._cascade_title_expansion)
         # Record every click's viewport position so the click-to-edit hit test can tell a Name click from
         # a checkbox/blank click; the global cursor does not move for synthesized clicks.
@@ -1316,6 +1340,7 @@ class MainWindow(QMainWindow):
         self._catalog_worker.naming_style = self._settings.resolved_style()
         self._catalog_worker.preferences = self._settings.selection_preferences()
         self._catalog_worker.rename_commentary = self._settings.rename_commentary
+        self._catalog_worker.use_forced_subs_sheet = self._settings.use_forced_subs_sheet
         self._worker.min_title_length = self._settings.min_title_length
         self.scan_requested.connect(self._worker.scan, Qt.ConnectionType.QueuedConnection)
         self.rip_requested.connect(self._worker.rip, Qt.ConnectionType.QueuedConnection)
@@ -1406,6 +1431,11 @@ class MainWindow(QMainWindow):
         self._has_scan = False
         self._scan_tracks = {}
         self._seeded_track_checks = {}
+        self._track_flag_edits = {}
+        self._audio_fallbacks = {}
+        self._audio_warning_titles = set()
+        self._sheet_notes = {}
+        self._sheet_flagged_tracks = {}
         # Decisions attach to one scan: a new scan starts a new session, dropping the old verdicts.
         self._review = None
         self._analysis = None
@@ -1478,6 +1508,7 @@ class MainWindow(QMainWindow):
         self._catalog_worker.naming_style = settings.resolved_style()
         self._catalog_worker.preferences = settings.selection_preferences()
         self._catalog_worker.rename_commentary = settings.rename_commentary
+        self._catalog_worker.use_forced_subs_sheet = settings.use_forced_subs_sheet
         self._worker.min_title_length = settings.min_title_length
         if settings.resolved_style() != previous:
             self._rerender_naming()
@@ -1508,7 +1539,14 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "Invalid output folder", "The output path is not a folder.")
             return
         try:
-            track_selections, title_names, track_names, output_names, title_folders = self._rip_edits(selected)
+            (
+                track_selections,
+                title_names,
+                track_names,
+                output_names,
+                title_folders,
+                track_flags,
+            ) = self._rip_edits(selected)
         except ValueError as error:
             QMessageBox.warning(self, "Invalid title name", str(error))
             return
@@ -1538,6 +1576,7 @@ class MainWindow(QMainWindow):
                 track_names=track_names,
                 output_names=output_names,
                 title_folders=title_folders,
+                track_flags=track_flags,
             )
         )
 
@@ -1811,6 +1850,11 @@ class MainWindow(QMainWindow):
         self._filename_overrides = {}
         self._scan_tracks = {}
         self._seeded_track_checks = {}
+        self._track_flag_edits = {}
+        self._audio_fallbacks = {}
+        self._audio_warning_titles = set()
+        self._sheet_notes = {}
+        self._sheet_flagged_tracks = {}
         selection = self._settings.track_selection()
         for title in titles:
             item = QTreeWidgetItem(
@@ -2014,6 +2058,10 @@ class MainWindow(QMainWindow):
         classified = 0
         self._applying_analysis = True
         try:
+            # A previous analysis's warnings and sheet notes stand down: the loop below normalizes
+            # each assessed title's icon, and this analysis builds its own state fresh at the end.
+            self._audio_warning_titles.clear()
+            self._sheet_notes.clear()
             for index in range(self.title_tree.topLevelItemCount()):
                 item = self.title_tree.topLevelItem(index)
                 if item is None:
@@ -2052,6 +2100,14 @@ class MainWindow(QMainWindow):
                 if proposal is not None:
                     item.setText(0, proposal.display_name)
                 classified += 1
+            # The analysis knows the release now: the page-ordered audio fallback seeds the titles
+            # the preferred language matched no track on, and the rows left without audio warn. The
+            # sheet's rows resolve against the tracks here too — the note is stored with them, and
+            # the pass at the end paints it once the warnings know their titles.
+            self._apply_audio_fallbacks(listed_audio, assessments, facts_by_key)
+            self._apply_sheet_actions(assessments)
+            self._refresh_audio_warnings()
+            self._refresh_sheet_hints()
         finally:
             self._applying_analysis = False
         # The writes above invalidates only the cells they touched; repaint the whole viewport so
@@ -2163,6 +2219,161 @@ class MainWindow(QMainWindow):
             self._applying_analysis = False
         self.title_tree.viewport().update()
 
+    def _apply_audio_fallbacks(
+        self,
+        listed: Optional[Tuple[ListedTrack, ...]],
+        assessments: Dict[str, TitleAssessment],
+        facts_by_key: Dict[str, TitleFacts],
+    ) -> None:
+        """Seed the audio the page's ordering points at for the titles the preferred language
+        matched no track on: the scan seeded them without audio, and the analysis now knows the
+        release's soundtrack order. The fallback language's tracks are checked under the same
+        preferences, rows the user moved stand as they are, and an indicated extra — whose audio
+        defaults the analysis already set — keeps them. The rule's language stands per title for
+        the forced and default flags (`_auto_forced_tracks` and `_auto_default_tracks` read it)."""
+        selection = self._settings.track_selection()
+        for index in range(self.title_tree.topLevelItemCount()):
+            item = self.title_tree.topLevelItem(index)
+            if item is None:
+                continue
+            title_number = int(item.data(0, Qt.ItemDataRole.UserRole))
+            tracks = self._scan_tracks.get(title_number)
+            if not tracks:
+                continue
+            key = item.data(0, _REVIEW_KEY_ROLE)
+            assessment = assessments.get(key) if key else None
+            title_facts = facts_by_key.get(key) if key else None
+            if assessment is not None and title_facts is not None and _audio_indicator(title_facts, assessment):
+                # The analysis gave this extra its audio defaults; the fallback stands aside.
+                self._audio_fallbacks.pop(title_number, None)
+                continue
+            fallback = fallback_audio_language(tracks, listed or ())
+            if not fallback:
+                self._audio_fallbacks.pop(title_number, None)
+                continue
+            self._audio_fallbacks[title_number] = fallback
+            added = (
+                select_default_tracks(tracks, selection, fallback_language=fallback)
+                - select_default_tracks(tracks, selection)
+            )
+            if not added:
+                continue
+            for row in _all_descendants(item):
+                if not row.flags() & Qt.ItemFlag.ItemIsUserCheckable:
+                    continue
+                track_number = row.data(0, Qt.ItemDataRole.UserRole + 1)
+                if track_number is None:
+                    continue
+                number = int(track_number)
+                if number not in added:
+                    continue
+                row_key = (title_number, number)
+                now = row.checkState(0) == Qt.CheckState.Checked
+                if self._seeded_track_checks.get(row_key, now) != now:
+                    # The row moved off the check state DiscPilot last wrote: the hand stands.
+                    continue
+                row.setCheckState(0, Qt.CheckState.Checked)
+                self._seeded_track_checks[row_key] = True
+
+    def _apply_sheet_actions(self, assessments: Dict[str, TitleAssessment]) -> None:
+        """The forced-subtitles sheet's rows, matched against each title's tracks: the track a row names
+        gets checked and carries the forced flag into the rip, and the title row's note says what
+        was done — or, for the rows the sheet's Track# could not be matched to a track, that the
+        subtitles stand for the user's own review. Rows the user moved stand as they are, the same
+        hand the audio fallbacks respect."""
+        for index in range(self.title_tree.topLevelItemCount()):
+            item = self.title_tree.topLevelItem(index)
+            if item is None:
+                continue
+            title_number = int(item.data(0, Qt.ItemDataRole.UserRole))
+            key = item.data(0, _REVIEW_KEY_ROLE)
+            assessment = assessments.get(key) if key else None
+            tracks = self._scan_tracks.get(title_number)
+            if assessment is None or not assessment.sheet_rows or not tracks:
+                self._sheet_notes.pop(title_number, None)
+                self._sheet_flagged_tracks.pop(title_number, None)
+                continue
+            targets = [identify_row_track(row, tracks) for row in assessment.sheet_rows]
+            flagged: Set[int] = set()
+            for track in targets:
+                if track is not None:
+                    flagged.add(track.number)
+            self._sheet_flagged_tracks[title_number] = flagged
+            self._sheet_notes[title_number] = resolution_note(assessment.sheet_rows, targets)
+            if not flagged:
+                continue
+            for row in _all_descendants(item):
+                if not row.flags() & Qt.ItemFlag.ItemIsUserCheckable:
+                    continue
+                track_number = row.data(0, Qt.ItemDataRole.UserRole + 1)
+                if track_number is None:
+                    continue
+                number = int(track_number)
+                if number not in flagged:
+                    continue
+                row_key = (title_number, number)
+                now = row.checkState(0) == Qt.CheckState.Checked
+                if self._seeded_track_checks.get(row_key, now) != now:
+                    # The row moved off the check state DiscPilot last wrote: the hand stands.
+                    continue
+                row.setCheckState(0, Qt.CheckState.Checked)
+                self._seeded_track_checks[row_key] = True
+
+    def _refresh_audio_warnings(self) -> None:
+        """The title row's no-audio warning: a title carrying audio the selection left unchecked —
+        the preferred language matched no track and the page's ordering pointed at none either —
+        wears the audio icon and says so, for the user to expand and choose. The warning stands
+        only while nothing is checked; a toggle that checks audio lifts it."""
+        for index in range(self.title_tree.topLevelItemCount()):
+            item = self.title_tree.topLevelItem(index)
+            if item is None:
+                continue
+            title_number = int(item.data(0, Qt.ItemDataRole.UserRole))
+            tracks = self._scan_tracks.get(title_number) or ()
+            has_audio = any(track.kind == "Audio" for track in tracks)
+            checked = has_audio and any(
+                row.data(0, _TRACK_KIND_ROLE) == "Audio" and row.checkState(0) == Qt.CheckState.Checked
+                for row in _all_descendants(item)
+            )
+            # The icon and tooltip writes fire itemChanged back into the toggle hook: the set
+            # membership stands as the guard, so a nested pass writes nothing again.
+            if has_audio and not checked:
+                if title_number in self._audio_warning_titles:
+                    continue
+                self._audio_warning_titles.add(title_number)
+                item.setIcon(0, kind_icon("Audio"))
+                item.setToolTip(
+                    0, "{} — No audio is selected; expand the title and choose a language.".format(
+                        _TITLE_NAME_TOOLTIP))
+            elif title_number in self._audio_warning_titles:
+                self._audio_warning_titles.discard(title_number)
+                if title_number in self._sheet_notes:
+                    self._decorate_title_row(item, title_number)
+                else:
+                    item.setIcon(0, QIcon())
+                    item.setToolTip(0, _TITLE_NAME_TOOLTIP)
+
+    def _refresh_sheet_hints(self) -> None:
+        """The title row's forced-subtitles sheet note: a title the sheet carries wears
+        the subtitles icon and says what the sheet notes. The no-audio warning stands over it —
+        the urgent mark owns the row, and the warning's lift restores the note."""
+        for index in range(self.title_tree.topLevelItemCount()):
+            item = self.title_tree.topLevelItem(index)
+            if item is None:
+                continue
+            title_number = int(item.data(0, Qt.ItemDataRole.UserRole))
+            if title_number in self._audio_warning_titles:
+                continue
+            self._decorate_title_row(item, title_number)
+
+    def _decorate_title_row(self, item: QTreeWidgetItem, title_number: int) -> None:
+        """The sheet note's icon and tooltip on a title row; a row without a note stands plain."""
+        note = self._sheet_notes.get(title_number)
+        if note is None:
+            return
+        item.setIcon(0, kind_icon("Subtitles"))
+        item.setToolTip(0, "{} — {:s}".format(_TITLE_NAME_TOOLTIP, note))
+
     def _reapply_track_selection(self) -> None:
         """Re-seed the on-screen tree's track checks under the settings that just changed (the
         Selection tab): a row stands at the check state DiscPilot last wrote it to, and a row the
@@ -2180,7 +2391,12 @@ class MainWindow(QMainWindow):
             if not tracks:
                 continue
             by_number = {track.number: track for track in tracks}
-            preselected = select_default_tracks(tracks, selection)
+            preselected = select_default_tracks(
+                tracks, selection, fallback_language=self._audio_fallbacks.get(title_number)
+            )
+            # The sheet's resolved tracks stay checked through the re-seed: what DiscPilot wrote
+            # for them is the state a row standing at is measured against.
+            sheet_flagged = self._sheet_flagged_tracks.get(title_number, ())
             for row in _all_descendants(title_item):
                 if not row.flags() & Qt.ItemFlag.ItemIsUserCheckable:
                     continue
@@ -2193,12 +2409,16 @@ class MainWindow(QMainWindow):
                 if self._seeded_track_checks.get(key, now) != now:
                     # The row moved off the check state DiscPilot last wrote: the hand stands.
                     continue
-                row.setCheckState(
-                    0,
-                    Qt.CheckState.Checked if track.number in preselected else Qt.CheckState.Unchecked,
-                )
-                self._seeded_track_checks[key] = track.number in preselected
+                checked = track.number in preselected or track.number in sheet_flagged
+                row.setCheckState(0, Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked)
+                self._seeded_track_checks[key] = checked
+        self._refresh_audio_warnings()
         self.title_tree.viewport().update()
+        # The forced flag the selection rules set moves with the settings too, and a row whose
+        # check stood still fires no itemChanged: refresh the pane so its boxes stand at the new state.
+        current = self.title_tree.currentItem()
+        if current is not None:
+            self._update_details_panel(current, current)
 
     @Slot()
     def _movie_name_edited(self) -> None:
@@ -2562,6 +2782,10 @@ class MainWindow(QMainWindow):
                 for field, value in pairs
                 if field != "Name"
             )
+            # The flags row stands even when the scan reported no flags, so its checkboxes can set
+            # them: it keeps the position the engine's text held, or lands last when there was none.
+            if not any(field == "MKV flags" for field, _ in rest):
+                rest = (*rest, ("MKV flags", ""))
             return (("Name", item.text(1)), *rest)
         if not pairs:
             return ()
@@ -2651,7 +2875,8 @@ class MainWindow(QMainWindow):
         """Show the selected title's or track's facts in the Details panel: the name heads them as
         a centred line, the fields that run short stand on one line with the bold label beside the
         value, and the longer ones keep the label over its wrapped value. The classification's combo
-        fits on its label's line; the filename keeps its field on a line of its own."""
+        fits on its label's line; the filename keeps its field on a line of its own; a track's MKV
+        flags row carries its Default/Forced checkboxes."""
         focused = self.focusWidget()
         pane_focus = focused is not None and self.details_view.isAncestorOf(focused)
         self._clear_details()
@@ -2675,6 +2900,28 @@ class MainWindow(QMainWindow):
             default=0,
         )
         for field, value in pairs:
+            if field == "MKV flags" and current.parent() is not None:
+                # A track's flags row is the editing surface: the Default/Forced checkboxes stand
+                # at the flags the row carries — the user's edits over the scan's own.
+                label = QLabel(field)
+                label.setFont(bold)
+                label.setObjectName(_DETAIL_FIELD_OBJECT)
+                row = QHBoxLayout()
+                row.setContentsMargins(0, 0, 0, 0)
+                row.setSpacing(6)
+                row.addWidget(label)
+                current_flags = self._track_flags_for(current)
+                for flag_name in _MKV_FLAG_NAMES:
+                    box = QCheckBox(flag_name.capitalize())
+                    box.setObjectName(_DETAIL_FLAG_OBJECT)
+                    box.setChecked(flag_name in current_flags)
+                    box.toggled.connect(
+                        lambda checked, n=flag_name, i=current: self._mkv_flag_toggled(i, n, checked)
+                    )
+                    row.addWidget(box)
+                row.addStretch(1)
+                self._details_layout.addLayout(row)
+                continue
             if not value:
                 continue
             if field == "Name":
@@ -2772,6 +3019,66 @@ class MainWindow(QMainWindow):
             edit.editingFinished.connect(lambda e=edit, k=key: self._filename_chosen(k, e))
             return edit
         return None
+
+    def _auto_forced_tracks(self, title_number: int) -> Set[int]:
+        """The track numbers the selection rules force for one title, under the settings as they
+        stand: computed from the scan's tracks and the current selection, so a settings change
+        moves them the way it moves the checks."""
+        tracks = self._scan_tracks.get(title_number)
+        if not tracks:
+            return set()
+        return auto_forced_tracks(
+            tracks, self._settings.track_selection(),
+            fallback_language=self._audio_fallbacks.get(title_number),
+        )
+
+    def _auto_default_tracks(self, title_number: int) -> Set[int]:
+        """The track numbers the selection rules mark default for one title, under the settings as
+        they stand: computed from the scan's tracks and the current selection, so a settings change
+        moves them the way it moves the checks."""
+        tracks = self._scan_tracks.get(title_number)
+        if not tracks:
+            return set()
+        return auto_default_tracks(
+            tracks, self._settings.track_selection(),
+            fallback_language=self._audio_fallbacks.get(title_number),
+        )
+
+    def _track_flags_for(self, item: QTreeWidgetItem) -> Set[str]:
+        """The MKV flag names a track row stands at: the user's edits when it has any, else the
+        flags the scan reported plus the ones the selection rules set for it — forced, and the
+        default the stand-in rules mark on the tracks they stand in — plus the forced flag the
+        forced-subtitles sheet's rows resolved the track to."""
+        title_number = int(item.data(0, Qt.ItemDataRole.UserRole))
+        track_number = int(item.data(0, Qt.ItemDataRole.UserRole + 1))
+        key = (title_number, track_number)
+        if key in self._track_flag_edits:
+            return self._track_flag_edits[key]
+        flags: Set[str] = set()
+        for track in self._scan_tracks.get(title_number, ()):
+            if track.number == track_number:
+                flags = set(track.mkv_flags)
+                break
+        if track_number in self._auto_forced_tracks(title_number):
+            flags.add("forced")
+        if track_number in self._auto_default_tracks(title_number):
+            flags.add("default")
+        if track_number in self._sheet_flagged_tracks.get(title_number, ()):
+            flags.add("forced")
+        return flags
+
+    def _mkv_flag_toggled(self, item: QTreeWidgetItem, name: str, checked: bool) -> None:
+        """Record a Default/Forced checkbox toggle: the row's whole flag set stands at the edits,
+        replacing the scan's flags for the rip. The pane is not rebuilt — the checkbox the user
+        clicked keeps the state it shows."""
+        title_number = int(item.data(0, Qt.ItemDataRole.UserRole))
+        track_number = int(item.data(0, Qt.ItemDataRole.UserRole + 1))
+        flags = self._track_flags_for(item)
+        if checked:
+            flags.add(name)
+        else:
+            flags.discard(name)
+        self._track_flag_edits[(title_number, track_number)] = flags
 
     def _classification_chosen(self, key: str, value: str) -> None:
         """The user corrected a title's classification: record it over the classifier's and re-render
@@ -3025,21 +3332,26 @@ class MainWindow(QMainWindow):
         Dict[Tuple[int, int], str],
         Dict[int, str],
         Dict[int, str],
+        Dict[Tuple[int, int], FrozenSet[str]],
     ]:
         """The rip's reviewed values: track selections, MakeMKV Name metadata, track names, output
-        filenames, and each title's destination folder relative to the output folder.
+        filenames, each title's destination folder relative to the output folder, and the MKV flag
+        names the pane's checkboxes set.
 
         The Name metadata carries a title's text only when it differs from the engine's, as
         before. Output filenames and destinations follow `_wired_destination`: with an analysis every
         selected title carries its proposal's stem or its edit's re-rendered name under the library
         folder (and the extras subfolder); without one, only edited titles carry a name and every
-        title rips flat, as it always did.
+        title rips flat, as it always did. The flags carry the tracks the user edited, the ones the
+        selection rules force, and the ones the forced-subtitles sheet resolved to — the rest keep the
+        engine's own flags.
         """
         track_selections: Dict[Tuple[int, int], bool] = {}
         title_names: Dict[int, str] = {}
         track_names: Dict[Tuple[int, int], str] = {}
         output_names: Dict[int, str] = {}
         title_folders: Dict[int, str] = {}
+        track_flags: Dict[Tuple[int, int], FrozenSet[str]] = {}
         for index in range(self.title_tree.topLevelItemCount()):
             item = self.title_tree.topLevelItem(index)
             if item is None:
@@ -3056,15 +3368,29 @@ class MainWindow(QMainWindow):
                 title_folders[title_number] = rel
             elif item.text(0) != item.data(0, Qt.ItemDataRole.UserRole + 4):
                 output_names[title_number] = filename_from_title_name(item.text(0))
+            auto_forced = self._auto_forced_tracks(title_number)
+            auto_default = self._auto_default_tracks(title_number)
+            sheet_flagged = self._sheet_flagged_tracks.get(title_number, ())
             for child in _all_descendants(item):
                 track_number = child.data(0, Qt.ItemDataRole.UserRole + 1)
                 if track_number is None:
                     continue
-                key = (title_number, int(track_number))
+                number = int(track_number)
+                key = (title_number, number)
                 track_selections[key] = child.checkState(0) == Qt.CheckState.Checked
                 if child.text(1) != child.data(0, Qt.ItemDataRole.UserRole + 4):
                     track_names[key] = child.text(1)
-        return track_selections, title_names, track_names, output_names, title_folders
+                # An edited track carries its edits; the rules' own tracks and the sheet's carry
+                # the scan's flags with theirs added, so the engine writes them; the rest keep the
+                # engine's.
+                if (
+                    key in self._track_flag_edits
+                    or number in auto_forced
+                    or number in auto_default
+                    or number in sheet_flagged
+                ):
+                    track_flags[key] = frozenset(self._track_flags_for(child))
+        return track_selections, title_names, track_names, output_names, title_folders, track_flags
 
     def _item_changed(self, item: QTreeWidgetItem, column: int) -> None:
         if column == 0 and item.parent() is None:
@@ -3076,13 +3402,20 @@ class MainWindow(QMainWindow):
                 except ValueError:
                     item.setToolTip(0, "Enter a non-empty title name to generate a filename.")
                 else:
-                    item.setToolTip(0, _TITLE_NAME_TOOLTIP)
+                    note = self._sheet_notes.get(int(item.data(0, Qt.ItemDataRole.UserRole)))
+                    item.setToolTip(
+                        0, "{} — {:s}".format(_TITLE_NAME_TOOLTIP, note) if note else _TITLE_NAME_TOOLTIP
+                    )
                 # A renamed title reads as identified: the dim lifts with the new name. The analysis's
                 # own proposed names never lift it — only an edit outside the analysis does.
                 if not self._applying_analysis and item.data(0, _UNIDENTIFIED_ROLE):
                     item.setData(0, _UNIDENTIFIED_ROLE, False)
             # The Name field is the review surface: whatever it holds is the decision.
             self._record_name_decision(item)
+        # A toggle under a title moves that title's no-audio warning with the checks. The applying
+        # pass refreshes it once at its end (`_render_analysis`).
+        if self._audio_warning_titles and item.parent() is not None and not self._applying_analysis:
+            self._refresh_audio_warnings()
         # Facts shown in the panel can change with a rename. An applying pass refreshes the pane once
         # at its end; a rebuild per write would churn its editors and pull focus off the tree.
         if item is self.title_tree.currentItem() and not self._applying_analysis:
@@ -3101,13 +3434,14 @@ class MainWindow(QMainWindow):
 
     @Slot(QTreeWidgetItem)
     def _cascade_title_expansion(self, item: QTreeWidgetItem) -> None:
-        """Expanding a title also expands the tracks beneath it that carry children — the derived
-        streams one level deeper — so they show without a second click. Track rows still expand on
-        their own arrow alone."""
+        """Expanding a title also expands the audio tracks beneath it that carry children — the
+        derived streams one level deeper — so they show without a second click. Subtitle rows stay
+        collapsed: their derived forced variants would clutter the tree, and a collapsed row is
+        still checked and still rides the rip. Track rows expand on their own arrow alone."""
         if item.parent() is not None:
             return
         for descendant in _all_descendants(item):
-            if descendant.childCount():
+            if descendant.childCount() and descendant.data(0, _TRACK_KIND_ROLE) == "Audio":
                 descendant.setExpanded(True)
 
     def _edit_name_on_click(self, item: QTreeWidgetItem, column: int) -> None:

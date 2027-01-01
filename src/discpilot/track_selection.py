@@ -8,9 +8,10 @@ it at the scan, and the other choices and the preferences are DiscPilot's.
 """
 
 from dataclasses import dataclass
-from typing import Dict, List, Sequence, Set
+from typing import Dict, List, Optional, Sequence, Set
 
-from .engine.adapter import FLAG_CORE_AUDIO, FLAG_FORCED_SUBTITLES, ScannedTrack
+from .engine.adapter import FLAG_CORE_AUDIO, FLAG_DERIVED_STREAM, FLAG_FORCED_SUBTITLES, ScannedTrack
+from .soundtrack import ListedTrack, base_language
 
 # The menu choices the selection is built from; "default" defers to MakeMKV's own selection.
 AUDIO_LANGUAGES = ("default", "preferred", "all")
@@ -52,12 +53,17 @@ class TrackSelection:
     preferred_language: str = ""
 
 
-def select_default_tracks(tracks: Sequence[ScannedTrack], selection: TrackSelection) -> Set[int]:
-    """The track numbers the review tree pre-checks for one title under these preferences."""
+def select_default_tracks(
+    tracks: Sequence[ScannedTrack], selection: TrackSelection, fallback_language: Optional[str] = None
+) -> Set[int]:
+    """The track numbers the review tree pre-checks for one title under these preferences.
+    `fallback_language` — the page's first listed language the disc carries — stands in for the
+    preferred one when the preferred matches no audio track (see `_effective_audio_language`)."""
     preferred = selection.preferred_language.strip().casefold()
     # A lone language stands in for the preferred one for the audio: a title whose audio is
-    # all in one language the preferred one is not selects that language anyway.
-    audio_preferred = _lone_audio_language(tracks, selection.audio_language, preferred)
+    # all in one language the preferred one is not selects that language anyway, and so does
+    # the page-ordered fallback when the preferred one matches no track among several.
+    audio_preferred = _effective_audio_language(tracks, selection, preferred, fallback_language)
     by_number = {track.number: track for track in tracks}
     selected: Set[int] = set()
     seen_video = False
@@ -100,6 +106,81 @@ def select_default_tracks(tracks: Sequence[ScannedTrack], selection: TrackSelect
     return selected
 
 
+def auto_forced_tracks(
+    tracks: Sequence[ScannedTrack], selection: TrackSelection, fallback_language: Optional[str] = None
+) -> Set[int]:
+    """The track numbers whose MKV forced flag the selection rules set: when the audio the seed
+    selects stands in a language the preferred one is not — the lone-language rule, or the
+    page-ordered fallback — the preferred language's own subtitle tracks the seed selects stand
+    forced, so players show them over the foreign audio. The embedded (derived) forced variants
+    never take it — they are usually empty, and the main track is the one that rides. A rule that
+    does not fire flags nothing."""
+    preferred = selection.preferred_language.strip().casefold()
+    if _effective_audio_language(tracks, selection, preferred, fallback_language) == preferred:
+        return set()
+    flagged: Set[int] = set()
+    for track in tracks:
+        if track.kind != "Subtitles" or track.stream_flags & FLAG_DERIVED_STREAM:
+            continue
+        if track.language.strip().casefold() != preferred:
+            continue
+        if _subtitle_selected(track, selection, preferred):
+            flagged.add(track.number)
+    return flagged
+
+
+def auto_default_tracks(
+    tracks: Sequence[ScannedTrack], selection: TrackSelection, fallback_language: Optional[str] = None
+) -> Set[int]:
+    """The track numbers whose MKV default flag the selection rules set: when an audio stands in
+    a language the preferred one is not — the lone-language rule or the page-ordered fallback —
+    the stand-in language's selected audio tracks and the preferred language's selected main
+    subtitle tracks stand default too, so players open the rip on the tracks DiscPilot chose
+    whichever rule stood the audio in. Derived streams (a core audio track, an embedded subtitle
+    variant) and a commentary never take it."""
+    preferred = selection.preferred_language.strip().casefold()
+    if _effective_audio_language(tracks, selection, preferred, fallback_language) == preferred:
+        return set()
+    selected = select_default_tracks(tracks, selection, fallback_language=fallback_language)
+    flagged: Set[int] = set()
+    for track in tracks:
+        if track.number not in selected:
+            continue
+        if track.stream_flags & FLAG_DERIVED_STREAM or track.commentary:
+            continue
+        if track.kind == "Audio":
+            flagged.add(track.number)
+        elif track.kind == "Subtitles" and track.language.strip().casefold() == preferred:
+            flagged.add(track.number)
+    return flagged
+
+
+def fallback_audio_language(
+    tracks: Sequence[ScannedTrack], listed: Sequence[ListedTrack]
+) -> Optional[str]:
+    """The disc's audio language the page's ordering points at, casefolded as the engine spells
+    it: the first language the Soundtrack(s) section lists that the disc's audio actually carries.
+    The page leads with a release's primary language, so its first language the disc carries stands
+    as the default when the preferred one matches no track. An audio-description line is not a
+    default language and stands out; commentary lines never reach the list. None when the page
+    lists no soundtrack, or none of its languages the disc carries."""
+    if not listed:
+        return None
+    languages = _audio_languages(tracks)
+    if not languages:
+        return None
+    bases = {base_language(language) for language in languages}
+    for entry in listed:
+        if entry.descriptive or not entry.language.strip():
+            continue
+        base = base_language(entry.language.strip().casefold())
+        if base in bases:
+            for language in sorted(languages):
+                if base_language(language) == base:
+                    return language
+    return None
+
+
 def _kind_selected(track: ScannedTrack, choice: str, preferred: str) -> bool:
     """Whether a track passes its kind's choice. "default" defers to MakeMKV: the track keeps
     whatever the engine selected for it at the scan; "none" takes nothing."""
@@ -108,6 +189,49 @@ def _kind_selected(track: ScannedTrack, choice: str, preferred: str) -> bool:
     if choice == "none":
         return False
     return _language_matches(track.language, choice, preferred)
+
+
+def _audio_languages(tracks: Sequence[ScannedTrack]) -> Set[str]:
+    """The casefolded languages the title's real audio carries: commentary and empty names out."""
+    languages = {track.language.strip().casefold() for track in tracks
+                 if track.kind == "Audio" and not track.commentary}
+    languages.discard("")
+    return languages
+
+
+def _fallback_language_stands(
+    tracks: Sequence[ScannedTrack], selection: TrackSelection, preferred: str,
+    fallback_language: Optional[str],
+) -> Optional[str]:
+    """The casefolded fallback language when the page-ordered rule stands: the audio choice is
+    "preferred", the preferred language matches no real audio track among several, the lone
+    language did not answer first, and the page's ordering points at a language the disc
+    carries. None otherwise."""
+    if selection.audio_language != "preferred" or not preferred or not fallback_language:
+        return None
+    if _lone_audio_language(tracks, selection.audio_language, preferred) != preferred:
+        # The lone-language rule answered first.
+        return None
+    languages = _audio_languages(tracks)
+    fallback = fallback_language.strip().casefold()
+    if preferred in languages or fallback not in languages:
+        return None
+    return fallback
+
+
+def _effective_audio_language(
+    tracks: Sequence[ScannedTrack], selection: TrackSelection, preferred: str,
+    fallback_language: Optional[str],
+) -> str:
+    """The language the audio choice weighs tracks against: the preferred one, the lone language
+    standing in for it, or — the preferred one matching no track among several — the fallback
+    language, when the disc carries it. The fallback is the page's ordering's answer to a disc
+    that does not match the page: its first listed language the disc carries stands as the
+    release's default rather than the rip coming up without audio."""
+    lone = _lone_audio_language(tracks, selection.audio_language, preferred)
+    if lone != preferred:
+        return lone
+    return _fallback_language_stands(tracks, selection, preferred, fallback_language) or preferred
 
 
 def _lone_audio_language(tracks: Sequence[ScannedTrack], choice: str, preferred: str) -> str:
@@ -119,9 +243,7 @@ def _lone_audio_language(tracks: Sequence[ScannedTrack], choice: str, preferred:
     every track."""
     if choice != "preferred" or not preferred:
         return preferred
-    languages = {track.language.strip().casefold() for track in tracks
-                 if track.kind == "Audio" and not track.commentary}
-    languages.discard("")
+    languages = _audio_languages(tracks)
     if len(languages) == 1:
         lone = next(iter(languages))
         if lone != preferred:

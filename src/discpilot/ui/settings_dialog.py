@@ -189,6 +189,7 @@ class SettingsDialog(QDialog):
             track_codec_names=self._codec_name_pairs(),
             rename_audio_tracks=self.rename_audio_check.isChecked(),
             rename_commentary=self.rename_commentary_check.isChecked(),
+            use_forced_subs_sheet=self.forced_subs_sheet_check.isChecked(),
             audio_name_codec=self.audio_codec_check.isChecked(),
             audio_name_channels=self.audio_channels_check.isChecked(),
             audio_name_language=self.audio_language_check.isChecked(),
@@ -221,6 +222,17 @@ class SettingsDialog(QDialog):
         self.tmdb_key_edit.setPlaceholderText("optional")
         form.addRow("TMDb API key", self.tmdb_key_edit)
         form.addRow(note)
+        self.forced_subs_sheet_check = QCheckBox("Look discs up on the forced-subtitles sheet")
+        self.forced_subs_sheet_check.setToolTip(
+            "After a scan, check the disc's titles against a community-maintained sheet that tracks "
+            "which releases carry forced subtitles and which need the forced flag on. A title on the "
+            "sheet displays a subtitles icon, and the sheet's note on it joins the row's "
+            "tooltip. A row that names one of the disc's tracks gets that track selected and "
+            "includes the forced flag; a row that matches no track says to review the subtitle "
+            "tracks by hand. The sheet is fetched on first use and kept for a week before being refreshed."
+        )
+        self.forced_subs_sheet_check.setChecked(self._settings.use_forced_subs_sheet)
+        form.addRow(self.forced_subs_sheet_check)
         return page
 
     def _naming_tab(self) -> QWidget:

@@ -7,8 +7,8 @@ operation, a rip included: a version pick never waits behind the rip the engine 
 """
 
 import os
-from dataclasses import dataclass
-from typing import Dict, List, Optional, Tuple
+from dataclasses import dataclass, field
+from typing import Dict, FrozenSet, List, Optional, Tuple
 
 from PySide6.QtCore import QObject, Signal, Slot
 
@@ -20,12 +20,19 @@ from discpilot.classify import SelectionPreferences
 from discpilot.engine.adapter import EngineAdapter, ScannedTitle
 from discpilot.matcher import MatchSelection
 from discpilot.naming import JELLYFIN, NamingStyle
+from discpilot.sheet import ForcedSheet
 
 
 def _film_cache() -> DvdCompareCatalog:
     """A cache-backed DVDCompare client for the version precompute: its `cached_film` peek says
     which candidate pages the cache already holds, so a precomputed view never fetches."""
     return DvdCompareCatalog(cache=FileCache(default_cache_dir()))
+
+
+def _forced_sheet() -> ForcedSheet:
+    """A cache-backed forced-subtitles sheet: the first analysis of the week fetches it,
+    the rest read the cache, exactly like the catalog clients."""
+    return ForcedSheet(FileCache(default_cache_dir()))
 
 
 @dataclass(frozen=True)
@@ -38,6 +45,8 @@ class RipRequest:
     output_names: Dict[int, str]
     # Per-title destination folder relative to output_folder
     title_folders: Optional[Dict[int, str]] = None
+    # MKV flag names to write per (title, track) pair; tracks left out keep the engine's flags
+    track_flags: Dict[Tuple[int, int], FrozenSet[str]] = field(default_factory=dict)
 
 
 class EngineWorker(QObject):
@@ -110,6 +119,9 @@ class EngineWorker(QObject):
                             {key: value for key, value in request.title_names.items() if key in group},
                             {key: value for key, value in request.track_names.items() if key[0] in group},
                             group_names,
+                            track_flags={
+                                key: value for key, value in request.track_flags.items() if key[0] in group
+                            },
                         )
                     )
                 except Exception as error:
@@ -182,6 +194,14 @@ class CatalogWorker(QObject):
         self.preferences: SelectionPreferences = SelectionPreferences()
         # Whether commentary identification runs at all, set from the settings the same way.
         self.rename_commentary: bool = True
+        # Whether the forced-subtitles sheet is consulted at all, set from the settings
+        # the same way; off by default, so the sheet is never fetched until the user opts in.
+        self.use_forced_subs_sheet: bool = False
+
+    def _forced_subs_sheet(self) -> Optional[ForcedSheet]:
+        """The forced-subtitles sheet when the setting is on, None when it is off — the
+        sheet is then never fetched, cached or consulted at all."""
+        return _forced_sheet() if self.use_forced_subs_sheet else None
 
     @Slot(str, object, str)
     def analyze(self, source: str, titles: List[ScannedTitle], disc_label: str = "") -> None:
@@ -199,6 +219,7 @@ class CatalogWorker(QObject):
                 preferences=self.preferences,
                 rename_commentary=self.rename_commentary,
                 disc_label=disc_label,
+                sheet=self._forced_subs_sheet(),
                 on_message=self.message_received.emit,
                 on_progress=self.analysis_progress.emit,
             )
@@ -241,6 +262,7 @@ class CatalogWorker(QObject):
                     query=self._last_query,
                     candidates=candidates,
                     precision=(precision,),
+                    sheet=self._forced_subs_sheet(),
                     scan_id=analysis.facts.scan_id,
                 )
                 self.version_ready.emit(selection, view)
@@ -262,6 +284,7 @@ class CatalogWorker(QObject):
                         query=self._last_query,
                         candidates=candidates,
                         precision=(precision,) if precision is not None else (),
+                        sheet=self._forced_subs_sheet(),
                         scan_id=analysis.facts.scan_id,
                     )
                     self.version_ready.emit(selection, view)
@@ -305,6 +328,7 @@ class CatalogWorker(QObject):
                 query=self._last_query,
                 candidates=match.candidates if match is not None else (),
                 precision=(self._last_precision,) if self._last_precision is not None else (),
+                sheet=self._forced_subs_sheet(),
                 scan_id=previous.facts.scan_id,
             )
             self._last_analysis = analysis
@@ -348,6 +372,7 @@ class CatalogWorker(QObject):
                 # None, not (): with no hit to reuse the lookup runs again, and its title path
                 # searches TheDiscDB for what was typed.
                 precision=(self._last_precision,) if self._last_precision is not None else None,
+                sheet=self._forced_subs_sheet(),
                 scan_id=previous.facts.scan_id if previous is not None else None,
             )
             self._last_analysis = analysis

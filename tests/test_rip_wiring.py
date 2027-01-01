@@ -112,7 +112,7 @@ class RipWiringTests(unittest.TestCase):
 
     def test_an_untouched_field_rips_the_proposals_stem_under_the_library_folder(self):
         window = self._open(_analysis())
-        _, title_names, _, output_names, title_folders = window._rip_edits([0, 1])
+        _, title_names, _, output_names, title_folders, _ = window._rip_edits([0, 1])
         # The proposal's display name is the title's Name metadata; the stem is the filename. The
         # unnamed trailer keeps the name the disc authored for it, prefixed as a trailer, so it
         # carries a metadata entry too.
@@ -127,7 +127,7 @@ class RipWiringTests(unittest.TestCase):
     def test_an_edited_main_feature_re_renders_the_template_and_keeps_its_destination(self):
         window = self._open(_analysis())
         window.title_tree.topLevelItem(0).setText(0, "My Own Cut")
-        _, _, _, output_names, title_folders = window._rip_edits([0])
+        _, _, _, output_names, title_folders, _ = window._rip_edits([0])
         # The edit refines the title: the style's year and id tags survive around it.
         self.assertEqual(output_names[0], "My Own Cut (1999) [tmdbid-123].mkv")
         self.assertEqual(title_folders[0], _FOLDER)
@@ -135,7 +135,7 @@ class RipWiringTests(unittest.TestCase):
     def test_a_typed_label_keeps_the_file_beginning_with_the_folder_name(self):
         window = self._open(_analysis())
         window.title_tree.topLevelItem(0).setText(0, "The Example Movie - Theatrical Cut")
-        _, _, _, output_names, title_folders = window._rip_edits([0])
+        _, _, _, output_names, title_folders, _ = window._rip_edits([0])
         # The year and id land right after the title, the label after them — Jellyfin's
         # multiple-versions rule wants the file to begin with the folder's name.
         self.assertEqual(output_names[0], "The Example Movie (1999) [tmdbid-123] - Theatrical Cut.mkv")
@@ -144,7 +144,7 @@ class RipWiringTests(unittest.TestCase):
     def test_an_edited_extra_keeps_its_text_as_the_whole_name(self):
         window = self._open(_analysis())
         window.title_tree.topLevelItem(1).setText(0, "My Trailer Cut")
-        _, _, _, output_names, title_folders = window._rip_edits([1])
+        _, _, _, output_names, title_folders, _ = window._rip_edits([1])
         self.assertEqual(output_names[1], "My Trailer Cut.mkv")
         self.assertEqual(title_folders[1], os.path.join(_FOLDER, TRAILERS))
 
@@ -164,7 +164,7 @@ class RipWiringTests(unittest.TestCase):
         self.assertEqual(window._library_folder(), "A Better Movie (1999) [tmdbid-123]")
         self.assertEqual(window.title_tree.topLevelItem(0).text(0), "A Better Movie")
         self.assertEqual(window.title_tree.topLevelItem(1).text(0), "Trailers - Raw trailer title")
-        _, _, _, output_names, title_folders = window._rip_edits([0, 1])
+        _, _, _, output_names, title_folders, _ = window._rip_edits([0, 1])
         self.assertEqual(output_names[0], "A Better Movie (1999) [tmdbid-123].mkv")
         self.assertEqual(output_names[1], "Trailers - Raw trailer title.mkv")
         self.assertEqual(title_folders[0], "A Better Movie (1999) [tmdbid-123]")
@@ -177,7 +177,7 @@ class RipWiringTests(unittest.TestCase):
         window._movie_name_edited()
         # The edit carries no label, so its whole text was the title part: the movie name replaces it.
         self.assertEqual(window.title_tree.topLevelItem(0).text(0), "A Better Movie")
-        _, _, _, output_names, title_folders = window._rip_edits([0])
+        _, _, _, output_names, title_folders, _ = window._rip_edits([0])
         # The row stands at its proposal again, ripping under the renamed folder.
         self.assertEqual(output_names[0], "A Better Movie (1999) [tmdbid-123].mkv")
         self.assertEqual(title_folders[0], "A Better Movie (1999) [tmdbid-123]")
@@ -189,7 +189,7 @@ class RipWiringTests(unittest.TestCase):
         window._movie_name_edited()
         # The edit re-parses: the title part takes the new movie name, the typed label stands.
         self.assertEqual(window.title_tree.topLevelItem(0).text(0), "A Better Movie - Theatrical Cut")
-        _, _, _, output_names, title_folders = window._rip_edits([0])
+        _, _, _, output_names, title_folders, _ = window._rip_edits([0])
         self.assertEqual(output_names[0], "A Better Movie (1999) [tmdbid-123] - Theatrical Cut.mkv")
         self.assertEqual(title_folders[0], "A Better Movie (1999) [tmdbid-123]")
 
@@ -227,7 +227,7 @@ class RipWiringTests(unittest.TestCase):
         window.movie_edit.setText("A Better Movie")
         window._movie_name_edited()
         self.assertEqual(window.title_tree.topLevelItem(1).text(0), "Trailers - A Better Movie")
-        _, _, _, output_names, title_folders = window._rip_edits([1])
+        _, _, _, output_names, title_folders, _ = window._rip_edits([1])
         self.assertEqual(output_names[1], "Trailers - A Better Movie.mkv")
         self.assertEqual(title_folders[1], os.path.join("A Better Movie (1999) [tmdbid-123]", TRAILERS))
 
@@ -238,7 +238,7 @@ class RipWiringTests(unittest.TestCase):
 
     def test_without_an_analysis_everything_rips_flat(self):
         window = self._open()
-        _, title_names, _, output_names, title_folders = window._rip_edits([0])
+        _, title_names, _, output_names, title_folders, _ = window._rip_edits([0])
         self.assertEqual(output_names, {})
         self.assertEqual(title_folders, {})
         self.assertEqual(title_names, {})

@@ -1,7 +1,7 @@
 """Translate the public guiserver API into app-owned values."""
 
 from dataclasses import dataclass
-from typing import Callable, Dict, List, Optional, Protocol, Tuple
+from typing import Callable, Dict, FrozenSet, List, Optional, Protocol, Set, Tuple
 
 from discpilot.discinfo import parse_duration_seconds, parse_size_bytes
 
@@ -161,6 +161,9 @@ class ScannedTrack:
     # The CoreAudio/DerivedStream bits: this track is the core or derived copy of another one (a
     # DTS core inside a DTS-HD track), so it belongs to its parent, never stands on its own.
     derived: bool = False
+    # The MKV flag names the engine reports for the track ("default", "forced"). A rip writes
+    # reviewed values back through the rip plan's track_flags map, replacing the whole set.
+    mkv_flags: FrozenSet[str] = frozenset()
     # Video-track only, like the facts they feed (discinfo.VideoFacts).
     resolution: str = ""
     aspect_ratio: str = ""
@@ -231,6 +234,8 @@ class _EngineTitle(Protocol):
 class _EngineTrack(Protocol):
     selected: bool
     name: str
+    # The MKV flag names the track carries ("default", "forced"); assignable as a whole set.
+    mkv_flags: Set[str]
 
     def info(self, attribute: int) -> str: ...
 
@@ -260,6 +265,7 @@ class _EngineSession(Protocol):
         titles: Optional[Dict[int, str]] = None,
         track_selections: Optional[Dict[Tuple[int, int], bool]] = None,
         track_names: Optional[Dict[Tuple[int, int], str]] = None,
+        track_flags: Optional[Dict[Tuple[int, int], FrozenSet[str]]] = None,
     ) -> List[str]: ...
 
     def cancel(self) -> None: ...
@@ -363,6 +369,7 @@ def _scanned_tracks(tracks: Dict[int, "_EngineTrack"]) -> List[ScannedTrack]:
                 channel_layout=track.info(ATTR_AUDIO_CHANNEL_LAYOUT),
                 commentary=bool(flags & (FLAG_DIRECTORS_COMMENTS | FLAG_ALTERNATE_DIRECTORS_COMMENTS)),
                 derived=bool(flags & (FLAG_CORE_AUDIO | FLAG_DERIVED_STREAM)),
+                mkv_flags=frozenset(track.mkv_flags),
                 resolution=track.info(ATTR_VIDEO_SIZE),
                 aspect_ratio=track.info(ATTR_VIDEO_ASPECT_RATIO),
                 frame_rate=track.info(ATTR_VIDEO_FRAME_RATE),
@@ -454,6 +461,7 @@ class EngineAdapter:
         title_names: Optional[Dict[int, str]] = None,
         track_names: Optional[Dict[Tuple[int, int], str]] = None,
         output_names: Optional[Dict[int, str]] = None,
+        track_flags: Optional[Dict[Tuple[int, int], FrozenSet[str]]] = None,
     ) -> List[str]:
         if self._session is None:
             raise RuntimeError("scan a source before starting a rip")
@@ -464,6 +472,7 @@ class EngineAdapter:
             titles=title_names or {},
             track_selections=track_selections or {},
             track_names=track_names or {},
+            track_flags=track_flags or {},
         )
 
     def cancel(self) -> None:
