@@ -339,17 +339,44 @@ def search_attempts(query: str) -> Tuple[str, ...]:
     return tuple(attempts)
 
 
+# Authoring scaffolding: a playlist name built from these words names the playlist's job — the main
+# feature, a menu, an intro, a loop, a dub — not the film. The engine's listings carry such names
+# ("SEG_MainFeature", "FPL_MainFeature_EXT", "TMPL Main Menu") beside titles carrying the film's
+# own authored name, and a search for the scaffolding finds no page.
+_STRUCTURAL_NAME_WORDS = frozenset({
+    "seg", "fpl", "tmpl", "template", "dub", "intro", "loop", "main", "feature", "mainfeature",
+    "menu", "disclaimer", "warning", "wrn", "logo", "mpaa", "lang", "resume", "hdr", "sus", "bkg",
+})
+# A name's words: letter runs, so the underscore separates the words it joins and digits split them.
+_NAME_WORD_RE = re.compile(r"[a-z]+")
+
+
+def _is_structural_name(name: str) -> bool:
+    """Whether a playlist name is authoring scaffolding: one of its words is a job the disc's own
+    machinery does, not a word of the film's title."""
+    return not _STRUCTURAL_NAME_WORDS.isdisjoint(_NAME_WORD_RE.findall(name.casefold()))
+
+
 def derive_query(disc: DiscFacts) -> str:
-    """The film title to search: the longest title's name, else the disc's label.
+    """The film title to search: the longest title's authored name, else the disc's label.
 
     The playlist name is the disc's authored title — what the engine itself shows as the disc's
     title — while a movie's volume label is often an abbreviation of it, so the name leads and the
-    label stands by. The label is normalized so discs of one set search alike; a trailing disc
-    marker drops but a sequel number is kept, because "TEST_MOVIE_2" is the film, not disc 2
-    of another.
+    label stands by. A name that is authoring scaffolding ("SEG_MainFeature", "FPL_MainFeature_EXT")
+    names the playlist's job, not the film, and is passed over for the longest title that carries
+    an authored name: the disc's listings carry the film's name beside its scaffolding. The label
+    is normalized so discs of one set search alike; a trailing disc marker drops but a sequel
+    number is kept, because "TEST_MOVIE_2" is the film, not disc 2 of another.
     """
-    longest = max(disc.titles, key=lambda title: title.duration_seconds or 0, default=None)
-    if longest is not None and longest.original_name:
+    longest = max(
+        (
+            title for title in disc.titles
+            if title.original_name and not _is_structural_name(title.original_name)
+        ),
+        key=lambda title: title.duration_seconds or 0,
+        default=None,
+    )
+    if longest is not None:
         return longest.original_name
     if disc.disc_label:
         key = label_key(disc.disc_label, keep_number=True)

@@ -93,6 +93,36 @@ class ListedTracksTests(unittest.TestCase):
         self.assertIsNone(listed_tracks(_release(("Extras", "Something"))))
         self.assertIsNone(listed_tracks(None))
 
+    def test_a_layer_heading_tags_the_lines_under_it(self):
+        release = _release(("Soundtrack(s)", "4K:\nEnglish Dolby Atmos\nBlu-ray:\nEnglish Dolby Digital 5.1"))
+        listed = listed_tracks(release)
+        assert listed is not None
+        self.assertEqual([entry.layer for entry in listed], ["4k", "blu-ray"])
+
+    def test_a_cut_heading_leaves_the_standing_layer(self):
+        release = _release(("Soundtrack(s)", "Blu-ray:\nTheatrical Cut:\nEnglish Dolby Digital 5.1"))
+        listed = listed_tracks(release)
+        assert listed is not None
+        self.assertEqual(listed[0].layer, "blu-ray")
+
+    def test_the_disc_layer_filter_drops_the_other_layers_lines(self):
+        # The combo-page shape: the untagged lead stands on every layer, the layer headings claim
+        # the lines below them, and the filter keeps the disc's layer's lines alone.
+        release = _release((
+            "Soundtrack(s)",
+            "English PCM 2.0\n4K:\nEnglish Dolby Atmos\nBlu-ray:\nEnglish Audio Descriptive Dolby Digital 2.0",
+        ))
+        listed = listed_tracks(release, layer="4k")
+        assert listed is not None
+        self.assertEqual([entry.text for entry in listed], ["English PCM 2.0", "English Dolby Atmos"])
+
+    def test_no_layer_filter_keeps_every_layers_lines(self):
+        release = _release((
+            "Soundtrack(s)",
+            "4K:\nEnglish Dolby Atmos\nBlu-ray:\nEnglish Audio Descriptive Dolby Digital 2.0",
+        ))
+        self.assertEqual(len(listed_tracks(release) or ()), 2)
+
 
 class BaseLanguageTests(unittest.TestCase):
     def test_a_regional_qualifier_reads_as_the_bare_language(self):
@@ -178,8 +208,8 @@ def _audio(number, language="English", codec="DD", channels=6, derived=False):
 
 
 class PairAudioLinesTests(unittest.TestCase):
-    def _pair(self, tracks, lines, skip=frozenset()):
-        listed = listed_tracks(_release(("Soundtrack(s)", "\n".join(lines))))
+    def _pair(self, tracks, lines, skip=frozenset(), layer=None):
+        listed = listed_tracks(_release(("Soundtrack(s)", "\n".join(lines))), layer)
         assert listed is not None
         return pair_audio_lines(tracks, listed, skip)
 
@@ -237,3 +267,40 @@ class PairAudioLinesTests(unittest.TestCase):
         )
         self.assertEqual(sorted(paired), [1, 3])
         self.assertTrue(paired[3].descriptive)
+
+    def test_a_descriptive_line_reaches_past_a_track_the_order_passed(self):
+        # The page lists the description last while the disc carries it in the middle: a later
+        # line's forward scan takes the track past it and the cursor never runs back, so the
+        # descriptive line pairs last, against what is left unpaired.
+        tracks = (
+            _audio(1, codec="TrueHD", channels=8),
+            _audio(2),
+            _audio(3, language="French"),
+            _audio(4, codec="DD", channels=6),
+            _audio(5, language="Spanish"),
+            _audio(6, language="German", codec="DD", channels=2),
+        )
+        paired = self._pair(
+            tracks,
+            (
+                "English Dolby Atmos",
+                "English Dolby Digital 5.1",
+                "French (Canadian) Dolby Digital 5.1",
+                "Spanish (Latin) Dolby Digital 5.1",
+                "English Audio Descriptive Dolby Digital 5.1",
+            ),
+        )
+        self.assertEqual(sorted(paired), [1, 2, 3, 4, 5])
+        self.assertTrue(paired[4].descriptive)
+
+    def test_another_layers_descriptive_line_names_no_track_of_this_disc(self):
+        # The flood's shape: a combo page's Blu-ray layer lists the section's only stereo line,
+        # and the 4K disc's DD-stereo extras would each take it as their own name. The disc's
+        # layer drops the line; the same page on the Blu-ray layer pairs it to its stereo track.
+        lines = ("4K:", "English Dolby Atmos", "Blu-ray:", "English Audio Descriptive Dolby Digital 2.0 surround")
+        tracks = (_audio(1, codec="TrueHD", channels=8), _audio(2, codec="DD", channels=2))
+        paired = self._pair(tracks, lines, layer="4k")
+        self.assertEqual(sorted(paired), [1])
+        paired = self._pair((_audio(1, codec="DD", channels=2),), lines, layer="blu-ray")
+        self.assertEqual(sorted(paired), [1])
+        self.assertTrue(paired[1].descriptive)

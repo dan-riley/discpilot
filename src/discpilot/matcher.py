@@ -354,7 +354,8 @@ def _match_via_catalog(
             evidence=("no search query could be derived from the disc",),
         )
 
-    if selection is not None and candidates:
+    reusing = selection is not None and candidates
+    if reusing:
         # A re-match reuses the results the scan's search already returned: ranking and pairing
         # run on them, and the search never goes to the wire twice for one disc.
         searched, results = search_query, tuple(candidates)
@@ -376,7 +377,7 @@ def _match_via_catalog(
     if not results:
         return _none_match(disc, searched, (), ("the catalog has no film page for {!r}".format(searched),))
 
-    disc_format = _resolve_disc_format(disc, format_hint)
+    disc_format = resolve_disc_format(disc, format_hint)
     ranked = _rank_candidates(results, disc_format, search_query, work=work)
 
     preferred = selection.release if selection is not None else None
@@ -386,6 +387,28 @@ def _match_via_catalog(
         preferred_year=preferred_year, disc_format=disc_format, report=report,
         names_by_key=_precision_names(precision)
     )
+    if (
+        not reusing
+        and (outcome is None or not outcome.placed_main)
+        and work is not None
+        and work.title.strip()
+        and work.title.casefold() != searched.casefold()
+    ):
+        # The disc's own query placed nothing on the pages it found — an internal authoring name
+        # can match pages carrying no title of this disc — and TheDiscDB named the work: search
+        # the work's title and pair again before settling for pages that placed nothing.
+        if report is not None:
+            report('No page paired the disc for "{:s}" — searching "{:s}" instead…'.format(searched, work.title))
+        work_searched, work_results = _search_pages(catalog, work.title, report)
+        if work_results:
+            work_ranked = _rank_candidates(work_results, disc_format, work.title, work=work)
+            work_outcome, work_failure = _pair_best_page(
+                disc, catalog, work_ranked, work, preferred_release=preferred,
+                preferred_year=preferred_year, disc_format=disc_format, report=report,
+                names_by_key=_precision_names(precision)
+            )
+            if work_outcome is not None:
+                searched, ranked, outcome, failure = work_searched, work_ranked, work_outcome, work_failure
     if outcome is None:
         return _none_match(disc, searched, ranked, failure)
 
@@ -709,16 +732,16 @@ def _precision_evidence(winner: TheDiscDbMatch, paired: int, total: int) -> str:
 # -- format narrowing ---------------------------------------------------------------------------
 
 
-def _resolve_disc_format(disc: DiscFacts, format_hint: Optional[str]) -> Optional[str]:
+def resolve_disc_format(disc: DiscFacts, format_hint: Optional[str]) -> Optional[str]:
     """The disc's format as "4k" / "blu-ray" / "dvd", or None when it cannot be told.
 
     An explicit hint wins; otherwise the drive's reported type if it is populated; otherwise the
     resolution of the longest title, which the scan always carries.
     """
     if format_hint:
-        return _normalize_format(format_hint)
+        return normalize_format(format_hint)
     if disc.disc_type:
-        reported = _normalize_format(disc.disc_type)
+        reported = normalize_format(disc.disc_type)
         if reported is not None:
             return reported
     return _infer_format_from_scan(disc)
@@ -759,7 +782,7 @@ def _parse_resolution(resolution: str) -> Optional[Tuple[int, int]]:
     return numbers[0], numbers[1]
 
 
-def _normalize_format(text: str) -> Optional[str]:
+def normalize_format(text: str) -> Optional[str]:
     """Map a format string — ours, the drive's, or DVDCompare's — to "4k" / "blu-ray" / "dvd"."""
     lowered = text.casefold()
     if "4k" in lowered or "uhd" in lowered or "2160" in lowered:
@@ -780,7 +803,7 @@ def _format_matches(disc_format: Optional[str], page_format: Optional[str]) -> b
     """
     if disc_format is None or page_format is None:
         return False
-    return _normalize_format(page_format) == disc_format
+    return normalize_format(page_format) == disc_format
 
 
 # -- candidate ranking ----------------------------------------------------------------------------
@@ -937,11 +960,15 @@ def _pair_best_page(
 
     A page that lists the extras without the film's runtime pairs nothing that matters, and the
     funnel used to commit to it before looking anywhere else. So pages are fetched and paired in
-    rank order and the best outcome carries — the page that places the disc's main feature first,
-    then the one carrying the disc's own format, then the one pairing more titles at closer
-    runtimes. A format match outranks a higher pair count: a 4K disc's extras are not the DVD's,
-    however many of them a DVD page happens to list runtimes for. Fetching stops at the first page
-    that places the main feature, since that is the disc placed, and at MAX_PAGE_FETCHES.
+    rank order and the best outcome carries — the page carrying the disc's own format first, then
+    the one placing the disc's main feature, then the one pairing more titles at closer runtimes.
+    The scan's format is the disc's truth: a page stating another format can place the main
+    feature only by runtime coincidence — the same film runs the same length on every format — so
+    a format-matched page carries over a contradicting one whatever it pairs, and a page listing
+    no format carries between the two. A format match outranks a higher pair count too: a 4K
+    disc's extras are not the DVD's, however many of them a DVD page happens to list runtimes for.
+    Fetching stops at the first page that places the main feature without contradicting the
+    disc's format, since that is the disc placed, and at MAX_PAGE_FETCHES.
 
     Candidates the precision work's year rules out are not fetched at all: the DiscDB record names
     the work, so a page dated decades away is another film however well its title matches. When
@@ -990,21 +1017,28 @@ def _pair_best_page(
         )
         is_work = _is_the_work(film.title, work)
         format_ok = _format_matches(disc_format, result.disc_format)
+        # 1 the page carries the disc's format, 0 either side unknown, -1 the page contradicts it.
+        if format_ok:
+            format_state = 1
+        elif disc_format is not None and result.disc_format is not None:
+            format_state = -1
+        else:
+            format_state = 0
         unplaced = "" if outcome.placed_main else ", main feature unplaced"
         verdicts.append(
             "page {}{:s} placed {:d}/{:d} title(s){:s}{:s}".format(
                 film.film_id, "" if is_work else " (not the work)",
                 outcome.paired, len(outcome.title_matches), unplaced,
-                " (format match)" if format_ok else "",
+                " (format match)" if format_ok else (" (format conflict)" if format_state < 0 else ""),
             )
         )
         key = (
-            1 if is_work else 0, 1 if outcome.placed_main else 0, 1 if format_ok else 0,
+            1 if is_work else 0, format_state, 1 if outcome.placed_main else 0,
             outcome.paired, -outcome.delta, -index,
         )
         if best_key is None or key > best_key:
             best, best_key = outcome, key
-        if outcome.placed_main and is_work:
+        if outcome.placed_main and is_work and format_state >= 0:
             break
     if best is None:
         if tried == 0:
@@ -1053,11 +1087,11 @@ def _match_pinned(
         film, preferred=selection.release, preferred_year=selection.release_year
     )
     outcome = _pair_best_release(
-        disc, film, pool, basis, _longest_key(disc), {}, _resolve_disc_format(disc, None),
+        disc, film, pool, basis, _longest_key(disc), {}, resolve_disc_format(disc, None),
         pinned_disc=selection.disc if user_picked else None,
         confine_to_release=user_picked,
     )
-    confidence = _disc_confidence(_resolve_disc_format(disc, None), film, outcome.title_matches)
+    confidence = _disc_confidence(resolve_disc_format(disc, None), film, outcome.title_matches)
     chosen = "user chose film page {:d} ({:s})".format(film.film_id or page_id, film.title)
     return DiscMatch(
         query=query,
@@ -1215,7 +1249,9 @@ def _match_against_release(
     the disc's own listing, before any rescue. Each candidate's missing feature runtimes are cross-filled from its sibling discs
     first, so a disc whose page lists a feature without a runtime — or only as a group — can still
     pair (Approach 3); after the winner is chosen, the titles its listing left unresolved are
-    matched from the sibling features it does not cover.
+    matched from the sibling features it does not cover. Titles the listing left unresolved also pair
+    against the page's timed commentary entries: the exact runtime is what tells an entry from the
+    track it rides, so only an exact match places (`_commentary_entry_placements`).
 
     The user's navigation sets how far that sibling combining reaches. `pinned_disc` — a disc pick —
     narrows the candidates to that disc and isolates it: no siblings at all, so its titles answer
@@ -1260,8 +1296,11 @@ def _match_against_release(
         assigned, deltas, chapter_assigned, name_assigned, cut_assigned, swap_notes = _assign_titles(
             disc.titles, features, names_by_key
         )
+        entries = _timed_commentary_entries(candidate, release)
+        entry_assigned = _commentary_entry_placements(disc.titles, assigned, entries)
         title_matches = _build_title_matches(
-            disc.titles, features, assigned, deltas, notes, chapter_assigned, name_assigned, cut_assigned, swap_notes
+            disc.titles, features, assigned, deltas, notes, chapter_assigned, name_assigned, cut_assigned,
+            swap_notes, entries, entry_assigned,
         )
         matched = sum(1 for match in title_matches if match.selected is not None or match.candidates)
         total_delta = sum(match.runtime_delta for match in title_matches if match.runtime_delta is not None)
@@ -1337,7 +1376,7 @@ def _collect_siblings(
         for candidate in candidate_release.discs:
             if candidate_release is release and candidate.number == exclude_disc_number:
                 continue
-            if disc_format is not None and _normalize_format(candidate.format) != disc_format:
+            if disc_format is not None and normalize_format(candidate.format) != disc_format:
                 continue
             bucket = same_release if candidate_release is release else other_releases
             for feature in _flatten_features(candidate.features):
@@ -1487,8 +1526,9 @@ def _rescue_unmatched(
     """Match the titles the release's own listing left unresolved to sibling features of the page.
 
     A title is rescued when no feature of the chosen disc is free for it — the listing has nothing
-    within tolerance, or everything close is held by another title — and a sibling disc lists a
-    feature within tolerance whose name the listing does not already cover. Candidates are assigned
+    within tolerance, or everything close is held by another title, or the commentary-entry pass
+    placed it — and a sibling disc lists a feature within tolerance whose name the listing does not
+    already cover. Candidates are assigned
     closest-first and one-to-one, so a feature a better-fitting title claims is not offered to a
     worse one; the same ambiguity margin and runtime bands apply, and every pairing cites the disc
     and release the feature came from. The page lists one feature per pressing, so the sibling pool
@@ -1502,6 +1542,7 @@ def _rescue_unmatched(
         title_index
         for title_index in range(len(titles))
         if title_index not in assigned
+        and matches[title_index].feature is None
         and all(feature_index in taken for _, feature_index in deltas.get(title_index, []))
     ]
     if not targets:
@@ -1908,6 +1949,47 @@ def _cut_order_placements(
     return placements
 
 
+def _timed_commentary_entries(candidate: Disc, release: Release) -> Tuple[Feature, ...]:
+    """The candidate disc's and the release's commentary entries that carry a runtime, the disc's
+    first: a timed entry describes a title of the disc — the exact runtime is what tells it from
+    the track the entry rides — while an untimed one names a track of a title already placed.
+    The page repeats entries across its discs and releases; one title and runtime counts once."""
+    entries: List[Feature] = []
+    seen: Set[Tuple[str, int]] = set()
+    for feature in tuple(candidate.commentaries) + tuple(release.commentaries):
+        runtime = feature.runtime_seconds
+        if runtime is None:
+            continue
+        key = (feature.title.casefold(), runtime)
+        if key in seen:
+            continue
+        seen.add(key)
+        entries.append(feature)
+    return tuple(entries)
+
+
+def _commentary_entry_placements(
+    titles: Sequence[TitleFacts], assigned: Dict[int, Tuple[int, int]], entries: Sequence[Feature]
+) -> Dict[int, int]:
+    """{title index: entry index} for the titles the placement passes left unresolved whose runtime
+    exactly matches a timed commentary entry: the page lists those under the commentaries because
+    they carry optional commentary, and the exact runtime says which title the entry describes.
+    Each entry is used at most once, in title order."""
+    placements: Dict[int, int] = {}
+    used: Set[int] = set()
+    for title_index, title in enumerate(titles):
+        if title_index in assigned or title.duration_seconds is None:
+            continue
+        for entry_index, entry in enumerate(entries):
+            if entry_index in used or entry.runtime_seconds is None:
+                continue
+            if title.duration_seconds == entry.runtime_seconds:
+                placements[title_index] = entry_index
+                used.add(entry_index)
+                break
+    return placements
+
+
 def _build_title_matches(
     titles: Sequence[TitleFacts],
     features: Sequence[Feature],
@@ -1918,6 +2000,8 @@ def _build_title_matches(
     name_assigned: Dict[int, Tuple[int, int]],
     cut_assigned: Dict[int, Tuple[int, int]],
     swap_notes: Dict[int, str],
+    entries: Sequence[Feature],
+    entry_assigned: Dict[int, int],
 ) -> Tuple[TitleMatch, ...]:
     """One TitleMatch per title, in title order, from the assignment and the per-title deltas.
 
@@ -1932,6 +2016,8 @@ def _build_title_matches(
     the label as their selected evidence and no runtime delta, the evidence naming the guess.
     `swap_notes` marks the titles whose tied chapter placement the neighboring titles' groups
     exchanged; those carry the note in their evidence.
+    `entry_assigned` marks the titles the commentary-entry pass placed on a timed commentary
+    entry; those carry the entry as their match, the exact runtime their evidence.
     Titles the runtime placed also see the image-only features their chapter count fits among their
     candidates — an exact runtime pairing can be a coincidence the chapter count exposes.
     """
@@ -1993,6 +2079,29 @@ def _build_title_matches(
                     feature=feature,
                     runtime_delta=None,
                     evidence=("the page lists no runtime for the disc's cuts; {:s}".format(guess),),
+                )
+            )
+            continue
+        if title_index in entry_assigned:
+            entry = entries[entry_assigned[title_index]]
+            candidate = MatchCandidate(
+                source=SOURCE_DVDIGNORE,
+                label=entry.title,
+                confidence=_runtime_confidence(0),
+                named=True,
+                runtime_seconds=entry.runtime_seconds,
+                parent_title=entry.parent_title,
+            )
+            matches.append(
+                TitleMatch(
+                    scan_local_key=title.scan_local_key,
+                    candidates=(candidate,),
+                    selected=candidate,
+                    feature=entry,
+                    runtime_delta=0,
+                    evidence=(
+                        "the page's commentary listing carries {:s} at the title's exact runtime".format(entry.title),
+                    ),
                 )
             )
             continue
@@ -2232,7 +2341,7 @@ def _disc_confidence(
     matched = sum(1 for match in title_matches if match.selected is not None)
     if matched == 0:
         return CONF_NONE
-    if disc_format is not None and _normalize_format(film.format or "") != disc_format:
+    if disc_format is not None and normalize_format(film.format or "") != disc_format:
         return CONF_LOW
     if matched == len(title_matches):
         return CONF_MEDIUM

@@ -46,7 +46,7 @@ from discpilot.matcher import (
 
 
 def _feature(title, runtime=None, feature_type=None, is_play_all=False, children=(), image_count=None,
-             parent_title=None, runtime_parts=()):
+             parent_title=None, runtime_parts=(), commentary=None):
     return Feature(
         title=title,
         runtime_seconds=runtime,
@@ -56,6 +56,7 @@ def _feature(title, runtime=None, feature_type=None, is_play_all=False, children
         is_play_all=is_play_all,
         parent_title=parent_title,
         children=tuple(children),
+        commentary=commentary,
     )
 
 
@@ -67,12 +68,13 @@ def _storyboard(images, parent_title=None):
     )
 
 
-def _disc_entry(number=1, features=(), is_film=True, format="Blu-ray"):
-    return Disc(number=number, format=format, is_film=is_film, title="", features=tuple(features))
+def _disc_entry(number=1, features=(), is_film=True, format="Blu-ray", commentaries=()):
+    return Disc(number=number, format=format, is_film=is_film, title="", features=tuple(features),
+                commentaries=tuple(commentaries))
 
 
-def _release(name="Blu-ray ALL America - Test", discs=(), year=None):
-    return Release(name=name, discs=tuple(discs), year=year)
+def _release(name="Blu-ray ALL America - Test", discs=(), year=None, commentaries=()):
+    return Release(name=name, discs=tuple(discs), year=year, commentaries=tuple(commentaries))
 
 
 def _film(film_id=1, title="Test Movie", year=2020, format="Blu-ray", releases=()):
@@ -212,6 +214,46 @@ class FormatTests(unittest.TestCase):
         self.assertEqual(catalog.fetched, [11, 10])  # the 4K page ranks first and is paired
         self.assertEqual(result.film.film_id, 11)    # and carries despite placing fewer titles
         self.assertIn("(format match)", " ".join(result.evidence))
+
+    def test_a_4k_disc_keeps_its_page_when_a_blu_ray_page_places_the_film_by_coincidence(self):
+        # The 4K page lists the film without a runtime, so it places nothing; the Blu-ray page
+        # places the same film at the same runtime — the coincidence every format shares. The
+        # scan is 4K: the contradicting page's placement carries below the matched page's nothing.
+        uhd = _film(
+            film_id=1, format="Blu-ray 4K",
+            releases=[_release(discs=[_disc_entry(features=[_feature("The Film (2160p)", None)])])],
+        )
+        blu_ray = _film(
+            film_id=2, format="Blu-ray",
+            releases=[_release(discs=[_disc_entry(features=[_feature("The Film (2D)", 7200)])])],
+        )
+        catalog = _FakeCatalog(
+            [_search_result(film_id=1, disc_format="Blu-ray 4K"), _search_result(film_id=2, disc_format="Blu-ray")],
+            {1: uhd, 2: blu_ray},
+        )
+        disc = make_disc([make_title(0, "Movie", duration=7200, video="3840x2160")])
+
+        result = match_disc(disc, catalog)
+
+        self.assertEqual(catalog.fetched, [1, 2])  # the rank puts the 4K page first; nothing stopped the search
+        self.assertEqual(result.film.film_id, 1)
+        self.assertIn("(format conflict)", " ".join(result.evidence))
+
+    def test_an_unknown_disc_format_keeps_the_placing_page(self):
+        # Nothing in the scan states a format: no page contradicts the disc, so the page that
+        # places the main feature carries and stops the search as it always has.
+        first = _film(film_id=10, releases=[_release(discs=[_disc_entry(features=[_feature("Movie", 7200)])])])
+        second = _film(film_id=11, releases=[_release(discs=[_disc_entry(features=[_feature("Movie (2160p)", None)])])])
+        catalog = _FakeCatalog(
+            [_search_result(film_id=10, disc_format="Blu-ray"), _search_result(film_id=11, disc_format="Blu-ray 4K")],
+            {10: first, 11: second},
+        )
+        disc = make_disc([make_title(0, "Movie", duration=7200, video=None)])
+
+        result = match_disc(disc, catalog)
+
+        self.assertEqual(catalog.fetched, [10])
+        self.assertEqual(result.film.film_id, 10)
 
 
 class RelevanceRankingTests(unittest.TestCase):
@@ -392,8 +434,8 @@ class SearchFallbackTests(unittest.TestCase):
         self.assertEqual(result.film.film_id, 5)
 
     def test_a_label_less_disc_falls_back_to_the_work_the_discdb_named(self):
-        # The disc carries no label: its longest title is an internal authoring name that finds no
-        # page at any length. TheDiscDB named the work, so the search retries with the work's title.
+        # The disc carries no label: its longest title is authoring scaffolding that names no film,
+        # so no name derives a query — TheDiscDB named the work, and the search runs on it.
         catalog = self._TailCatalog(
             {"Real Movie Title": (_search_result(title="Real Movie Title", film_id=5),)},
             {5: self._film_page()},
@@ -405,7 +447,7 @@ class SearchFallbackTests(unittest.TestCase):
 
         result = match_disc(disc, catalog, precision=(precision,))
 
-        self.assertEqual(catalog.searches, ["FPL MainFeature", "FPL", "Real Movie Title"])
+        self.assertEqual(catalog.searches, ["Real Movie Title"])
         self.assertEqual(result.query, "Real Movie Title")
         self.assertEqual(result.film.film_id, 5)
 
@@ -437,6 +479,91 @@ class SearchFallbackTests(unittest.TestCase):
 
         self.assertEqual(catalog.searches, [])
         self.assertEqual(result.confidence, CONF_NONE)
+
+    def test_a_disc_query_that_pairs_nothing_falls_back_to_the_work_title(self):
+        # The disc's derived name matches pages carrying none of the disc's titles — the search
+        # finds pages, pairs nothing — and TheDiscDB named the work: the work's title is searched,
+        # and its pages carry the match.
+        catalog = self._TailCatalog(
+            {
+                "Assembly Name": (_search_result(title="Some Other Film", film_id=6),),
+                "Real Movie Title": (_search_result(title="Real Movie Title", film_id=5),),
+            },
+            {
+                5: self._film_page(),
+                6: _film(
+                    film_id=6, title="Some Other Film",
+                    releases=[_release(discs=[_disc_entry(features=[_feature("Unrelated", 3000)])])],
+                ),
+            },
+        )
+        disc = make_disc([make_title(0, "Assembly Name", duration=7200)])
+        precision = _precision_match(
+            [_pairing("scan-1:0", _discdb_title(description="Feature Film"))], item_title="Real Movie Title"
+        )
+
+        result = match_disc(disc, catalog, precision=(precision,))
+
+        self.assertEqual(catalog.searches, ["Assembly Name", "Real Movie Title"])
+        self.assertEqual(result.query, "Real Movie Title")
+        self.assertEqual(result.film.film_id, 5)
+        self.assertEqual(result.title_matches[0].feature.title, "Movie")
+
+    def test_a_disc_query_that_pairs_the_film_never_reaches_the_work_title(self):
+        # The disc's own query placed the film on a page — even one the query's words did not
+        # name — so the work's title is not searched: the disc is placed.
+        catalog = self._TailCatalog(
+            {
+                "Assembly Name": (_search_result(title="Real Movie Title", film_id=5),),
+                "Real Movie Title": (_search_result(title="Real Movie Title", film_id=5),),
+            },
+            {5: self._film_page()},
+        )
+        disc = make_disc([make_title(0, "Assembly Name", duration=7200)])
+        precision = _precision_match(
+            [_pairing("scan-1:0", _discdb_title(description="Feature Film"))], item_title="Real Movie Title"
+        )
+
+        result = match_disc(disc, catalog, precision=(precision,))
+
+        self.assertEqual(catalog.searches, ["Assembly Name"])
+        self.assertEqual(result.film.film_id, 5)
+
+    def test_the_work_title_is_searched_once_when_its_pages_pair_nothing_either(self):
+        # The scaffolding name derives no query; the work's title is searched once, and its pages
+        # placing nothing does not search a second time — the work's title has had its one search.
+        catalog = self._TailCatalog(
+            {"Real Movie Title": (_search_result(title="Real Movie Title", film_id=5),)},
+            {
+                5: _film(
+                    film_id=5, title="Real Movie Title",
+                    releases=[_release(discs=[_disc_entry(features=[_feature("Unrelated", 3000)])])],
+                )
+            },
+        )
+        disc = make_disc([make_title(0, "FPL MainFeature", duration=7200)])
+        precision = _precision_match(
+            [_pairing("scan-1:0", _discdb_title(description="Feature Film"))], item_title="Real Movie Title"
+        )
+
+        match_disc(disc, catalog, precision=(precision,))
+
+        self.assertEqual(catalog.searches, ["Real Movie Title"])
+
+    def test_a_re_match_that_pairs_nothing_never_spends_a_second_search(self):
+        # A re-match ranks the scan's own results and never puts a search on the wire: pairing
+        # nothing on them does not start the work-title search either.
+        catalog = self._TailCatalog({}, {})
+        candidates = (_search_result(title="Real Movie Title", film_id=5),)
+
+        match_disc(
+            make_disc([make_title(0, "FPL MainFeature", duration=7200)]),
+            catalog,
+            selection=MatchSelection(release="Blu-ray ALL America - Test"),
+            candidates=candidates,
+        )
+
+        self.assertEqual(catalog.searches, [])
 
 
 class CrossPageFallbackTests(unittest.TestCase):
@@ -477,6 +604,32 @@ class CrossPageFallbackTests(unittest.TestCase):
         match_disc(self._disc(), catalog)
 
         self.assertEqual(catalog.fetched, [1])
+
+    def test_a_conflicting_page_that_places_the_film_does_not_stop_the_search(self):
+        # The Blu-ray page ranks first on a stronger name match and places the main feature, but
+        # the disc is 4K: a contradicting format has not placed the disc, so fetching carries on
+        # to the 4K page and the format match carries.
+        blu_ray = _film(
+            film_id=1, title="Night of the Fang", format="Blu-ray",
+            releases=[_release(discs=[_disc_entry(features=[_feature("Night of the Fang", 7200)])])],
+        )
+        uhd = _film(
+            film_id=2, title="The Night of the Fang Story", format="Blu-ray 4K",
+            releases=[_release(discs=[_disc_entry(features=[_feature("The Film (2160p)", None)])])],
+        )
+        catalog = _FakeCatalog(
+            [
+                _search_result(title="Night of the Fang", film_id=1, disc_format="Blu-ray"),
+                _search_result(title="The Night of the Fang Story", film_id=2, disc_format="Blu-ray 4K"),
+            ],
+            {1: blu_ray, 2: uhd},
+        )
+        disc = make_disc([make_title(0, "Night of the Fang", duration=7200, video="3840x2160")])
+
+        result = match_disc(disc, catalog)
+
+        self.assertEqual(catalog.fetched, [1, 2])
+        self.assertEqual(result.film.film_id, 2)
 
     def test_a_page_dated_away_from_the_work_is_not_fetched(self):
         # The precision layer names the work's year, so the older page — ranked first, being the only
@@ -1064,6 +1217,105 @@ class CutOrderTests(unittest.TestCase):
         by_key = {match.scan_local_key: match for match in result.title_matches}
         self.assertIsNone(by_key["scan-1:0"].selected)
         self.assertIsNone(by_key["scan-1:1"].selected)
+
+
+class CommentaryEntryPairingTests(unittest.TestCase):
+    def test_a_title_at_an_entries_exact_runtime_pairs_to_it(self):
+        # The page lists the disc's alternate opening under its commentaries — it carries optional
+        # commentary — with the entry's runtime; the features list holds no such feature.
+        entries = (_feature("Alternate Opening", 194, commentary="Commentary by Casey Mercer"),)
+        film = _film(
+            releases=[_release(discs=[_disc_entry(features=[_feature("Test Movie", 7200)], commentaries=entries)])]
+        )
+        catalog = _FakeCatalog([_search_result()], {1: film})
+
+        result = match_disc(
+            make_disc([make_title(0, "Movie", duration=7200), make_title(1, "Alternate Opening", duration=194)]),
+            catalog,
+        )
+
+        by_key = {match.scan_local_key: match for match in result.title_matches}
+        match = by_key["scan-1:1"]
+        self.assertIsNotNone(match.selected)
+        self.assertEqual(match.selected.label, "Alternate Opening")
+        self.assertEqual(match.feature.title, "Alternate Opening")
+        self.assertEqual(match.feature.commentary, "Commentary by Casey Mercer")
+        self.assertEqual(match.runtime_delta, 0)
+
+    def test_an_untimed_entry_pairs_no_title(self):
+        # An untimed entry names a track of a title already placed, not a title of its own: with no
+        # runtime to match, it places nothing.
+        entries = (_feature("Commentary by Casey Mercer and the cast"),)
+        film = _film(
+            releases=[_release(discs=[_disc_entry(features=[_feature("Test Movie", 7200)], commentaries=entries)])]
+        )
+        catalog = _FakeCatalog([_search_result()], {1: film})
+
+        result = match_disc(
+            make_disc([make_title(0, "Movie", duration=7200), make_title(1, "Alternate Opening", duration=194)]),
+            catalog,
+        )
+
+        self.assertIsNone(result.title_matches[1].feature)
+        self.assertIsNone(result.title_matches[1].selected)
+
+    def test_a_near_but_not_exact_runtime_does_not_take_an_entry(self):
+        # The entry pass pairs on the exact second only: a title a few seconds off is no more the
+        # entry than any other near title, and the loose runtime tolerance would mis-pair it.
+        entries = (_feature("Alternate Opening", 194, commentary="Commentary by Casey Mercer"),)
+        film = _film(
+            releases=[_release(discs=[_disc_entry(features=[_feature("Test Movie", 7200)], commentaries=entries)])]
+        )
+        catalog = _FakeCatalog([_search_result()], {1: film})
+
+        result = match_disc(
+            make_disc([make_title(0, "Movie", duration=7200), make_title(1, "Alternate Opening", duration=190)]),
+            catalog,
+        )
+
+        self.assertIsNone(result.title_matches[1].feature)
+        self.assertIsNone(result.title_matches[1].selected)
+
+    def test_an_entry_is_used_once(self):
+        # Two titles at the entry's exact runtime: the first in title order takes it, the second
+        # finds the entry used and stands unmatched.
+        entries = (_feature("Alternate Opening", 194, commentary="Commentary by Casey Mercer"),)
+        film = _film(
+            releases=[_release(discs=[_disc_entry(features=[_feature("Test Movie", 7200)], commentaries=entries)])]
+        )
+        catalog = _FakeCatalog([_search_result()], {1: film})
+
+        result = match_disc(
+            make_disc([
+                make_title(0, "Movie", duration=7200),
+                make_title(1, "Alternate Opening", duration=194),
+                make_title(2, "Alternate Opening", duration=194),
+            ]),
+            catalog,
+        )
+
+        self.assertEqual(result.title_matches[1].feature.title, "Alternate Opening")
+        self.assertIsNone(result.title_matches[2].feature)
+
+    def test_an_entry_placed_title_is_not_rescued_from_a_sibling(self):
+        # Two discs of one release: the scan's disc lists the title under its commentaries, the
+        # sibling lists it as a feature. The entry placement stands — rescue leaves placed titles
+        # alone, and the entry's note tells it from the sibling's feature.
+        entries = (_feature("Alternate Opening", 194, commentary="Commentary by Casey Mercer"),)
+        film = _film(releases=[_release(discs=[
+            _disc_entry(number=1, features=[_feature("Test Movie", 7200)], commentaries=entries),
+            _disc_entry(number=2, features=[_feature("Test Movie", 7200), _feature("Alternate Opening", 194)]),
+        ])])
+        catalog = _FakeCatalog([_search_result()], {1: film})
+
+        result = match_disc(
+            make_disc([make_title(0, "Movie", duration=7200), make_title(1, "Alternate Opening", duration=194)]),
+            catalog,
+        )
+
+        match = result.title_matches[1]
+        self.assertEqual(match.feature.title, "Alternate Opening")
+        self.assertEqual(match.feature.commentary, "Commentary by Casey Mercer")
 
 
 class DiscSelectionTests(unittest.TestCase):

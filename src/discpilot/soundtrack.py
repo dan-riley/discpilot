@@ -8,6 +8,7 @@ from typing import AbstractSet, Dict, FrozenSet, List, Optional, Sequence, Tuple
 
 from .catalog.base import Release
 from .discinfo import TrackFacts
+from .matcher import normalize_format
 
 
 @dataclass(frozen=True)
@@ -25,6 +26,9 @@ class ListedTrack:
     # gives the track its fixed name, whatever the page's wording.
     text: str = ""
     descriptive: bool = False
+    # The layer heading the line stands under on a combo page ("4k" / "blu-ray" / "dvd"), empty
+    # when the section carries no layer headings: the line then names audio of every layer.
+    layer: str = ""
 
 
 # Codec token to family: the section spells codecs out ("Dolby Digital", "DTS-HD Master Audio")
@@ -89,13 +93,18 @@ def _language_of(text: str) -> str:
     return " ".join(words)
 
 
-def listed_tracks(release: Optional[Release]) -> Optional[Tuple[ListedTrack, ...]]:
+def listed_tracks(
+    release: Optional[Release], layer: Optional[str] = None
+) -> Optional[Tuple[ListedTrack, ...]]:
     """The audio tracks a release's Soundtrack(s) section names, or None when it carries no such
     section — no list, no deconfliction. Cut headings ("Theatrical Cut:") are not tracks, and a
     line saying "commentary" names the commentary rather than the feature's audio: neither
-    explains a disc track."""
+    explains a disc track. A combo page lists each layer's audio under its own heading ("4K:",
+    "Blu-ray:"); `layer` — the disc's, "4k" / "blu-ray" / "dvd" — drops the other layers' lines,
+    which explain no track of this disc. Lines under no layer heading stand on every layer."""
     if release is None:
         return None
+    wanted = normalize_format(layer) if layer else None
     lines: List[str] = []
     found = False
     for label, text in release.sections:
@@ -106,8 +115,18 @@ def listed_tracks(release: Optional[Release]) -> Optional[Tuple[ListedTrack, ...
     if not found:
         return None
     listed: List[ListedTrack] = []
+    current = ""
     for line in lines:
-        if line.endswith(":") or "commentary" in line.casefold():
+        if line.endswith(":"):
+            heading = normalize_format(line[:-1])
+            if heading is not None:
+                # A layer heading switches the layer the lines below belong to; any other heading
+                # ("Theatrical Cut:") leaves the standing layer as it is.
+                current = heading
+            continue
+        if "commentary" in line.casefold():
+            continue
+        if wanted is not None and current and current != wanted:
             continue
         channels: Optional[int] = None
         spec = _CHANNEL_SPEC_RE.search(line)
@@ -131,6 +150,7 @@ def listed_tracks(release: Optional[Release]) -> Optional[Tuple[ListedTrack, ...
                 formats=formats,
                 text=line,
                 descriptive=bool(_DESCRIPTIVE_RE.search(line)),
+                layer=current,
             )
         )
     return tuple(listed)
@@ -145,11 +165,18 @@ def pair_audio_lines(
     disc's track order minus the commentaries, so order plus shape lands each line on its track —
     the only way two same-shaped tracks (a main 5.1 and the audio-description 5.1, say) tell
     apart which line is which. Derived cores are out: they take the name their own facts give.
-    `skip` carries the track numbers the caller knows are commentaries."""
+    `skip` carries the track numbers the caller knows are commentaries.
+
+    The descriptive lines pair last, against the tracks still unpaired: the forward cursor can
+    pass the track a description names when an earlier line takes a later one — a Spanish line
+    reaching past the disc's English description track to its own, say — and the page lists the
+    description wherever it pleases, often last, however early the track sits on the disc."""
     paired: Dict[int, ListedTrack] = {}
     candidates = [track for track in tracks if not track.derived and track.number not in skip]
     cursor = 0
     for entry in listed:
+        if entry.descriptive:
+            continue
         start = cursor
         found = False
         while cursor < len(candidates) and not found:
@@ -161,6 +188,16 @@ def pair_audio_lines(
         if not found:
             # The line took nothing: the cursor stands where it was for the next line.
             cursor = start
+    remaining = [track for track in candidates if track.number not in paired]
+    for entry in listed:
+        if not entry.descriptive:
+            continue
+        for track in remaining:
+            if track.number in paired:
+                continue
+            if explained(track, (entry,)):
+                paired[track.number] = entry
+                break
     return paired
 
 

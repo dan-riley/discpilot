@@ -2189,8 +2189,9 @@ class AnalysisRowTests(unittest.TestCase):
             confidence=CONF_HIGH,
             evidence=(),
         )
-        self.assertEqual(_release_audio_pairs(match), (("Commentary", "Commentary by Casey Mercer"),))
-        self.assertEqual(_release_audio_pairs(None), ())
+        main = make_title(0, "Fake movie", duration=5400)
+        self.assertEqual(_release_audio_pairs(match, main), (("Commentary", "Commentary by Casey Mercer"),))
+        self.assertEqual(_release_audio_pairs(None, main), ())
 
     def test_release_audio_pairs_scope_to_the_matched_disc(self):
         # The row carries the section's entries beside the ripped disc's own, never a sibling
@@ -2217,10 +2218,34 @@ class AnalysisRowTests(unittest.TestCase):
             confidence=CONF_HIGH,
             evidence=(),
         )
+        main = make_title(0, "Fake movie", duration=5400)
         self.assertEqual(
-            _release_audio_pairs(match),
+            _release_audio_pairs(match, main),
             (("Commentary", "Commentary by director Ash Lindqvist; Commentary by the cast"),),
         )
+
+    def test_release_audio_pairs_scope_to_the_entries_own_title(self):
+        # A timed entry states the runtime of the title it rides: an extra's entry never rides the
+        # main feature's row as one of the film's commentaries.
+        match = DiscMatch(
+            query="Fake movie",
+            candidates=(),
+            film=None,
+            release=Release(
+                name="Blu-ray ALL America - Fake Studios",
+                commentaries=(
+                    Feature(title="Commentary by Casey Mercer"),
+                    Feature(title="Opening", runtime_seconds=194),
+                ),
+                sections=(),
+            ),
+            disc=None,
+            title_matches=(),
+            confidence=CONF_HIGH,
+            evidence=(),
+        )
+        main = make_title(0, "Fake movie", duration=5400)
+        self.assertEqual(_release_audio_pairs(match, main), (("Commentary", "Commentary by Casey Mercer"),))
 
     def test_release_audio_joins_a_field_the_title_also_carries(self):
         joined = _with_release_audio(

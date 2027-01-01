@@ -186,6 +186,37 @@ class DeriveQueryTests(unittest.TestCase):
         facts = disc_facts("scan-1", "disc", [_title(name="")])
         self.assertEqual(derive_query(facts), "")
 
+    def test_the_scaffolding_name_is_passed_over_for_an_authored_one(self):
+        # The disc's own listings name playlists by job ("SEG_MainFeature"); the film's authored
+        # name rides a sibling playlist, and that is the query — searching the scaffolding finds
+        # no page.
+        facts = disc_facts(
+            "scan-1", "disc",
+            [_title(number=1, name="SEG_MainFeature", duration_seconds=6801),
+             _title(number=2, name="TEST MOVIE", duration_seconds=6595)],
+            disc_label="test_movie_2",
+        )
+        self.assertEqual(derive_query(facts), "TEST MOVIE")
+
+    def test_the_label_stands_by_when_no_title_carries_an_authored_name(self):
+        facts = disc_facts(
+            "scan-1", "disc",
+            [_title(number=1, name="FPL_MainFeature_EXT", duration_seconds=7200),
+             _title(number=2, name="", duration_seconds=120)],
+            disc_label="test_movie_2",
+        )
+        self.assertEqual(derive_query(facts), "TEST MOVIE 2")
+
+    def test_a_content_word_name_is_never_scaffolding(self):
+        # A name carrying content words stands whatever its underscores and digits: only the
+        # authoring vocabulary makes a name scaffolding.
+        facts = disc_facts(
+            "scan-1", "disc",
+            [_title(number=1, name="SF_DS_03_02_Mt_Rushmore", duration_seconds=2600)],
+            disc_label="test_movie",
+        )
+        self.assertEqual(derive_query(facts), "SF_DS_03_02_Mt_Rushmore")
+
 
 class TitleFactsTests(unittest.TestCase):
     def test_facts_carry_parsed_numerics_and_scan_local_identity(self):

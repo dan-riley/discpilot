@@ -93,13 +93,13 @@ def main(argv):
     source_kind = source.split(":", 1)[0] if ":" in source else "disc"
     adapter = EngineAdapter(on_message=lambda message: None, on_progress=lambda progress: None)
     try:
-        titles = adapter.scan(source)
+        titles, disc_label = adapter.scan(source)
     except Exception as error:  # diagnostics should report, not traceback
         print("scan failed: {:s}".format(str(error)), file=sys.stderr)
         return 1
     finally:
         adapter.close()
-    facts = disc_facts(str(uuid.uuid4()), source_kind, titles)
+    facts = disc_facts(str(uuid.uuid4()), source_kind, titles, disc_label=disc_label)
 
     match = None
     if query is not None:

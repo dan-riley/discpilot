@@ -85,6 +85,10 @@ class FakeSession:
         self.closed = False
         self.rip_args = None
         self.title_kwargs = {}
+        # The volume label the engine's drive event reports for the disc. open() fills drive_info
+        # for the drive the source names, the way the engine's drive callback does.
+        self.disc_label = "MOVIE"
+        self.drive_info = {}
 
     def list_drives(self):
         return [
@@ -97,6 +101,9 @@ class FakeSession:
             raise ValueError("scan failed")
         self.source = source
         self.open_min_length = min_length
+        kind, _, rest = source.partition(":")
+        if kind == "disc" and rest.isdigit():
+            self.drive_info[int(rest)] = {"name": "Fake drive", "label": self.disc_label, "device": "", "disk_type": None}
         if getattr(self, "tracks", None) is not None:
             title = FakeTitle(**self.title_kwargs)
             title.tracks = self.tracks
@@ -130,12 +137,14 @@ class EngineAdapterTests(unittest.TestCase):
         self.progress = []
         self.queued_tracks = None
         self.title_kwargs = {}
+        self.queued_disc_label = "MOVIE"
 
         def create_session(**callbacks):
             session = FakeSession(**callbacks)
             if self.queued_tracks is not None:
                 session.tracks = self.queued_tracks
             session.title_kwargs = self.title_kwargs
+            session.disc_label = self.queued_disc_label
             self.sessions.append(session)
             return session
 
@@ -176,8 +185,24 @@ class EngineAdapterTests(unittest.TestCase):
         self.adapter.scan("disc:0")
         self.assertIsNone(self.sessions[0].open_min_length)
 
+    def test_scan_reports_the_volume_label_the_engine_reported_for_the_disc(self):
+        # The label is the one the session that opened the disc reported — never a previous
+        # drive listing's, which can belong to the disc scanned before it.
+        _, disc_label = self.adapter.scan("disc:0")
+
+        self.assertEqual(disc_label, "MOVIE")
+
+    def test_scan_reports_no_label_for_an_unlabelled_disc_or_a_file_source(self):
+        self.queued_disc_label = ""
+        _, disc_label = self.adapter.scan("disc:0")
+        self.assertEqual(disc_label, "")
+
+        self.queued_disc_label = "MOVIE"
+        _, file_label = self.adapter.scan("file:/movies/the-movie")
+        self.assertEqual(file_label, "")
+
     def test_scan_normalizes_title_without_exposing_engine_object(self):
-        titles = self.adapter.scan("disc:0")
+        titles, _ = self.adapter.scan("disc:0")
 
         self.assertEqual(len(titles), 1)
         self.assertEqual(titles[0].number, 3)
@@ -193,7 +218,7 @@ class EngineAdapterTests(unittest.TestCase):
         self.assertFalse(titles[0].tracks[0].selected)
 
     def test_scan_parses_numeric_facts_alongside_engine_strings(self):
-        titles = self.adapter.scan("disc:0")
+        titles, _ = self.adapter.scan("disc:0")
 
         title = titles[0]
         # The engine strings stay for diagnostics; the parsed numerics are for matching.
@@ -208,7 +233,7 @@ class EngineAdapterTests(unittest.TestCase):
         # ap_iaDiskSizeBytes (11) is exact bytes; the human-readable string is only the fallback.
         self.title_kwargs = {"attributes": {11: "12868485120", 26: "0-3, 7"}}
 
-        titles = self.adapter.scan("disc:0")
+        titles, _ = self.adapter.scan("disc:0")
 
         self.assertEqual(titles[0].size_bytes, 12_868_485_120)
         self.assertEqual(titles[0].segment_map, "0-3, 7")
@@ -218,7 +243,7 @@ class EngineAdapterTests(unittest.TestCase):
         # the comment, and the comment itself stays on the title for the details pane.
         self.title_kwargs = {"attributes": {49: "SF_07_FakeSpecial"}}
 
-        titles = self.adapter.scan("disc:0")
+        titles, _ = self.adapter.scan("disc:0")
 
         self.assertEqual(titles[0].name, "SF_07_FakeSpecial")
         self.assertEqual(titles[0].comment, "SF_07_FakeSpecial")
@@ -226,7 +251,7 @@ class EngineAdapterTests(unittest.TestCase):
     def test_main_feature_and_uncommented_titles_keep_the_engine_name(self):
         self.title_kwargs = {"attributes": {49: "FPL_MainFeature"}}
 
-        titles = self.adapter.scan("disc:0")
+        titles, _ = self.adapter.scan("disc:0")
 
         self.assertEqual(titles[0].name, "Original title")
         self.assertEqual(titles[0].comment, "FPL_MainFeature")
@@ -234,7 +259,7 @@ class EngineAdapterTests(unittest.TestCase):
         # A disc that authors no comment (or a title the comment does not cover) keeps
         # the engine's name; the comment stays empty for the details pane.
         self.title_kwargs = {}
-        titles = self.adapter.scan("disc:0")
+        titles, _ = self.adapter.scan("disc:0")
         self.assertEqual(titles[0].name, "Original title")
         self.assertEqual(titles[0].comment, "")
 
@@ -244,7 +269,7 @@ class EngineAdapterTests(unittest.TestCase):
         # so the search query a disc derives carries the film's title, not the studio's flag.
         self.title_kwargs = {"attributes": {49: "FPL_MainFeature_EXT"}}
 
-        titles = self.adapter.scan("disc:0")
+        titles, _ = self.adapter.scan("disc:0")
 
         self.assertEqual(titles[0].name, "Original title")
         self.assertEqual(titles[0].comment, "FPL_MainFeature_EXT")
@@ -252,12 +277,12 @@ class EngineAdapterTests(unittest.TestCase):
     def test_unparseable_chapters_stay_unknown_rather_than_zero(self):
         self.title_kwargs = {"chapters": "n/a"}
 
-        titles = self.adapter.scan("disc:0")
+        titles, _ = self.adapter.scan("disc:0")
 
         self.assertIsNone(titles[0].chapter_count)
 
     def test_scan_exposes_structured_track_facts(self):
-        titles = self.adapter.scan("disc:0")
+        titles, _ = self.adapter.scan("disc:0")
 
         track = titles[0].tracks[0]
         self.assertEqual(track.language, "English")
@@ -272,7 +297,7 @@ class EngineAdapterTests(unittest.TestCase):
             2: FakeTrack(flags="1024"),  # HasCoreAudio: not commentary
         }
 
-        titles = self.adapter.scan("disc:0")
+        titles, _ = self.adapter.scan("disc:0")
         tracks = titles[0].tracks
 
         self.assertTrue(tracks[0].commentary)
@@ -309,7 +334,7 @@ class EngineAdapterTests(unittest.TestCase):
             2: FakeTrack(kind="Audio", codec="DTS", flags="2304"),
             3: FakeTrack(kind="Subtitles", codec="PGS", language="English", flags="0"),
         }
-        titles = self.adapter.scan("disc:0")
+        titles, _ = self.adapter.scan("disc:0")
         tracks = titles[0].tracks
         self.assertEqual([track.parent for track in tracks], [None, None, 1, None])
         self.assertEqual(tracks[2].label, "DTS English")
@@ -325,7 +350,7 @@ class EngineAdapterTests(unittest.TestCase):
                          mkv_flags={"default", "forced"}),
         }
 
-        titles = self.adapter.scan("disc:0")
+        titles, _ = self.adapter.scan("disc:0")
         tracks = titles[0].tracks
 
         self.assertEqual(tracks[0].mkv_flags, frozenset())

@@ -1,7 +1,7 @@
 """Translate the public guiserver API into app-owned values."""
 
 from dataclasses import dataclass
-from typing import Callable, Dict, FrozenSet, List, Optional, Protocol, Set, Tuple
+from typing import Any, Callable, Dict, FrozenSet, List, Optional, Protocol, Set, Tuple
 
 from discpilot.discinfo import parse_duration_seconds, parse_size_bytes
 
@@ -253,6 +253,10 @@ class _SessionDrive:
 
 
 class _EngineSession(Protocol):
+    # What the engine's last drive event reported per drive index — name, label, device and
+    # disk_type, each empty/None when the event carried none. Fresh for the disc just opened.
+    drive_info: Dict[int, Dict[str, Any]]
+
     def list_drives(self) -> List[_SessionDrive]: ...
 
     def open(self, source: str, min_length: Optional[int] = None) -> Dict[int, _EngineTitle]: ...
@@ -419,7 +423,9 @@ class EngineAdapter:
             )
         return drives
 
-    def scan(self, source: str, min_title_length: Optional[int] = None) -> List[ScannedTitle]:
+    def scan(self, source: str, min_title_length: Optional[int] = None) -> Tuple[List[ScannedTitle], str]:
+        """Scan `source`, returning its titles and the volume label the engine reported for the
+        disc it opened ("" for file sources, or when the engine reported none)."""
         self.close()
         self._session = self._session_factory(
             on_message=self._engine_message,
@@ -429,7 +435,8 @@ class EngineAdapter:
             # The minimum title length is the one setting DiscPilot sends to the engine; the
             # track selection it makes itself once the scan lands (track_selection.py).
             titles = self._session.open(source, min_length=min_title_length)
-            return [
+            disc_label = self._scanned_disc_label(source)
+            scanned = [
                 ScannedTitle(
                     number=title.number,
                     name=title_display_name(title.name, title.info(ATTR_COMMENT)),
@@ -449,9 +456,22 @@ class EngineAdapter:
                 )
                 for title in titles.values()
             ]
+            return scanned, disc_label
         except Exception:
             self.close()
             raise
+
+    def _scanned_disc_label(self, source: str) -> str:
+        """The volume label for the disc `source` names, read from the session that just opened it:
+        its drive report describes the disc actually loaded, so it is never a previous scan's
+        label — a cached drive list can be."""
+        if self._session is None:
+            return ""
+        kind, _, rest = source.partition(":")
+        if kind != "disc" or not rest.isdigit():
+            return ""
+        info = self._session.drive_info.get(int(rest)) or {}
+        return str(info.get("label") or "")
 
     def rip(
         self,

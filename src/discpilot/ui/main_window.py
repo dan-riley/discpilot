@@ -72,9 +72,17 @@ from discpilot.classify import (
     TRAILERS,
     TitleAssessment,
 )
+from discpilot.commentary import entries_for_title
 from discpilot.decision_log import RipRow, RipTrackRow, append_record, build_rip_record, find_rip_record, log_path_for
 from discpilot.discinfo import TitleFacts, TrackFacts
-from discpilot.matcher import DiscMatch, MatchCandidate, MatchSelection, SOURCE_DVDIGNORE, first_title
+from discpilot.matcher import (
+    DiscMatch,
+    MatchCandidate,
+    MatchSelection,
+    SOURCE_DVDIGNORE,
+    first_title,
+    resolve_disc_format,
+)
 from discpilot.naming import (
     AudioNameOptions,
     DiscNaming,
@@ -787,19 +795,23 @@ def _analysis_pairs(
     return tuple(pairs)
 
 
-def _release_audio_pairs(match: Optional[DiscMatch]) -> Tuple[Tuple[str, str], ...]:
+def _release_audio_pairs(
+    match: Optional[DiscMatch], title: Optional[TitleFacts]
+) -> Tuple[Tuple[str, str], ...]:
     """The chosen release's commentary entries as a pane row, scoped to the ripped disc: the
-    section's entries plus the matched disc's own, never a sibling disc's. A commentary is an
-    audio track of the main feature's title, not a separate disc title, so it rides the main
-    feature's rows; the Soundtrack(s) section stays model data for the deconfliction, never a
-    pane row."""
-    if match is None:
+    section's entries plus the matched disc's own, never a sibling disc's — and scoped to the
+    title they belong: an extra's timed entry states the extra's runtime and never rides the main
+    feature's row as one of the film's commentaries. A commentary is an audio track of the main
+    feature's title, not a separate disc title, so it rides the main feature's rows; the
+    Soundtrack(s) section stays model data for the deconfliction, never a pane row."""
+    if match is None or title is None:
         return ()
     sources = (
         match.release.commentaries if match.release is not None else (),
         match.disc.commentaries if match.disc is not None else (),
     )
-    commentaries = [feature.title for entries in sources for feature in entries if feature.title]
+    stated = tuple(feature for entries in sources for feature in entries if feature.title)
+    commentaries = [feature.title for feature in entries_for_title(stated, title)]
     if not commentaries:
         return ()
     return (("Commentary", "; ".join(commentaries)),)
@@ -1017,10 +1029,8 @@ class MainWindow(QMainWindow):
         self._engine_job = False
         self._catalog_job = False
         # The source the running scan reads: its titles hand to the catalog worker when they land
-        # (`_handoff_scan`), and the analysis runs under it. `_scan_label` is the volume label the
-        # engine reported for the scan's drive — the catalog worker carries it into the analysis.
+        # (`_handoff_scan`), and the analysis runs under it.
         self._scan_source = ""
-        self._scan_label = ""
         self._has_scan = False
         # The scan on screen, kept for re-seeding the track checks when the settings are saved:
         # each title's tracks by title number, and the check state every track row last stood at.
@@ -1426,7 +1436,6 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "Source required", "Choose or enter a MakeMKV source to scan.")
             return
         self._scan_source = source
-        self._scan_label = self.source_selector.disc_label(source)
         self.title_tree.clear()
         self._has_scan = False
         self._scan_tracks = {}
@@ -1463,14 +1472,15 @@ class MainWindow(QMainWindow):
         self._set_busy(True)
         self.scan_requested.emit(source)
 
-    @Slot(object)
-    def _handoff_scan(self, titles: List[ScannedTitle]) -> None:
+    @Slot(object, str)
+    def _handoff_scan(self, titles: List[ScannedTitle], disc_label: str) -> None:
         """The engine's scan is over and its titles hand to the catalog worker, which runs the
         analysis: one visible operation across two workers. The engine's own operation_finished
-        lands against this catalog job, so the window stays busy over the handoff."""
+        lands against this catalog job, so the window stays busy over the handoff. The scan also
+        carries the volume label it reported for the disc — the analysis runs under it."""
         self._catalog_job = True
         self._ensure_catalog_thread()
-        self.catalog_analyze_requested.emit(self._scan_source, titles, self._scan_label)
+        self.catalog_analyze_requested.emit(self._scan_source, titles, disc_label)
 
     @Slot()
     def _browse_output(self) -> None:
@@ -2046,12 +2056,16 @@ class MainWindow(QMainWindow):
         self.movie_edit.setText(seed)
         self._rendered_movie = self.movie_edit.text().strip()
         self.movie_edit.setEnabled(True)
-        # The chosen release's commentary entries ride the main feature's rows: a commentary is an
-        # audio track of that title, not a disc title of its own.
-        release_pairs = _release_audio_pairs(analysis.match)
+        # The commentary rows are scoped per title: a commentary is an audio track of that title,
+        # not a disc title of its own, and a timed entry states the runtime of the title it rides.
+        titles_by_key = {title.scan_local_key: title for title in analysis.facts.titles}
         # The page's Soundtrack(s) lines name the formats the engine's codec shorts do not —
-        # Atmos, DTS:X — so an audio track's derived name can read the way the page does.
-        listed_audio = listed_tracks(analysis.match.release if analysis.match is not None else None)
+        # Atmos, DTS:X — so an audio track's derived name can read the way the page does. A combo
+        # page's other layer's lines are dropped: they explain no track of the disc on screen.
+        listed_audio = listed_tracks(
+            analysis.match.release if analysis.match is not None else None,
+            layer=resolve_disc_format(analysis.facts, None),
+        )
         # The Audio tab gates the derived names: renaming off hands no options, so no track takes a
         # name beyond the engine's or an identification's label.
         audio_naming = self._settings.audio_name_options() if self._settings.rename_audio_tracks else None
@@ -2071,10 +2085,13 @@ class MainWindow(QMainWindow):
                     continue
                 assessment = assessments.get(key)
                 pairs = _analysis_pairs(assessment, proposals.get(key))
-                # The release's commentary entries ride the main feature's rows; which track carries
-                # the commentary is the tree's business — the track Name and the audio defaults.
+                # The release's commentary entries ride the main feature's rows, scoped to the
+                # entries belonging to that title; which track carries the commentary is the tree's
+                # business — the track Name and the audio defaults.
                 if assessment is not None and assessment.classification == MAIN_FEATURE:
-                    pairs = _with_release_audio(pairs, release_pairs)
+                    pairs = _with_release_audio(
+                        pairs, _release_audio_pairs(analysis.match, titles_by_key.get(key))
+                    )
                 item.setData(0, _ANALYSIS_ROLE, pairs)
                 item.setData(0, _REVIEW_KEY_ROLE, key)
                 item.setData(0, _MATCH_LABELS_ROLE, _candidate_labels(assessment, naming.style))
@@ -2193,7 +2210,10 @@ class MainWindow(QMainWindow):
         analysis = self._analysis
         if analysis is None:
             return
-        listed_audio = listed_tracks(analysis.match.release if analysis.match is not None else None)
+        listed_audio = listed_tracks(
+            analysis.match.release if analysis.match is not None else None,
+            layer=resolve_disc_format(analysis.facts, None),
+        )
         assessments = {assessment.scan_local_key: assessment for assessment in self._effective_assessments()}
         facts_by_key = {title.scan_local_key: title for title in analysis.facts.titles}
         keys = {title.make_mkv_number: title.scan_local_key for title in analysis.facts.titles}

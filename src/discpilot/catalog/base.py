@@ -53,10 +53,11 @@ class Feature:
     (storyboards, galleries), parsed from the feature_type text; `parent_title` names the heading
     a feature is listed under, so a child can be named after its group. A "+"-joined runtime —
     one entry whose parts the disc carries as separate titles — arrives in `runtime_parts_seconds`,
-    with `runtime_seconds` left `None` then. A parenthetical naming an audio commentary —
-    "(with optional commentary by …)" — is an audio fact, not part of the name: the source layer
-    strips it from the title or the feature_type text and carries it in `commentary`, stated as
-    DiscPilot states commentary — leading fillers gone, the phrase starting "Commentary …".
+    with `runtime_seconds` left `None` then. A commentary note — a parenthetical "(with optional
+    commentary by …)", or the free "with … commentary …" statement the name carries — is an audio
+    fact, not part of the name: the source layer strips it from the title or the feature_type text
+    and carries it in `commentary`, stated as DiscPilot states commentary — leading fillers gone,
+    the phrase starting "Commentary …".
     """
 
     title: str

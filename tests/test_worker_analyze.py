@@ -31,7 +31,7 @@ class _FakeAdapter(EngineAdapter):
         super().__init__(on_message=lambda message: None, on_progress=lambda progress: None)
         self.min_title_length: Optional[int] = None
 
-    def scan(self, source: str, min_title_length: Optional[int] = None) -> List[ScannedTitle]:
+    def scan(self, source: str, min_title_length: Optional[int] = None) -> Tuple[List[ScannedTitle], str]:
         self.min_title_length = min_title_length
         return [
             ScannedTitle(
@@ -49,7 +49,7 @@ class _FakeAdapter(EngineAdapter):
                 size_bytes=20 * 1000 ** 3,
                 chapter_count=10,
             )
-        ]
+        ], "DISC LABEL"
 
 
 class EngineScanTests(unittest.TestCase):
@@ -60,11 +60,11 @@ class EngineScanTests(unittest.TestCase):
         QApplication.instance() or QApplication([])
         self.worker = EngineWorker()
         self.worker._adapter = _FakeAdapter()
-        self.scanned: List[object] = []
+        self.scanned: List[Tuple[List[ScannedTitle], str]] = []
         self.messages: List[str] = []
         self.failures: List[str] = []
         self.finished: List[None] = []
-        self.worker.scan_completed.connect(self.scanned.append)
+        self.worker.scan_completed.connect(lambda titles, disc_label: self.scanned.append((titles, disc_label)))
         self.worker.message_received.connect(self.messages.append)
         self.worker.operation_failed.connect(self.failures.append)
         self.worker.operation_finished.connect(lambda: self.finished.append(None))
@@ -76,9 +76,16 @@ class EngineScanTests(unittest.TestCase):
         # ends, for the window to hand on to the catalog worker.
         analyze.assert_not_called()
         self.assertEqual(len(self.scanned), 1)
-        self.assertEqual([title.name for title in self.scanned[0]], ["The Movie"])
+        self.assertEqual([title.name for title in self.scanned[0][0]], ["The Movie"])
         self.assertEqual(self.failures, [])
         self.assertEqual(len(self.finished), 1)
+
+    def test_scan_carries_the_disc_label_the_adapter_reported(self):
+        with mock.patch.object(worker_module, "analyze_disc"):
+            self.worker.scan("disc:0")
+        # The label the engine reported for the disc rides the scan to the window, which hands it
+        # to the catalog worker — not a cached drive list's, which can be a previous disc's.
+        self.assertEqual(self.scanned[0][1], "DISC LABEL")
 
     def test_scan_passes_the_minimum_title_length_to_the_adapter(self):
         self.worker.min_title_length = 20

@@ -54,7 +54,7 @@ class EngineWorker(QObject):
     hold the MakeMKV session, one at a time."""
 
     drives_listed = Signal(object)
-    scan_completed = Signal(object)
+    scan_completed = Signal(object, str)
     rip_completed = Signal(object)
     operation_failed = Signal(str)
     operation_finished = Signal()
@@ -92,8 +92,8 @@ class EngineWorker(QObject):
                     on_message=self.message_received.emit,
                     on_progress=self.progress_changed.emit,
                 )
-            titles = self._adapter.scan(source, self.min_title_length)
-            self.scan_completed.emit(titles)
+            titles, disc_label = self._adapter.scan(source, self.min_title_length)
+            self.scan_completed.emit(titles, disc_label)
         except Exception as error:
             self.operation_failed.emit(str(error))
         finally:

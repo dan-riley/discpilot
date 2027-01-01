@@ -330,6 +330,38 @@ class FeatureDetailTests(AdapterTestCase):
         self.assertEqual(features[5].title, "Archives")
         self.assertEqual(features[5].children[0].parent_title, "Archives")
 
+    def test_a_free_commentary_statement_leaves_the_name_and_rides_in_commentary(self):
+        # The statement runs free with no parentheses to cage it: the pages append it to the
+        # feature_type or run it after the name in the title. A title that IS the statement — or a
+        # "with" that merely follows the word — carries no free statement and stands whole.
+        film = self._film_with(
+            library_models.Feature(
+                title="Storyboard Sequence", runtime_seconds=127,
+                feature_type="storyboards with optional audio commentary by Casey Mercer",
+            ),
+            library_models.Feature(title="Alternate Opening with optional commentary by Casey Mercer", runtime_seconds=194),
+            library_models.Feature(title="Deleted scenes with director's optional audio commentary", runtime_seconds=88),
+            library_models.Feature(title="Commentary with director Casey Mercer and the cast", runtime_seconds=203),
+            library_models.Feature(title="Gallery with Audio Introduction", runtime_seconds=163),
+        )
+        adapter = self._adapter(_ScriptedLibrary(film=film))
+
+        features = adapter.get_film(900001).releases[0].discs[0].features
+
+        self.assertEqual(features[0].title, "Storyboard Sequence")
+        self.assertEqual(features[0].feature_type, "storyboards")
+        self.assertEqual(features[0].commentary, "Commentary by Casey Mercer")
+        self.assertEqual(features[1].title, "Alternate Opening")
+        self.assertEqual(features[1].commentary, "Commentary by Casey Mercer")
+        # The statement's fillers do not run straight into the word here: it stands as it reads.
+        self.assertEqual(features[2].title, "Deleted scenes")
+        self.assertEqual(features[2].commentary, "director's optional audio commentary")
+        self.assertEqual(features[3].title, "Commentary with director Casey Mercer and the cast")
+        self.assertIsNone(features[3].commentary)
+        # No commentary word at all: the "with" phrase stands where it is.
+        self.assertEqual(features[4].title, "Gallery with Audio Introduction")
+        self.assertIsNone(features[4].commentary)
+
     def test_commentary_phrasing_loses_its_leading_fillers(self):
         # "Audio", "with" and "optional" say nothing the word "commentary" does not: a note's
         # leading filler run goes and the phrase starts "Commentary". A disc feature's own title

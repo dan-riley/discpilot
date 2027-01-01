@@ -271,6 +271,29 @@ class ReleaseCommentaryTests(unittest.TestCase):
             found["scan-1:0"], (CommentaryIdentification(2, "Commentary by Casey Mercer", BASIS_RELEASE_COMMENTARY),)
         )
 
+    def test_another_layers_line_explains_no_commentary_candidate(self):
+        # The combo page's Blu-ray layer lists a descriptive stereo line; on the 4K disc it
+        # explains nothing, and the disc's unexplained stereo track stays the candidate.
+        audio = (
+            _track(1, language="English", codec="DTS-HD MA", channels=6),
+            _track(2, codec="DD", channels=2),
+        )
+        disc = make_disc([make_title(0, "Movie", duration=8158, video="3840x2160", audio_tracks=audio)])
+        match = _match(
+            _release(
+                commentaries=("Commentary by Casey Mercer",),
+                sections=((
+                    "Soundtrack(s)",
+                    "4K:\nEnglish DTS-HD Master Audio 5.1\nBlu-ray:\nEnglish Audio Descriptive Dolby Digital 2.0",
+                ),),
+            )
+        )
+        assessments = (_assessment("scan-1:0", classification=MAIN_FEATURE),)
+        found = identify_commentaries(disc, match, assessments)
+        self.assertEqual(
+            found["scan-1:0"], (CommentaryIdentification(2, "Commentary by Casey Mercer", BASIS_RELEASE_COMMENTARY),)
+        )
+
     def test_two_unexplained_tracks_are_a_guess_not_an_identification(self):
         audio = (
             _track(1, codec="DD", channels=6),
@@ -452,6 +475,115 @@ class ReleaseCommentaryTests(unittest.TestCase):
         disc = self._main_disc()
         assessments = (_assessment("scan-1:0", classification=MAIN_FEATURE),)
         self.assertEqual(identify_commentaries(disc, match, assessments), {})
+
+
+class TimedEntryTests(unittest.TestCase):
+    """A timed commentary entry states the runtime of the title it rides: it is that title's
+    commentary, and never counts against the main feature's tracks."""
+
+    def _extras_shape(self):
+        # The real-disc shape: the page states the film's commentary untimed and two extras'
+        # commentaries timed at their own runtimes; the disc carries the film at one runtime and
+        # the two extras at theirs.
+        disc = make_disc(
+            [
+                make_title(0, "Movie", duration=8158, audio_tracks=_MAIN_AUDIO),
+                make_title(1, "Opening", duration=194, audio_tracks=(_track(1), _track(2))),
+                make_title(2, "Scenes", duration=844, audio_tracks=(_track(1), _track(2))),
+            ]
+        )
+        match = _match(
+            Release(
+                name="Blu-ray ALL America - Fake Studios",
+                commentaries=(
+                    Feature(title="Commentary by Casey Mercer"),
+                    Feature(title="Opening commentary", runtime_seconds=194),
+                    Feature(title="Scenes commentary", runtime_seconds=844),
+                ),
+                sections=_MAIN_LISTED,
+            )
+        )
+        assessments = (
+            _assessment("scan-1:0", classification=MAIN_FEATURE),
+            _assessment("scan-1:1"),
+            _assessment("scan-1:2"),
+        )
+        return disc, match, assessments
+
+    def test_the_films_entry_pairs_with_the_films_track_alone(self):
+        # The extras' timed entries belong to the extras' titles: the main feature's unexplained
+        # stereo track pairs with the film's untimed entry, and the count matches.
+        disc, match, assessments = self._extras_shape()
+        found = identify_commentaries(disc, match, assessments)
+        self.assertEqual(
+            found["scan-1:0"],
+            (CommentaryIdentification(4, "Commentary by Casey Mercer", BASIS_RELEASE_COMMENTARY),),
+        )
+
+    def test_a_timed_entry_at_the_main_features_runtime_is_the_films(self):
+        # A commentary timed at the main feature's own runtime rides the main feature.
+        disc = make_disc([make_title(0, "Movie", duration=8158, audio_tracks=_MAIN_AUDIO)])
+        match = _match(
+            Release(
+                name="Blu-ray ALL America - Fake Studios",
+                commentaries=(Feature(title="Commentary by Casey Mercer", runtime_seconds=8158),),
+                sections=_MAIN_LISTED,
+            )
+        )
+        found = identify_commentaries(disc, match, (_assessment("scan-1:0", classification=MAIN_FEATURE),))
+        self.assertEqual(
+            found["scan-1:0"],
+            (CommentaryIdentification(4, "Commentary by Casey Mercer", BASIS_RELEASE_COMMENTARY),),
+        )
+
+    def test_a_timed_entry_that_matches_no_title_rides_nothing(self):
+        # A timed entry whose runtime matches no title on the disc belongs to no title here: the
+        # main feature's count stays empty and the identification stands down.
+        disc = make_disc([make_title(0, "Movie", duration=8158, audio_tracks=_MAIN_AUDIO)])
+        match = _match(
+            Release(
+                name="Blu-ray ALL America - Fake Studios",
+                commentaries=(Feature(title="Commentary by Casey Mercer", runtime_seconds=3600),),
+                sections=_MAIN_LISTED,
+            )
+        )
+        assessments = (_assessment("scan-1:0", classification=MAIN_FEATURE),)
+        self.assertEqual(identify_commentaries(disc, match, assessments), {})
+
+    def test_the_engine_word_takes_the_films_entry_not_an_extras(self):
+        # The flagged track's label is the main feature's own entry, not the first entry the page
+        # states: an extra's timed entry listed ahead of the film's never labels the film's track.
+        disc = make_disc(
+            [
+                make_title(
+                    0, "Movie", duration=8158,
+                    audio_tracks=(
+                        _track(1, name="Surround 5.1", language="English", codec="DTS-HD MA", channels=6),
+                        _track(2, commentary=True),
+                    ),
+                ),
+                make_title(1, "Opening", duration=194, audio_tracks=(_track(1), _track(2))),
+            ]
+        )
+        match = _match(
+            Release(
+                name="Blu-ray ALL America - Fake Studios",
+                commentaries=(
+                    Feature(title="Opening commentary", runtime_seconds=194),
+                    Feature(title="Commentary by Casey Mercer"),
+                ),
+                sections=_MAIN_LISTED,
+            )
+        )
+        assessments = (
+            _assessment("scan-1:0", classification=MAIN_FEATURE),
+            _assessment("scan-1:1"),
+        )
+        found = identify_commentaries(disc, match, assessments)
+        self.assertEqual(
+            found["scan-1:0"],
+            (CommentaryIdentification(2, "Commentary by Casey Mercer", BASIS_FLAG),),
+        )
 
 
 class ShapeTests(unittest.TestCase):

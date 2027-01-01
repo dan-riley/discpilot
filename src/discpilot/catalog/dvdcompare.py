@@ -264,13 +264,25 @@ def _image_count(feature_type: Optional[str]) -> Optional[int]:
 # Alternate Ending Versions)" — stays where it is.
 _COMMENTARY_NOTE_RE = re.compile(r"\s*\(([^()]*\bcommentary\b[^()]*)\)", re.IGNORECASE)
 
+# The statement also runs free, with no parentheses to cage it: the name comes first, then the
+# statement it carries — "storyboards with optional audio commentary by director …", "Deleted
+# scenes with director's optional audio commentary". The statement starts at its "with" lead-in
+# and runs to the text's end. A title that IS the statement — "Commentary by …", or a "with" that
+# follows the word, "Commentary with director … and cast" — carries no free statement and stands
+# whole, its name and all.
+_FREE_COMMENTARY_RE = re.compile(r"(.+?)\s+(with\b.*\bcommentary\b.*)$", re.IGNORECASE)
+
 
 def _strip_commentary_note(text: str) -> Tuple[str, Optional[str]]:
-    """The text without its commentary parenthetical(s), and the first note's text."""
+    """The text without its commentary note — a parenthetical, or the free statement the text
+    carries after its name — and the first note's text."""
     note_match = _COMMENTARY_NOTE_RE.search(text)
-    if note_match is None:
-        return text, None
-    return _COMMENTARY_NOTE_RE.sub("", text).strip(), _clean(note_match.group(1))
+    if note_match is not None:
+        return _COMMENTARY_NOTE_RE.sub("", text).strip(), _clean(note_match.group(1))
+    free_match = _FREE_COMMENTARY_RE.search(text)
+    if free_match is not None:
+        return free_match.group(1).strip(), _clean(free_match.group(2))
+    return text, None
 
 
 # The phrasing a commentary stands in as DiscPilot states it: the leading fillers — "Audio",

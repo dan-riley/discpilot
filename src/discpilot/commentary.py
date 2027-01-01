@@ -12,12 +12,15 @@ tiers, each resting on a different signal — the first tier that fires wins:
    left behind puts the commentary on the title's second audio track — an extra that carries a
    commentary carries two, and the commentary is the second.
 3. The release's word plus the soundtrack list: commentary entries scoped to the ripped disc on
-   the main feature — the section's, which states no discs, plus the matched disc's own —
-   deconflicted against the page's Soundtrack(s) section. The section lists the feature's audio
-   tracks; the disc's unexplained leftovers are what the commentaries could be, stereo winning
-   among multichannel listings. Leftovers outnumbering the entries are surplus main audio the page
-   did not list, and the stereo leftovers win. The entries pair with the leftovers in track order
-   — a page listing several commentaries has several to fill, and a count mismatch stands down.
+   the main feature — the section's, which states no discs, plus the matched disc's own — and
+   scoped to the title they belong: a timed entry states the runtime of the title it rides, so an
+   extra's timed commentary never counts against the main feature's tracks, and an untimed entry
+   is the film's. They are deconflicted against the page's Soundtrack(s) section. The section
+   lists the feature's audio tracks; the disc's unexplained leftovers are what the commentaries
+   could be, stereo winning among multichannel listings. Leftovers outnumbering the entries are
+   surplus main audio the page did not list, and the stereo leftovers win. The entries pair with
+   the leftovers in track order — a page listing several commentaries has several to fill, and a
+   count mismatch stands down.
 4. Position alone: an extra with exactly two real audio tracks and no word from the catalog either
    way. The weakest signal, and it carries no label: the page names nothing.
 
@@ -40,9 +43,10 @@ import re
 from dataclasses import dataclass
 from typing import Dict, Optional, Sequence, Tuple
 
+from .catalog.base import Feature
 from .classify import CLUTTER, DUPLICATE, MAIN_FEATURE, TitleAssessment
 from .discinfo import DiscFacts, TitleFacts, TrackFacts
-from .matcher import CUT_WORDS, DiscMatch, name_tokens
+from .matcher import CUT_WORDS, DiscMatch, name_tokens, resolve_disc_format
 from .soundtrack import ListedTrack, base_language, explained, listed_tracks
 
 # The signal an identification rests on, human-readable for the review UI and the tests.
@@ -64,6 +68,19 @@ class CommentaryIdentification:
     label: Optional[str]
     basis: str
     text: bool = False
+
+
+def entries_for_title(entries: Sequence[Feature], title: TitleFacts) -> Tuple[Feature, ...]:
+    """The stated commentary entries that belong to one title: a timed entry states the runtime of
+    the title it rides, so it belongs to the title whose duration is exactly that — the placement
+    signal's own — and an untimed entry states no title and rides the main feature, the film's
+    commentary being the release's default. A timed entry whose runtime matches no title on the
+    disc belongs to no title here."""
+    return tuple(
+        entry
+        for entry in entries
+        if entry.runtime_seconds is None or entry.runtime_seconds == title.duration_seconds
+    )
 
 
 # -- the identification rules -------------------------------------------------------------------------
@@ -212,20 +229,22 @@ def identify_commentaries(
     matched = match.disc if match is not None else None
     # Scoped to the ripped disc: the section's entries state no discs, the matched disc's own
     # entries state that disc alone — a sibling disc's commentary is not on this disc.
-    stated = (
-        tuple(feature.title for feature in release.commentaries if feature.title)
-        if release is not None
-        else ()
-    ) + (
-        tuple(feature.title for feature in matched.commentaries if feature.title)
-        if matched is not None
-        else ()
+    stated = tuple(
+        feature
+        for features in (
+            release.commentaries if release is not None else (),
+            matched.commentaries if matched is not None else (),
+        )
+        for feature in features
+        if feature.title
     )
     # A text commentary rides a subtitle track, not audio: the audio tiers never see its entry,
     # and the text rule never sees an audio one.
-    entries = tuple(entry for entry in stated if not _is_text_commentary(entry))
-    text_entries = tuple(entry for entry in stated if _is_text_commentary(entry))
-    listed = listed_tracks(release)
+    entries = tuple(entry for entry in stated if not _is_text_commentary(entry.title))
+    text_entries = tuple(entry for entry in stated if _is_text_commentary(entry.title))
+    # Layer-filtered like the audio pairing's: another layer's line explains no track of this disc,
+    # commentary candidate among them.
+    listed = listed_tracks(release, layer=resolve_disc_format(disc, None))
     by_key = {assessment.scan_local_key: assessment for assessment in assessments}
     main_features = sum(1 for assessment in assessments if assessment.classification == MAIN_FEATURE)
     found: Dict[str, Tuple[CommentaryIdentification, ...]] = {}
@@ -233,7 +252,18 @@ def identify_commentaries(
         assessment = by_key.get(title.scan_local_key)
         if assessment is None:
             continue
-        identifications = _identify_title(title, assessment, entries, text_entries, listed, main_features)
+        # The entries scoped to this title: only the main feature's tiers read them, and an extra's
+        # timed entry belongs to the extra's title, never to the film's count.
+        own = entries_for_title(entries, title)
+        own_text = entries_for_title(text_entries, title)
+        identifications = _identify_title(
+            title,
+            assessment,
+            tuple(entry.title for entry in own),
+            tuple(entry.title for entry in own_text),
+            listed,
+            main_features,
+        )
         if identifications:
             found[title.scan_local_key] = identifications
     return found
