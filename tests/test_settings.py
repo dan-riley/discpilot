@@ -38,6 +38,13 @@ class SettingsTests(unittest.TestCase):
         save_settings(self.path, settings)
         self.assertEqual(load_settings(self.path), settings)
 
+    def test_the_window_layout_round_trips(self):
+        # The layout the window saves on close rides the same file as plain strings, so the
+        # module stays Qt-free.
+        settings = AppSettings(window_geometry="AQB4nHmeAWfZ/p0G", splitter_state="AQAAAAA=")
+        save_settings(self.path, settings)
+        self.assertEqual(load_settings(self.path), settings)
+
     def test_a_loaded_key_is_stripped(self):
         # A pasted key carries stray whitespace; loading trims it so the stored value is clean.
         self.path.write_text(json.dumps({"tmdb_api_key": "  key-123  "}), encoding="utf-8")

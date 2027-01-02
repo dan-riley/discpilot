@@ -317,6 +317,12 @@ position) with the other settings on close and restore it at startup. Until then
 its default size and content is capped or wraps — combos, the status line and the title tree — so
 nothing expands it on its own between launches.
 
+**Done 2027-01-01** — the window's layout rides the settings file: close saves its geometry and
+the tree/details split, startup restores both. Nothing saved, no geometry any more, or a position
+landing on no screen (a monitor unplugged since) falls back to the default size, centered on the
+primary screen; the settings dialog carries a Reset window size button for the same recovery by
+hand.
+
 ### Naming, grouping, and selection
 
 The smaller naming and path fixes, plus the grouping and preference work that shapes how titles are
@@ -448,8 +454,7 @@ select titles — as a second mode alongside ripping.
 #### Engine settings and settings persistence
 
 Which engine settings DiscPilot exposes, and how its own settings persist between
-sessions. The foundation the override and custom-settings items below build on,
-and what the review theme's window-size item waits for.
+sessions. The foundation the override and custom-settings items below build on.
 
 #### Overriding MakeMKV settings
 

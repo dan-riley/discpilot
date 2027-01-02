@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any, Dict, FrozenSet, List, Optional, Set, Tuple
 
 from PySide6.QtCore import (
+    QByteArray,
     QEvent,
     QObject,
     QPoint,
@@ -21,6 +22,7 @@ from PySide6.QtCore import (
 )
 from PySide6.QtGui import (
     QCloseEvent,
+    QGuiApplication,
     QFont,
     QFontMetrics,
     QIcon,
@@ -1022,6 +1024,13 @@ def _overwrite_message(existing: List[str]) -> str:
     return "\n".join(lines) + "\n\nRip anyway?"
 
 
+# The window's size when nothing was saved, or the saved geometry is not usable any more.
+DEFAULT_WINDOW_SIZE = (1120, 760)
+
+# The tree/details split when nothing was saved, and what the reset button stands it back at.
+DEFAULT_TREE_SPLIT = (820, 300)
+
+
 class MainWindow(QMainWindow):
     scan_requested = Signal(str)
     rip_requested = Signal(object)
@@ -1035,9 +1044,9 @@ class MainWindow(QMainWindow):
     def __init__(self, auto_scan_drives: bool = True, settings_path: Optional[Path] = None) -> None:
         super().__init__()
         self.setWindowTitle("DiscPilot")
-        self.resize(1120, 760)
         self._settings_path = settings_path if settings_path is not None else _default_settings_path()
         self._settings = load_settings(self._settings_path)
+        self._restore_window_geometry()
         self._busy = False
         # Which worker an operation runs on. The engine's (a scan's engine phase, a rip) and the
         # catalog's (the analysis, a re-match, a search) are independent: controls stand down
@@ -1136,6 +1145,7 @@ class MainWindow(QMainWindow):
         # Last click position in title-tree viewport coordinates; the click-to-edit hit test reads it
         self._last_click_pos = QPoint()
         self._build_ui()
+        self._restore_splitter_state()
         self._start_worker()
         self._update_actions()
 
@@ -1289,8 +1299,9 @@ class MainWindow(QMainWindow):
         tree_splitter.setStretchFactor(0, 3)
         tree_splitter.setStretchFactor(1, 1)
         tree_splitter.setCollapsible(0, False)
-        tree_splitter.setSizes([820, 300])
+        tree_splitter.setSizes(list(DEFAULT_TREE_SPLIT))
         layout.addWidget(tree_splitter, 1)
+        self._tree_splitter = tree_splitter
 
         action_row = QHBoxLayout()
         self.select_all_button = QPushButton("Select all")
@@ -1550,6 +1561,7 @@ class MainWindow(QMainWindow):
     @Slot()
     def _open_settings(self) -> None:
         dialog = SettingsDialog(self._settings, self)
+        dialog.window_reset_requested.connect(self._reset_window_size)
         if dialog.exec() == QDialog.DialogCode.Accepted:
             self._apply_settings(dialog.settings())
 
@@ -1566,8 +1578,15 @@ class MainWindow(QMainWindow):
         the new style up when it lands."""
         previous = self._settings.resolved_style()
         # The folder is normalized here so the field, the saved settings and the rip all stand
-        # at one separator style, whatever text reached the setting from.
-        settings = replace(settings, output_folder=normalize_output_folder(settings.output_folder))
+        # at one separator style, whatever text reached the setting from. The window's layout is
+        # no dialog value: the dialog hands back the layout it opened under, and the live one —
+        # possibly just reset — stands.
+        settings = replace(
+            settings,
+            output_folder=normalize_output_folder(settings.output_folder),
+            window_geometry=self._settings.window_geometry,
+            splitter_state=self._settings.splitter_state,
+        )
         self._settings = settings
         try:
             save_settings(self._settings_path, settings)
@@ -3654,8 +3673,66 @@ class MainWindow(QMainWindow):
         )
         self.selection_label.setText("{:d} of {:d} title(s) selected".format(checked, total))
 
+    def _restore_window_geometry(self) -> None:
+        """The window comes back the size and position the user left it; nothing saved, saved data
+        that is no geometry any more, or a position landing on no screen — a monitor unplugged
+        since — all fall back to the default size, centered on the primary screen."""
+        saved = QByteArray.fromBase64(self._settings.window_geometry.encode("ascii", "ignore"))
+        if self.restoreGeometry(saved) and self._geometry_on_a_screen():
+            return
+        self._place_window_at_default()
+
+    def _geometry_on_a_screen(self) -> bool:
+        """True when the window's rectangle overlaps a screen's usable area."""
+        rect = self.frameGeometry()
+        return any(screen.availableGeometry().intersects(rect) for screen in QGuiApplication.screens())
+
+    def _place_window_at_default(self) -> None:
+        """The default size, centered on the primary screen: where unusable geometry falls back
+        to, and what the settings dialog's reset button stands the window at."""
+        self.resize(*DEFAULT_WINDOW_SIZE)
+        screen = QGuiApplication.primaryScreen()
+        if screen is not None:
+            available = screen.availableGeometry()
+            self.move(available.center() - QPoint(self.width() // 2, self.height() // 2))
+
+    def _restore_splitter_state(self) -> None:
+        """The tree/details split comes back the width the user left it; nothing saved, or saved
+        data that is not a state, leaves the build's own split standing."""
+        saved = QByteArray.fromBase64(self._settings.splitter_state.encode("ascii", "ignore"))
+        if saved:
+            self._tree_splitter.restoreState(saved)
+
+    @Slot()
+    def _reset_window_size(self) -> None:
+        """The settings dialog's reset button: the window stands at its default size and split
+        again, and the saved layout is dropped — the reset stands until the user leaves a new one."""
+        self._place_window_at_default()
+        self._tree_splitter.setSizes(list(DEFAULT_TREE_SPLIT))
+        self._settings = replace(self._settings, window_geometry="", splitter_state="")
+        try:
+            save_settings(self._settings_path, self._settings)
+        except OSError:
+            pass
+
+    def _save_window_layout(self) -> None:
+        """Persist the window's size, position and split with the settings on the way out; a
+        failed write never keeps the window from closing."""
+        geometry = bytes(self.saveGeometry().toBase64().data()).decode("ascii")
+        if not geometry:
+            return
+        splitter = bytes(self._tree_splitter.saveState().toBase64().data()).decode("ascii")
+        try:
+            save_settings(
+                self._settings_path,
+                replace(self._settings, window_geometry=geometry, splitter_state=splitter),
+            )
+        except OSError:
+            pass
+
     def closeEvent(self, event: QCloseEvent) -> None:
         if self._allow_close:
+            self._save_window_layout()
             event.accept()
             return
         event.ignore()

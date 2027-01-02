@@ -1,4 +1,4 @@
-"""Persisted app settings: the values the settings dialog edits.
+"""Persisted app settings: the values the settings dialog edits, plus the window's saved layout.
 
 Settings live in one JSON file — `data/settings.json` next to the executable in a portable build,
 the platform's config directory otherwise. The module stays Qt-free so tests exercise loading and
@@ -80,7 +80,10 @@ class AppSettings:
     minimum title length every scan asks the
     engine for — the one setting sent to MakeMKV — and the menu choices the review tree's
     default selection is built from: "default" defers to MakeMKV's own selection, the rest
-    DiscPilot applies itself.
+    DiscPilot applies itself. `window_geometry` and `splitter_state` are the values no dialog
+    edits: the main window saves its size, position and tree/details split there on close —
+    base64-encoded Qt data — and restores them at startup, falling back to the default size and
+    split when nothing usable was saved.
     """
 
     tmdb_api_key: str = ""
@@ -118,6 +121,8 @@ class AppSettings:
     select_forced_subtitles: bool = False
     select_secondary_video: bool = False
     output_folder: str = ""
+    window_geometry: str = ""
+    splitter_state: str = ""
 
     def selection_preferences(self) -> SelectionPreferences:
         """The selection preferences classification reads, from the persisted values."""
@@ -224,6 +229,8 @@ def load_settings(path: Path) -> AppSettings:
         select_secondary_video=_checked(raw.get("select_secondary_video"), default=False),
         **{knob: _flag(raw.get(knob)) for knob in NAMING_KNOBS},
         output_folder=_text(raw.get("output_folder")),
+        window_geometry=_text(raw.get("window_geometry")),
+        splitter_state=_text(raw.get("splitter_state")),
     )
 
 

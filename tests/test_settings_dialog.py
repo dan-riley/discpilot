@@ -444,6 +444,17 @@ class GroupingDialogTests(unittest.TestCase):
         self.assertTrue(edited.group_features)
         self.assertFalse(edited.group_trailers)
 
+    def test_the_window_size_reset_button_announces_the_reset(self):
+        dialog = SettingsDialog(AppSettings())
+        self.addCleanup(dialog.deleteLater)
+        resets = mock.Mock()
+        dialog.window_reset_requested.connect(resets)
+        button = next(
+            b for b in dialog.findChild(QDialogButtonBox).buttons() if b.text() == "Reset window size"
+        )
+        button.click()
+        resets.assert_called_once_with()
+
 
 if __name__ == "__main__":
     unittest.main()

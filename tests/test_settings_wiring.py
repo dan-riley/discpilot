@@ -25,7 +25,8 @@ from discpilot.settings import (
     load_settings,
     save_settings,
 )
-from discpilot.ui.main_window import MainWindow
+from discpilot.ui.main_window import DEFAULT_WINDOW_SIZE, MainWindow
+from discpilot.ui.settings_dialog import SettingsDialog
 
 _MOVIE = ScannedTitle(
     number=0,
@@ -114,6 +115,101 @@ class SettingsWiringTests(unittest.TestCase):
     def test_the_catalog_worker_starts_with_the_forced_subs_sheet_setting(self):
         window = self._open(AppSettings(use_forced_subs_sheet=True))
         self.assertTrue(window._catalog_worker.use_forced_subs_sheet)
+
+    # -- window geometry ----------------------------------------------------------------------------
+
+    def test_without_saved_geometry_the_window_starts_at_its_default_size(self):
+        window = self._open(AppSettings())
+        self.assertEqual((window.width(), window.height()), DEFAULT_WINDOW_SIZE)
+
+    def test_geometry_that_is_not_a_geometry_falls_back_to_the_default_size(self):
+        window = self._open(AppSettings(window_geometry="not a geometry"))
+        self.assertEqual((window.width(), window.height()), DEFAULT_WINDOW_SIZE)
+
+    def test_the_window_comes_back_at_the_size_it_was_left_at(self):
+        window = self._open(AppSettings())
+        window.resize(700, 500)
+        # The size the window actually stands at, whatever the content's minimums clamped it to.
+        left_at = (window.width(), window.height())
+        self.assertNotEqual(left_at, DEFAULT_WINDOW_SIZE)
+        # Closing saved the geometry with the settings; the next session stands under it.
+        self._close(window)
+        reopened = MainWindow(auto_scan_drives=False, settings_path=self.settings_path)
+        self.addCleanup(self._close, reopened)
+        reopened.show()
+        self.assertEqual((reopened.width(), reopened.height()), left_at)
+
+    def test_closing_saves_the_layout_without_disturbing_other_settings(self):
+        window = self._open(AppSettings(output_folder="/movies"))
+        window.resize(640, 480)
+        self._close(window)
+        saved = load_settings(self.settings_path)
+        self.assertEqual(saved.output_folder, "/movies")
+        self.assertTrue(saved.window_geometry)
+        self.assertTrue(saved.splitter_state)
+
+    def test_geometry_on_no_screen_falls_back_to_the_default_size(self):
+        # A real geometry from a resized window; on the offscreen platform every window lands on
+        # the one screen, so the screen check stands in for the unplugged-monitor case.
+        source = self._open(AppSettings())
+        source.resize(700, 500)
+        blob = bytes(source.saveGeometry().toBase64().data()).decode("ascii")
+        self._close(source)
+        with mock.patch.object(MainWindow, "_geometry_on_a_screen", return_value=False):
+            window = self._open(AppSettings(window_geometry=blob))
+        self.assertEqual((window.width(), window.height()), DEFAULT_WINDOW_SIZE)
+
+    def test_geometry_outside_every_screen_is_not_on_a_screen(self):
+        window = self._open(AppSettings())
+        window.setGeometry(100000, 100000, 400, 300)
+        self.assertFalse(window._geometry_on_a_screen())
+        window.setGeometry(20, 20, 400, 300)
+        self.assertTrue(window._geometry_on_a_screen())
+
+    def test_the_fallback_leaves_the_window_on_a_screen(self):
+        window = self._open(AppSettings(window_geometry="not a geometry"))
+        self.assertTrue(window._geometry_on_a_screen())
+
+    def test_the_tree_details_split_comes_back_as_it_was_left(self):
+        # A window within the offscreen platform's 800px screen: a wider one would come back
+        # clamped, and the split with it.
+        window = self._open(AppSettings())
+        window.resize(800, 600)
+        window._tree_splitter.setSizes([250, 550])
+        left_at = window._tree_splitter.sizes()
+        self._close(window)
+        reopened = MainWindow(auto_scan_drives=False, settings_path=self.settings_path)
+        self.addCleanup(self._close, reopened)
+        reopened.show()
+        self.assertEqual(reopened._tree_splitter.sizes(), left_at)
+
+    def test_the_settings_dialogs_reset_button_resets_the_window(self):
+        window = self._open(AppSettings())
+        dialog = SettingsDialog(window._settings, window)
+        self.addCleanup(dialog.deleteLater)
+        dialog.window_reset_requested.connect(window._reset_window_size)
+        window._tree_splitter.setSizes([250, 850])
+        self.assertGreater(window._tree_splitter.sizes()[1], window._tree_splitter.sizes()[0])
+        window.resize(700, 500)
+        dialog.window_reset_requested.emit()
+        self.assertEqual((window.width(), window.height()), DEFAULT_WINDOW_SIZE)
+        # The split stands at the build's proportions again — the tree the wider side.
+        sizes = window._tree_splitter.sizes()
+        self.assertGreater(sizes[0], sizes[1])
+        saved = load_settings(self.settings_path)
+        self.assertEqual(saved.window_geometry, "")
+        self.assertEqual(saved.splitter_state, "")
+
+    def test_a_dialog_apply_does_not_restore_a_reset_layout(self):
+        window = self._open(AppSettings(window_geometry="stale-geometry", splitter_state="stale-split"))
+        window._reset_window_size()
+        # The dialog opened under the old layout and hands it back; the live reset stands.
+        window._apply_settings(
+            AppSettings(window_geometry="stale-geometry", splitter_state="stale-split")
+        )
+        saved = load_settings(self.settings_path)
+        self.assertEqual(saved.window_geometry, "")
+        self.assertEqual(saved.splitter_state, "")
 
     # -- applying -------------------------------------------------------------------------------
 

@@ -30,7 +30,7 @@ the server style releases every pin and resets every group.
 from dataclasses import replace
 from typing import Dict, Optional
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -107,6 +107,10 @@ _KNOB_LABELS = (
 class SettingsDialog(QDialog):
     """One settings edit session: `settings()` returns the values the widgets now hold."""
 
+    # The window's own escape hatch beside the dialog's buttons: the main window stands the window
+    # at its default size again and drops the saved geometry. Not a settings value — no OK needed.
+    window_reset_requested = Signal()
+
     # The Selection tab's track-selection toggles, assigned in _selection_tab from its toggles table.
     prefer_multichannel_check: QCheckBox
     prefer_lossless_check: QCheckBox
@@ -136,6 +140,9 @@ class SettingsDialog(QDialog):
         reset_button = buttons.button(QDialogButtonBox.StandardButton.Reset)
         if reset_button is not None:
             reset_button.clicked.connect(self._reset_to_defaults)
+        reset_window_button = QPushButton("Reset window size")
+        buttons.addButton(reset_window_button, QDialogButtonBox.ButtonRole.ResetRole)
+        reset_window_button.clicked.connect(self.window_reset_requested.emit)
 
         layout = QVBoxLayout(self)
         layout.addWidget(self._tabs)
