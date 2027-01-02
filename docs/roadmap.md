@@ -501,6 +501,10 @@ user's `settings.conf` untouched. Pairs with the override item and the engine-se
 A way to clear the catalog cache the matching relies on — the DVDCompare and TheDiscDB lookups — on
 demand or on a schedule, so a stale cache does not keep returning old matches.
 
+**Done 2027-01-01** — the Metadata tab carries a "Clear catalog cache" button: it drops every
+cached entry — DVDCompare, TheDiscDB and the sheet alike — and the log reports how many stood.
+The schedule side already stood: each entry's TTL expires it on read.
+
 ### Matching, catalog, and sources
 
 The larger matching and catalog features: disc and set identity, how sources are combined, and the

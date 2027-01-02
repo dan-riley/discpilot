@@ -10,7 +10,7 @@ from unittest import mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtWidgets import QApplication, QDialogButtonBox
+from PySide6.QtWidgets import QApplication, QDialogButtonBox, QPushButton
 
 from discpilot.naming import BOTH, FOLDERS, SEPARATOR_DOT, SUFFIX
 from discpilot.settings import DEFAULT_MIN_TITLE_LENGTH, DEFAULT_OUTPUT_FOLDER, AppSettings
@@ -454,6 +454,17 @@ class GroupingDialogTests(unittest.TestCase):
         )
         button.click()
         resets.assert_called_once_with()
+
+    def test_the_catalog_cache_button_announces_the_clear(self):
+        dialog = SettingsDialog(AppSettings())
+        self.addCleanup(dialog.deleteLater)
+        clears = mock.Mock()
+        dialog.cache_clear_requested.connect(clears)
+        button = next(
+            b for b in dialog.findChildren(QPushButton) if b.text() == "Clear catalog cache"
+        )
+        button.click()
+        clears.assert_called_once_with()
 
 
 if __name__ == "__main__":

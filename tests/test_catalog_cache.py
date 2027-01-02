@@ -3,6 +3,7 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest import mock
 
 from discpilot.catalog.cache import FileCache
 
@@ -80,6 +81,37 @@ class VersionMarkerTests(unittest.TestCase):
         (ns_dir / "old.json").write_text("{}")
         self.cache.ensure_version("ns", "v1")
         self.assertFalse((ns_dir / "old.json").exists())
+
+
+class ClearTests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.cache = FileCache(Path(self._tmp.name))
+
+    def test_clear_removes_entries_and_reports_the_count(self):
+        self.cache.set("one", "key", {"n": 1})
+        self.cache.set("two", "other", {"n": 2})
+        self.assertEqual(self.cache.clear(), 2)
+        self.assertIsNone(self.cache.get("one", "key", 30))
+        self.assertIsNone(self.cache.get("two", "other", 30))
+
+    def test_clear_on_a_missing_root_reports_zero(self):
+        self.assertEqual(self.cache.clear(), 0)
+
+    def test_clear_takes_the_version_markers_with_it(self):
+        self.cache.ensure_version("ns", "v1")
+        self.cache.set("ns", "key", {"n": 1})
+        self.cache.clear()
+        self.assertFalse((self.cache.root / "ns").exists())
+        # The next use rewrites the marker and the namespace stands ready again.
+        self.cache.ensure_version("ns", "v1")
+        self.assertEqual((self.cache.root / "ns" / "_version.txt").read_text(), "v1")
+
+    def test_a_write_that_fails_does_not_raise(self):
+        # A clear racing a fetch in flight must not break the analysis behind it.
+        with mock.patch.object(Path, "write_text", side_effect=OSError):
+            self.cache.set("ns", "key", {"n": 1})
 
 
 if __name__ == "__main__":

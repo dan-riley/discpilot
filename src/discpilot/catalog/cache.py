@@ -63,11 +63,25 @@ class FileCache:
             return None
 
     def set(self, namespace: str, key: str, data: Dict[str, Any]) -> None:
-        """Store `data` with the current time as its fetch stamp."""
+        """Store `data` with the current time as its fetch stamp. Best-effort: a write that fails
+        — a full disk, or a `clear()` racing a fetch in flight — only means re-fetching next time."""
         path = self._path(namespace, key)
-        path.parent.mkdir(parents=True, exist_ok=True)
         payload = {"fetched_at": datetime.now(timezone.utc).isoformat(), "data": data}
-        path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        except OSError:
+            pass
+
+    def clear(self) -> int:
+        """Drop every cached entry and return how many stood. The version markers go with them:
+        each namespace's `ensure_version` rewrites its marker on the next use, and every source
+        re-fetches what it needs."""
+        if not self._root.exists():
+            return 0
+        entries = list(self._root.rglob("*.json"))
+        shutil.rmtree(self._root, ignore_errors=True)
+        return len(entries)
 
     def ensure_version(self, namespace: str, version: str) -> None:
         """Wipe `namespace` when the recorded version differs from `version`.

@@ -56,6 +56,7 @@ from PySide6.QtWidgets import (
 from discpilot.analysis import DiscAnalysis
 from discpilot.application.worker import CatalogWorker, EngineWorker, RipRequest
 from discpilot.catalog.base import Release, SearchResult
+from discpilot.catalog.cache import FileCache, default_cache_dir
 from discpilot.catalog.thediscdb import TheDiscDbMatch
 from discpilot.classify import (
     BEHIND_THE_SCENES,
@@ -1562,6 +1563,7 @@ class MainWindow(QMainWindow):
     def _open_settings(self) -> None:
         dialog = SettingsDialog(self._settings, self)
         dialog.window_reset_requested.connect(self._reset_window_size)
+        dialog.cache_clear_requested.connect(self._clear_catalog_cache)
         if dialog.exec() == QDialog.DialogCode.Accepted:
             self._apply_settings(dialog.settings())
 
@@ -3714,6 +3716,16 @@ class MainWindow(QMainWindow):
             save_settings(self._settings_path, self._settings)
         except OSError:
             pass
+
+    @Slot()
+    def _clear_catalog_cache(self) -> None:
+        """The settings dialog's catalog-cache button: drop every cached lookup so the next scan
+        re-fetches; the log carries how many entries stood."""
+        removed = FileCache(default_cache_dir()).clear()
+        if removed:
+            self._append_message("Cleared the catalog cache: {:d} entries removed.".format(removed))
+        else:
+            self._append_message("The catalog cache was already empty.")
 
     def _save_window_layout(self) -> None:
         """Persist the window's size, position and split with the settings on the way out; a

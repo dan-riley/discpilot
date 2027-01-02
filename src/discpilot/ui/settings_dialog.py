@@ -111,6 +111,10 @@ class SettingsDialog(QDialog):
     # at its default size again and drops the saved geometry. Not a settings value — no OK needed.
     window_reset_requested = Signal()
 
+    # The Metadata tab's catalog-cache button carries the same shape: the main window drops the
+    # cached catalog lookups on the spot. Not a settings value — no OK needed.
+    cache_clear_requested = Signal()
+
     # The Selection tab's track-selection toggles, assigned in _selection_tab from its toggles table.
     prefer_multichannel_check: QCheckBox
     prefer_lossless_check: QCheckBox
@@ -240,6 +244,19 @@ class SettingsDialog(QDialog):
         )
         self.forced_subs_sheet_check.setChecked(self._settings.use_forced_subs_sheet)
         form.addRow(self.forced_subs_sheet_check)
+        cache_note = QLabel(
+            "Catalog data (TheDiscDB, DVDCompare, etc) are cached for re-scans, but purged periodically. "
+            "Manual clearing deletes all cached entries; the next scan fetches what it needs again."
+        )
+        cache_note.setWordWrap(True)
+        form.addRow(cache_note)
+        self.clear_cache_button = QPushButton("Clear catalog cache")
+        self.clear_cache_button.setToolTip(
+            "Delete the cached DVDCompare, TheDiscDB and forced-subtitles sheet entries. "
+            "Takes effect at once; the settings above are untouched."
+        )
+        self.clear_cache_button.clicked.connect(self.cache_clear_requested.emit)
+        form.addRow(self.clear_cache_button)
         return page
 
     def _naming_tab(self) -> QWidget:

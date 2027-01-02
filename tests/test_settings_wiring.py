@@ -16,6 +16,7 @@ from PySide6.QtWidgets import QApplication, QMessageBox
 
 from builders import make_disc, make_title
 from discpilot.analysis import DiscAnalysis
+from discpilot.catalog.cache import FileCache
 from discpilot.classify import KEEP, MAIN_FEATURE, REVIEW, TRAILERS, TitleAssessment
 from discpilot.engine.adapter import ScannedTitle
 from discpilot.naming import JELLYFIN, WorkInfo, propose_names
@@ -210,6 +211,29 @@ class SettingsWiringTests(unittest.TestCase):
         saved = load_settings(self.settings_path)
         self.assertEqual(saved.window_geometry, "")
         self.assertEqual(saved.splitter_state, "")
+
+    # -- catalog cache ------------------------------------------------------------------------------
+
+    def test_the_settings_dialogs_cache_button_clears_the_cache_and_reports(self):
+        window = self._open(AppSettings())
+        dialog = SettingsDialog(window._settings, window)
+        self.addCleanup(dialog.deleteLater)
+        dialog.cache_clear_requested.connect(window._clear_catalog_cache)
+        cache_dir = Path(self._tmp.name) / "cache"
+        cache = FileCache(cache_dir)
+        cache.set("dvdcompare", "film-1", {"n": 1})
+        cache.set("thediscdb", "title-1", {"n": 2})
+        with mock.patch("discpilot.ui.main_window.default_cache_dir", return_value=cache_dir):
+            dialog.clear_cache_button.click()
+        self.assertFalse(cache_dir.exists())
+        self.assertIn("2 entries removed", window.log_view.toPlainText())
+
+    def test_clearing_an_empty_cache_says_so(self):
+        window = self._open(AppSettings())
+        cache_dir = Path(self._tmp.name) / "cache"
+        with mock.patch("discpilot.ui.main_window.default_cache_dir", return_value=cache_dir):
+            window._clear_catalog_cache()
+        self.assertIn("already empty", window.log_view.toPlainText())
 
     # -- applying -------------------------------------------------------------------------------
 
