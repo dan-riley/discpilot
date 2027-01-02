@@ -240,6 +240,11 @@ Surface stock-MakeMKV-style progress detail: read speed, estimated time to finis
 both the individual track and the whole rip. Stock-GUI behavior — parity work, so like everything
 else on this path it is release-essential.
 
+**Done 2027-01-01** — two stock-style bars (current title, whole rip) with elapsed/remaining
+labels; the engine's info rows fold into compact lines — read rate on the status line, the
+source/output file and size pairs under the current bar, the source disc and free space under the
+total bar.
+
 #### Dim non-matched titles
 
 Dim titles that matched no catalog entry, so matched and unmatched read apart at a glance in the tree.

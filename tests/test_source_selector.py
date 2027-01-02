@@ -10,6 +10,24 @@ from discpilot.ui.main_window import MainWindow
 from discpilot.ui.source_selector import SourceSelector
 
 
+def _progress_with_info(read_rate="42.5 M/s [9.9X]"):
+    """A rip progress event carrying the engine's full info layout, in engine order."""
+    return type("P", (), {
+        "current": 32768, "total": 16384, "maximum": 65536,
+        "current_name": "Saving to MKV file", "total_name": "Saving all titles to MKV files",
+        "no_time": False,
+        "info": (
+            (5026, "Source", "/media/fictional/disc"),
+            (5027, "Source file", "/media/fictional/disc/00800.m2ts"),
+            (5028, "Source size", "22.3 G"),
+            (5029, "Read rate", read_rate),
+            (5030, "Output file", "/media/fictional/out/title_t00.mkv"),
+            (5031, "Output size", "293.1 M"),
+            (5033, "Free space", "/media/fictional/out"),
+        ),
+    })()
+
+
 class SourceSelectorTests(unittest.TestCase):
     def setUp(self):
         QApplication.instance() or QApplication([])
@@ -123,9 +141,9 @@ class MainWindowProgressTests(unittest.TestCase):
             window._suppress_progress = True
             window._list_drives_in_flight = True
             window._show_progress(
-                type("P", (), {"current": 65536, "maximum": 65536,
+                type("P", (), {"current": 65536, "total": 65536, "maximum": 65536,
                                "current_name": "Scanning CD-ROM devices",
-                               "total_name": ""})()
+                               "total_name": "", "info": (), "no_time": False})()
             )
             self.assertTrue(window.progress_bar.isVisibleTo(window))
             self.assertEqual(window.progress_bar.value(), 0)
@@ -135,11 +153,14 @@ class MainWindowProgressTests(unittest.TestCase):
             window._suppress_progress = False
             window._list_drives_in_flight = False
             window._show_progress(
-                type("P", (), {"current": 32768, "maximum": 65536,
-                               "current_name": "Scanning", "total_name": ""})()
+                type("P", (), {"current": 32768, "total": 32768, "maximum": 65536,
+                               "current_name": "Scanning", "total_name": "",
+                               "info": (), "no_time": False})()
             )
             self.assertTrue(window.progress_bar.isVisibleTo(window))
-            self.assertEqual(window.progress_bar.value(), 500)
+            self.assertEqual(window.progress_bar.value(), 32768)
+            self.assertEqual(window.total_bar.value(), 32768)
+            self.assertEqual(window._current_name_label.text(), "Scanning")
         finally:
             window._thread.quit()
             self.assertTrue(window._thread.wait(2000))
@@ -158,10 +179,10 @@ class MainWindowProgressTests(unittest.TestCase):
             self.assertEqual(window.progress_bar.value(), 0)
             self.assertEqual(window.progress_bar.format(), "")
             window._show_progress(
-                type("P", (), {"current": 65536, "maximum": 65536,
-                               "current_name": "", "total_name": ""})()
+                type("P", (), {"current": 65536, "total": 65536, "maximum": 65536,
+                               "current_name": "", "total_name": "", "info": (), "no_time": False})()
             )
-            self.assertEqual(window.progress_bar.value(), 1000)
+            self.assertEqual(window.progress_bar.value(), 65536)
             self.assertTrue(window.progress_bar.isVisibleTo(window))
             window._show_titles(
                 [
@@ -180,7 +201,7 @@ class MainWindowProgressTests(unittest.TestCase):
                 ]
             )
             # Completed state stays visible.
-            self.assertEqual(window.progress_bar.value(), 1000)
+            self.assertEqual(window.progress_bar.value(), 65536)
             self.assertTrue(window.progress_bar.isVisibleTo(window))
             # Starting a new operation resets the bar. Use _reset_progress()
             # directly: _scan() would dispatch a real engine scan to the
@@ -190,6 +211,49 @@ class MainWindowProgressTests(unittest.TestCase):
             self.assertTrue(window.progress_bar.isVisibleTo(window))
             # Idle: the bar stays in the layout but shows no text.
             self.assertEqual(window.progress_bar.format(), "")
+        finally:
+            window._thread.quit()
+            self.assertTrue(window._thread.wait(2000))
+            window._allow_close = True
+            window.close()
+
+    def test_info_rows_fold_into_compact_lines(self):
+        """The read rate rides on the status line; the source/output file pair and the
+        source/output size pair fold into one line each under the current bar; the source disc
+        and free space fold into one line under the total bar (free space right-justified)."""
+        app = QApplication.instance() or QApplication([])
+        window = MainWindow(auto_scan_drives=False)
+        try:
+            window._show_progress(_progress_with_info())
+            self.assertEqual(window._read_rate_label.text(), "Read rate: 42.5 M/s [9.9X]")
+            self.assertTrue(window._read_rate_label.isVisibleTo(window))
+            file_line = window._file_line_label.text()
+            self.assertIn("Source file: /media/fictional/disc/00800.m2ts", file_line)
+            self.assertIn("Output file: /media/fictional/out/title_t00.mkv", file_line)
+            size_line = window._size_line_label.text()
+            self.assertIn("Source size: 22.3 G", size_line)
+            self.assertIn("Output size: 293.1 M", size_line)
+            self.assertEqual(window._source_line_label.text(), "Source: /media/fictional/disc")
+            self.assertEqual(window._free_space_label.text(), "Free space: /media/fictional/out")
+        finally:
+            window._thread.quit()
+            self.assertTrue(window._thread.wait(2000))
+            window._allow_close = True
+            window.close()
+
+    def test_read_rate_changing_leaves_the_other_lines_alone(self):
+        """A new read rate updates only the status-line label; the folded file and size lines
+        keep their text as the engine re-sends the layout."""
+        app = QApplication.instance() or QApplication([])
+        window = MainWindow(auto_scan_drives=False)
+        try:
+            window._show_progress(_progress_with_info())
+            file_before = window._file_line_label.text()
+            size_before = window._size_line_label.text()
+            window._show_progress(_progress_with_info(read_rate="56.0 M/s [13.0X]"))
+            self.assertEqual(window._read_rate_label.text(), "Read rate: 56.0 M/s [13.0X]")
+            self.assertEqual(window._file_line_label.text(), file_before)
+            self.assertEqual(window._size_line_label.text(), size_before)
         finally:
             window._thread.quit()
             self.assertTrue(window._thread.wait(2000))

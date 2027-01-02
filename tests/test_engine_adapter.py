@@ -1,8 +1,10 @@
 import unittest
+from unittest import mock
 
 from discpilot.engine.adapter import (
     DiscDrive,
     EngineAdapter,
+    PROGRESS_ROW_FREE_SPACE,
     filename_from_title_name,
     track_label,
     track_type,
@@ -66,6 +68,25 @@ class FakeProgress:
     maximum = 100
     current_name = "Title 3"
     total_name = "Saving"
+    info = ()
+    no_time = False
+
+
+class FakeProgressWithRows:
+    """A rip's progress event: the engine's layout rows, including the free-space row
+    whose value is the output folder rather than a readable value."""
+
+    current = 32768
+    total = 16384
+    maximum = 65536
+    current_name = "Saving to MKV file"
+    total_name = "Saving all titles to MKV files"
+    info = (
+        (5026, "Source", "/media/fictional/disc"),
+        (5029, "Read rate", "12.3 M/s [4.2X]"),
+        (PROGRESS_ROW_FREE_SPACE, "Free space", "/media/fictional/output"),
+    )
+    no_time = False
 
 
 class _FakeDriveInfo:
@@ -408,6 +429,26 @@ class EngineAdapterTests(unittest.TestCase):
         self.assertEqual(self.messages, ["Engine message"])
         self.assertEqual(self.progress[0].current_name, "Title 3")
         self.assertEqual(self.progress[0].maximum, 100)
+        self.assertEqual(self.progress[0].info, ())
+        self.assertFalse(self.progress[0].no_time)
+
+    def test_info_rows_pass_through_except_the_free_space_row(self):
+        self.adapter.scan("disc:0")
+        with mock.patch("discpilot.engine.adapter.shutil.disk_usage") as usage:
+            usage.return_value = mock.Mock(free=40 * 1024 ** 3)
+            self.sessions[0].on_progress(FakeProgressWithRows())
+
+        self.assertEqual(self.progress[0].info[0], (5026, "Source", "/media/fictional/disc"))
+        self.assertEqual(self.progress[0].info[1], (5029, "Read rate", "12.3 M/s [4.2X]"))
+        self.assertEqual(self.progress[0].info[2], (PROGRESS_ROW_FREE_SPACE, "Free space", "40.0 G"))
+
+    def test_the_free_space_row_is_empty_when_the_folder_cannot_be_read(self):
+        self.adapter.scan("disc:0")
+        with mock.patch("discpilot.engine.adapter.shutil.disk_usage", side_effect=OSError):
+            self.sessions[0].on_progress(FakeProgressWithRows())
+
+        values = dict((code, value) for code, _, value in self.progress[0].info)
+        self.assertEqual(values[PROGRESS_ROW_FREE_SPACE], "")
 
     def test_empty_engine_messages_are_not_forwarded(self):
         self.adapter.scan("disc:0")

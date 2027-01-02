@@ -116,13 +116,30 @@ from discpilot.ui.settings_dialog import SettingsDialog
 from discpilot.engine.adapter import (
     DiscDrive,
     EngineProgress,
+    PROGRESS_ROW_FREE_SPACE,
+    PROGRESS_ROW_OUTPUT_FILE,
+    PROGRESS_ROW_OUTPUT_SIZE,
+    PROGRESS_ROW_READ_RATE,
+    PROGRESS_ROW_SOURCE,
+    PROGRESS_ROW_SOURCE_FILE,
+    PROGRESS_ROW_SOURCE_SIZE,
     ScannedTitle,
     ScannedTrack,
     filename_from_title_name,
 )
 from discpilot.ui.source_selector import SourceSelector
 from discpilot.ui.icons import CHECKBOX_SIZE, kind_icon, paint_checkbox, rip_icon, rip_icon_size
+from discpilot.ui.progress import ProgressTiming
 from discpilot.ui.theme import log_font, row_colors, semantic_ink, verdict_tint
+
+
+# Row codes the progress frame renders in a dedicated place. Anything else the engine sends falls
+# back to a generic wrapped line under the current bar.
+_KNOWN_PROGRESS_ROW_CODES = frozenset({
+    PROGRESS_ROW_SOURCE, PROGRESS_ROW_SOURCE_FILE, PROGRESS_ROW_SOURCE_SIZE,
+    PROGRESS_ROW_READ_RATE, PROGRESS_ROW_OUTPUT_FILE, PROGRESS_ROW_OUTPUT_SIZE,
+    PROGRESS_ROW_FREE_SPACE,
+})
 
 
 class _ScrollSafeComboBox(QComboBox):
@@ -1319,10 +1336,50 @@ class MainWindow(QMainWindow):
         # A long matched title or stage line wraps within the window instead of setting a minimum
         # width the window would grow to; the analysis summary stays readable at any width.
         self.status_label.setWordWrap(True)
-        layout.addWidget(self.status_label)
+        # The read rate rides at the right of the status line, above the elapsed-time labels.
+        self._read_rate_label = QLabel("")
+        status_row = QHBoxLayout()
+        status_row.addWidget(self.status_label, 1)
+        status_row.addWidget(self._read_rate_label)
+        layout.addLayout(status_row)
+        # The stock progress frame: a name and an elapsed/ETA line above each of two bars — the
+        # current title and the whole rip. Info rows fold into compact lines: the file pair and
+        # the size pair under the current bar, the source disc and free space under the total bar.
+        progress_box = QVBoxLayout()
+        progress_box.setContentsMargins(0, 0, 0, 0)
+        self._current_name_label = QLabel("")
+        self._current_time_label = QLabel("")
+        self._total_name_label = QLabel("")
+        self._total_time_label = QLabel("")
         self.progress_bar = QProgressBar()
+        self.total_bar = QProgressBar()
+        current_row = QHBoxLayout()
+        current_row.addWidget(self._current_name_label, 1)
+        current_row.addWidget(self._current_time_label)
+        progress_box.addLayout(current_row)
+        progress_box.addWidget(self.progress_bar)
+        self._file_line_label = self._info_line()
+        self._size_line_label = self._info_line()
+        self._extra_line_label = self._info_line()
+        progress_box.addWidget(self._file_line_label)
+        progress_box.addWidget(self._size_line_label)
+        progress_box.addWidget(self._extra_line_label)
+        total_row = QHBoxLayout()
+        total_row.addWidget(self._total_name_label, 1)
+        total_row.addWidget(self._total_time_label)
+        progress_box.addLayout(total_row)
+        progress_box.addWidget(self.total_bar)
+        self._source_line_label = self._info_line()
+        self._free_space_label = self._info_line()
+        # Each half of the total line stretches, so the source reads at the left and the free
+        # space hugs the right edge instead of both collapsing to their wrap widths.
+        self._free_space_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignTop)
+        total_info_row = QHBoxLayout()
+        total_info_row.addWidget(self._source_line_label, 1)
+        total_info_row.addWidget(self._free_space_label, 1)
+        progress_box.addLayout(total_info_row)
+        layout.addLayout(progress_box)
         self._init_progress_bar()
-        layout.addWidget(self.progress_bar)
 
         self.log_view = QPlainTextEdit()
         self.log_view.setFont(log_font(self.font()))
@@ -2487,6 +2544,9 @@ class MainWindow(QMainWindow):
             self._append_message(stage)
             return
         self.status_label.setText(stage)
+        # The scan's frozen frame steps aside for the marquee, the way the stock GUI
+        # clears its progress at the end of a job.
+        self._reset_progress()
         self.progress_bar.setRange(0, 0)
         self.progress_bar.setFormat("")
 
@@ -3267,22 +3327,80 @@ class MainWindow(QMainWindow):
         if self._suppress_progress:
             return
         maximum = max(progress.maximum, 1)
-        value = max(0, min(1000, int(progress.current * 1000 / maximum)))
-        self.progress_bar.setFormat("%p%")
-        self.progress_bar.setValue(value)
-        label = progress.current_name or progress.total_name or "MakeMKV"
-        self.status_label.setText("{} — {}%".format(label, value // 10))
+        self.progress_bar.setRange(0, maximum)
+        self.progress_bar.setValue(progress.current)
+        self.total_bar.setRange(0, maximum)
+        self.total_bar.setValue(progress.total)
+        self._current_name_label.setText(progress.current_name)
+        self._total_name_label.setText(progress.total_name)
+        if progress.no_time:
+            # The engine said this stage carries no meaningful time; the labels stay
+            # cleared until the next job resets the timing, the way the stock GUI does.
+            self._current_timing.disable_time()
+            self._total_timing.disable_time()
+            self._current_time_label.setText("")
+            self._total_time_label.setText("")
+        else:
+            text = self._current_timing.update(progress.current, maximum)
+            if text is not None:
+                self._current_time_label.setText(text)
+            text = self._total_timing.update(progress.total, maximum)
+            if text is not None:
+                self._total_time_label.setText(text)
+        by_code = {code: (label, value) for code, label, value in progress.info}
+        read_rate = by_code.get(PROGRESS_ROW_READ_RATE)
+        self._set_info_line(self._read_rate_label, [read_rate] if read_rate else [])
+        file_pairs = [by_code[c] for c in (PROGRESS_ROW_SOURCE_FILE, PROGRESS_ROW_OUTPUT_FILE) if c in by_code]
+        size_pairs = [by_code[c] for c in (PROGRESS_ROW_SOURCE_SIZE, PROGRESS_ROW_OUTPUT_SIZE) if c in by_code]
+        self._set_info_line(self._file_line_label, file_pairs)
+        self._set_info_line(self._size_line_label, size_pairs)
+        extra_pairs = [(label, value) for code, label, value in progress.info
+                       if code not in _KNOWN_PROGRESS_ROW_CODES]
+        self._set_info_line(self._extra_line_label, extra_pairs)
+        source = by_code.get(PROGRESS_ROW_SOURCE)
+        free = by_code.get(PROGRESS_ROW_FREE_SPACE)
+        self._set_info_line(self._source_line_label, [source] if source else [])
+        self._set_info_line(self._free_space_label, [free] if free else [])
 
     def _init_progress_bar(self) -> None:
-        """Start idle: the bar stays in the layout at 0% with no text, so the window never looks like a
+        """Start idle: the bars stay in the layout at 0% with no text, so the window never looks like a
         job already finished and its size never jumps when a job starts or ends."""
+        self._current_timing = ProgressTiming()
+        self._total_timing = ProgressTiming()
         self._reset_progress()
 
     def _reset_progress(self) -> None:
-        """Stop any leftover animation and clear the bar for the next job."""
-        self.progress_bar.setRange(0, 1000)
-        self.progress_bar.setValue(0)
-        self.progress_bar.setFormat("")
+        """Stop any leftover animation and clear the bars, names, times and info rows for the next job."""
+        for bar in (self.progress_bar, self.total_bar):
+            bar.setRange(0, 1000)
+            bar.setValue(0)
+            bar.setFormat("")
+        self._current_name_label.setText("")
+        self._current_time_label.setText("")
+        self._total_name_label.setText("")
+        self._total_time_label.setText("")
+        for label in self._info_line_labels():
+            label.setText("")
+            label.setVisible(False)
+        self._current_timing.reset()
+        self._total_timing.reset()
+
+    def _info_line(self) -> QLabel:
+        label = QLabel("")
+        label.setWordWrap(True)
+        label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        label.setVisible(False)
+        return label
+
+    def _info_line_labels(self) -> Tuple[QLabel, ...]:
+        return (self._read_rate_label, self._file_line_label, self._size_line_label,
+                self._extra_line_label, self._source_line_label, self._free_space_label)
+
+    @staticmethod
+    def _set_info_line(label: QLabel, pairs: List[Tuple[str, str]]) -> None:
+        text = "    ".join("{}: {}".format(name, value) for name, value in pairs)
+        label.setText(text)
+        label.setVisible(bool(text))
 
     @staticmethod
     def _dedupe_grouped(output_names: Dict[int, str], title_folders: Dict[int, str]) -> Dict[int, str]:

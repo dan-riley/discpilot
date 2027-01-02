@@ -1,5 +1,6 @@
 """Translate the public guiserver API into app-owned values."""
 
+import shutil
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, FrozenSet, List, Optional, Protocol, Set, Tuple
 
@@ -196,6 +197,20 @@ class ScannedTitle:
     comment: str = ""
 
 
+# The engine's rip-progress layout rows (cmd 197 names). The UI folds them into compact lines:
+# the source/output file pair and the source/output size pair under the current bar, the source
+# disc and the output-disk free space under the total bar, and the read rate on the status line.
+PROGRESS_ROW_SOURCE = 5026
+PROGRESS_ROW_SOURCE_FILE = 5027
+PROGRESS_ROW_SOURCE_SIZE = 5028
+PROGRESS_ROW_READ_RATE = 5029
+PROGRESS_ROW_OUTPUT_FILE = 5030
+PROGRESS_ROW_OUTPUT_SIZE = 5031
+# This row's value is the output folder rather than a readable value: the stock GUI computes the
+# folder's free space client-side, and we format it the same way.
+PROGRESS_ROW_FREE_SPACE = 5033
+
+
 @dataclass(frozen=True)
 class EngineProgress:
     current: int
@@ -203,6 +218,10 @@ class EngineProgress:
     maximum: int
     current_name: str
     total_name: str
+    # The engine's layout info rows as (name code, label, value); no_time marks a layout
+    # whose stage says nothing about time, so the stock GUI stops its elapsed/ETA labels.
+    info: Tuple[Tuple[int, str, str], ...] = ()
+    no_time: bool = False
 
 
 @dataclass(frozen=True)
@@ -288,6 +307,8 @@ class _EngineProgress(Protocol):
     maximum: int
     current_name: str
     total_name: str
+    info: Tuple[Tuple[int, str, str], ...]
+    no_time: bool
 
 
 SessionFactory = Callable[..., _EngineSession]
@@ -384,6 +405,34 @@ def _scanned_tracks(tracks: Dict[int, "_EngineTrack"]) -> List[ScannedTrack]:
             # secondary stream does not become a parent of later tracks.
             parent_index = len(result) - 1
     return result
+
+
+def _format_free_space(folder: str) -> str:
+    """The stock GUI's FormatDiskFreeSpace: K below 2 MB, M below 20 GB, G above;
+    the decimal digit comes from the eight bits below the printed one."""
+    try:
+        free = shutil.disk_usage(folder).free
+    except OSError:
+        return ""
+    if not free:
+        return ""
+    size = free >> 2
+    if size < 2 * 1024 * 256:
+        unit = "K"
+    else:
+        size >>= 10
+        unit = "M"
+        if size > 20 * 1024 * 256:
+            size >>= 10
+            unit = "G"
+    return "%d.%d %s" % (size >> 8, ((size & 0xFF) * 10) >> 8, unit)
+
+
+def _progress_row(row: Tuple[int, str, str]) -> Tuple[int, str, str]:
+    code, label, value = row
+    if code == PROGRESS_ROW_FREE_SPACE and value:
+        value = _format_free_space(value)
+    return code, label, value
 
 
 class EngineAdapter:
@@ -516,5 +565,7 @@ class EngineAdapter:
                 maximum=progress.maximum,
                 current_name=progress.current_name,
                 total_name=progress.total_name,
+                info=tuple(_progress_row(row) for row in progress.info),
+                no_time=progress.no_time,
             )
         )
