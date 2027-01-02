@@ -1299,8 +1299,8 @@ def _match_against_release(
         entries = _timed_commentary_entries(candidate, release)
         entry_assigned = _commentary_entry_placements(disc.titles, assigned, entries)
         title_matches = _build_title_matches(
-            disc.titles, features, assigned, deltas, notes, chapter_assigned, name_assigned, cut_assigned,
-            swap_notes, entries, entry_assigned,
+            disc.titles, features, names_by_key, assigned, deltas, notes, chapter_assigned, name_assigned,
+            cut_assigned, swap_notes, entries, entry_assigned,
         )
         matched = sum(1 for match in title_matches if match.selected is not None or match.candidates)
         total_delta = sum(match.runtime_delta for match in title_matches if match.runtime_delta is not None)
@@ -1896,6 +1896,37 @@ def _name_pair_candidates(
     return pairs
 
 
+def _name_corroborated(
+    title: TitleFacts,
+    free: List[Tuple[int, int]],
+    features: Sequence[Feature],
+    names_by_key: Dict[str, Set[str]],
+    corroborated: Set[int],
+) -> Optional[Tuple[int, int]]:
+    """(delta, feature index) of the one free candidate the title's names single out when runtime
+    cannot separate them, or None when the overlap does not single one out. The name pass's own
+    vocabulary and bar: content words shared with the label, at least NAME_PAIR_MIN_OVERLAP of
+    them, no other candidate tying the best, and no feature an earlier title's corroboration
+    already claimed."""
+    names = name_tokens(title.original_name) | names_by_key.get(title.scan_local_key, frozenset())
+    if not names:
+        return None
+    overlaps = [
+        (len(names & name_tokens(features[other].title)), delta, other)
+        for delta, other in free
+        if other not in corroborated
+    ]
+    if not overlaps:
+        return None
+    overlaps.sort(key=lambda item: (-item[0], item[1]))
+    top = overlaps[0]
+    if top[0] < NAME_PAIR_MIN_OVERLAP:
+        return None
+    if sum(1 for overlap, _, _ in overlaps if overlap == top[0]) != 1:
+        return None
+    return top[1], top[2]
+
+
 def _cut_order_placements(
     titles: Sequence[TitleFacts],
     features: Sequence[Feature],
@@ -1993,6 +2024,7 @@ def _commentary_entry_placements(
 def _build_title_matches(
     titles: Sequence[TitleFacts],
     features: Sequence[Feature],
+    names_by_key: Dict[str, Set[str]],
     assigned: Dict[int, Tuple[int, int]],
     deltas_by_title: Dict[int, List[Tuple[int, int]]],
     notes: Dict[int, str],
@@ -2018,10 +2050,14 @@ def _build_title_matches(
     exchanged; those carry the note in their evidence.
     `entry_assigned` marks the titles the commentary-entry pass placed on a timed commentary
     entry; those carry the entry as their match, the exact runtime their evidence.
+    `names_by_key` carries the precision rows' names for the ambiguity tie-break: when runtime
+    leaves an assigned title between free features, the one whose label words the title's names
+    single out takes the selection instead of the review wait (see `_name_corroborated`).
     Titles the runtime placed also see the image-only features their chapter count fits among their
     candidates — an exact runtime pairing can be a coincidence the chapter count exposes.
     """
     taken = {feature_index for feature_index, _ in assigned.values()}
+    corroborated: Set[int] = set()
     matches: List[TitleMatch] = []
     for title_index, title in enumerate(titles):
         deltas = deltas_by_title.get(title_index, [])
@@ -2155,15 +2191,46 @@ def _build_title_matches(
         # A feature another title already holds is not an alternative for this one, so runtime is
         # weighed only against the features still free — except an exact match with the runner-up
         # strictly further, which runtime separates cleanly (docs/naming-integration.md).
-        free_deltas = [
-            candidate_delta for candidate_delta, other in deltas if other == feature_index or other not in taken
+        free = [
+            (candidate_delta, other)
+            for candidate_delta, other in deltas
+            if other == feature_index or other not in taken
         ]
+        free_deltas = [candidate_delta for candidate_delta, _ in free]
         ambiguous = (
             len(free_deltas) >= 2
             and (free_deltas[1] - free_deltas[0]) <= AMBIGUITY_MARGIN_SECONDS
             and not (delta == 0 and free_deltas[1] > 0)
         )
         if ambiguous:
+            singled = _name_corroborated(title, free, features, names_by_key, corroborated)
+            if singled is not None:
+                other_delta, other_index = singled
+                other = features[other_index]
+                corroborated.add(other_index)
+                evidence = [
+                    "runtime within {:d}s of {:d} features; ambiguous, but {:s}'s words match the "
+                    "title's names".format(RUNTIME_CLOSE_SECONDS, len(free_deltas), other.title)
+                ]
+                if chapter_note is not None:
+                    evidence.append(chapter_note)
+                matches.append(
+                    TitleMatch(
+                        scan_local_key=title.scan_local_key,
+                        candidates=candidates,
+                        selected=MatchCandidate(
+                            source=SOURCE_DVDIGNORE,
+                            label=other.title,
+                            confidence=_runtime_confidence(other_delta),
+                            runtime_seconds=other.runtime_seconds,
+                            parent_title=other.parent_title,
+                        ),
+                        feature=other,
+                        runtime_delta=other_delta,
+                        evidence=tuple(evidence),
+                    )
+                )
+                continue
             evidence = [
                 "runtime within {:d}s of {:d} features; ambiguous, left for review".format(
                     RUNTIME_CLOSE_SECONDS, len(free_deltas)

@@ -1070,6 +1070,98 @@ class NamePairingTests(unittest.TestCase):
         self.assertEqual(match.candidates, ())
 
 
+class NameCorroborationTests(unittest.TestCase):
+    """Ambiguity corroboration: when runtime leaves an assigned title between free features, a unique
+    token overlap — the title's names against a feature's label, the precision row's description
+    among them — singles the selection out instead of the review wait."""
+
+    def test_a_unique_name_overlap_resolves_a_runtime_tie(self):
+        # The title sits 1s from either trailer, but only "Teaser Trailer" shares the title's words.
+        features = [_feature("Teaser Trailer", 169), _feature("Final Trailer", 171)]
+        film = _film(releases=[_release(discs=[_disc_entry(features=features)])])
+        catalog = _FakeCatalog([_search_result()], {1: film})
+
+        result = match_disc(make_disc([make_title(0, "Teaser Trailer", duration=170)]), catalog)
+
+        match = result.title_matches[0]
+        self.assertIsNotNone(match.selected)
+        self.assertEqual(match.feature.title, "Teaser Trailer")
+        self.assertEqual(match.runtime_delta, 1)
+        self.assertIn("match the title's names", " ".join(match.evidence))
+
+    def test_a_tied_name_overlap_stays_for_review(self):
+        # Both features carry the title's words, so the overlap tells them apart no better than
+        # runtime does — the title waits for review.
+        features = [_feature("Scene Extended", 7200), _feature("Extended Scene", 7204)]
+        film = _film(releases=[_release(discs=[_disc_entry(features=features)])])
+        catalog = _FakeCatalog([_search_result()], {1: film})
+
+        result = match_disc(make_disc([make_title(0, "Extended Scene", duration=7202)]), catalog)
+
+        match = result.title_matches[0]
+        self.assertIsNone(match.selected)
+        self.assertIn("ambiguous", " ".join(match.evidence))
+
+    def test_an_overlap_below_the_minimum_stays_for_review(self):
+        # One shared word is below the name pass's bar, so corroboration singles nothing out.
+        features = [_feature("Teaser Trailer", 169), _feature("Something Else", 171)]
+        film = _film(releases=[_release(discs=[_disc_entry(features=features)])])
+        catalog = _FakeCatalog([_search_result()], {1: film})
+
+        result = match_disc(make_disc([make_title(0, "Trailer", duration=170)]), catalog)
+
+        match = result.title_matches[0]
+        self.assertIsNone(match.selected)
+        self.assertIn("ambiguous", " ".join(match.evidence))
+
+    def test_the_precision_names_join_the_overlap(self):
+        # The title's own name shares one word with each feature; the precision row's description
+        # carries the second word that separates them, and the row stays the selected evidence.
+        features = [_feature("Director Interview", 7200), _feature("Cast Interview", 7204)]
+        film = _film(releases=[_release(discs=[_disc_entry(features=features)])])
+        catalog = _FakeCatalog([_search_result()], {1: film})
+        precision = _precision_match(
+            [_pairing("scan-1:0", _discdb_title(index=0, description="Director Interview"))]
+        )
+
+        result = match_disc(
+            make_disc([make_title(0, "Interview", duration=7202)]), catalog, precision=(precision,)
+        )
+
+        match = result.title_matches[0]
+        self.assertEqual(match.feature.title, "Director Interview")
+        self.assertEqual(match.selected.source, SOURCE_THEDISCDB)
+        # Without the precision row the overlap is 1-to-1 and the title waits for review.
+        plain = match_disc(make_disc([make_title(0, "Interview", duration=7202)]), catalog)
+        self.assertIsNone(plain.title_matches[0].selected)
+
+    def test_an_earlier_title_keeps_the_singled_out_feature(self):
+        # Both titles sit ambiguously among the same features. The earlier one's names single out
+        # "Documentary Special"; the later one's no longer single anything out, so it waits for
+        # review rather than taking the feature the earlier title claimed.
+        features = [
+            _feature("Making Of", 197),
+            _feature("Documentary Special", 200),
+            _feature("Making Of Extended", 204),
+        ]
+        film = _film(releases=[_release(discs=[_disc_entry(features=features)])])
+        catalog = _FakeCatalog([_search_result()], {1: film})
+
+        result = match_disc(
+            make_disc(
+                [make_title(0, "Documentary Special Preview", duration=198),
+                 make_title(1, "Documentary Special Featurette", duration=203)]
+            ),
+            catalog,
+        )
+
+        by_key = {match.scan_local_key: match for match in result.title_matches}
+        self.assertEqual(by_key["scan-1:0"].feature.title, "Documentary Special")
+        self.assertIn("match the title's names", " ".join(by_key["scan-1:0"].evidence))
+        self.assertIsNone(by_key["scan-1:1"].selected)
+        self.assertIn("ambiguous", " ".join(by_key["scan-1:1"].evidence))
+
+
 class CutOrderTests(unittest.TestCase):
     """The cut-order guess: the page lists the disc's cuts without runtimes and the disc's leftover
     feature-length titles mirror them — the shortest stands as the theatrical cut, and the page's

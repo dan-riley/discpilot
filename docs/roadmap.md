@@ -608,6 +608,12 @@ signal between the disc's comment names and the page's labels would confirm runt
 create matches runtime alone cannot make — most valuable where a page lists no runtime for a piece
 at all (2026-12-23 rip).
 
+**Done 2027-01-01** — both halves stand: a name pass pairs page features with neither runtime nor
+image count to titles on their label's token overlap — TheDiscDB precision rows' descriptions among
+the names — and corroboration where runtime is ambiguous: when an assigned title sits between free
+features, a unique overlap of at least two content words with no rival singles out the selection
+instead of the review wait.
+
 #### TMDb enrichment
 
 Canonical title, year, overview and the tmdb/imdb/tvdb ids for naming tags. Needs a user-supplied key
