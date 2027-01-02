@@ -98,6 +98,11 @@ class SettingsWiringTests(unittest.TestCase):
         window = self._open(AppSettings(output_folder="/movies"))
         self.assertEqual(window.output_edit.text(), "/movies")
 
+    def test_the_output_folder_field_normalizes_a_stale_settings_value(self):
+        stale = os.path.join("/movies", "", "trailers") + os.sep
+        window = self._open(AppSettings(output_folder=stale))
+        self.assertEqual(window.output_edit.text(), os.path.join("/movies", "trailers"))
+
     def test_without_a_settings_file_the_output_folder_starts_at_the_default(self):
         window = self._open()
         self.assertEqual(window.output_edit.text(), DEFAULT_OUTPUT_FOLDER)
@@ -160,6 +165,14 @@ class SettingsWiringTests(unittest.TestCase):
         window.output_edit.setText("/other")
         window._output_folder_edited()
         self.assertEqual(load_settings(self.settings_path).output_folder, "/other")
+
+    def test_typing_in_the_output_row_normalizes_the_folder(self):
+        window = self._open(AppSettings(output_folder="/movies"))
+        window.output_edit.setText(os.path.join("/movies", "", "trailers") + os.sep)
+        window._output_folder_edited()
+        expected = os.path.join("/movies", "trailers")
+        self.assertEqual(window.output_edit.text(), expected)
+        self.assertEqual(load_settings(self.settings_path).output_folder, expected)
 
     def test_an_unchanged_output_row_edit_rewrites_nothing(self):
         window = self._open(AppSettings(output_folder="/movies"))

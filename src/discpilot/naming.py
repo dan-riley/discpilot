@@ -8,6 +8,7 @@ until then naming falls back to the disc's own label and title names, and every 
 proposal — nothing reaches the rip plan until the user accepts it (docs/naming-integration.md).
 """
 
+import os
 import re
 from dataclasses import dataclass, field, replace
 from typing import Dict, FrozenSet, List, Optional, Sequence, Set, Tuple
@@ -830,7 +831,7 @@ def preview(style: NamingStyle, work: Optional[WorkInfo] = None) -> Tuple[str, s
     if style.extras_style == SUFFIX:
         extras_path = "{}.mkv".format(extras.filename_stem)
     else:
-        prefix = "{:s}/".format(extras.output_subfolder) if extras.output_subfolder else ""
+        prefix = "{:s}{:s}".format(extras.output_subfolder, os.sep) if extras.output_subfolder else ""
         extras_path = "{:s}{:s}.mkv".format(prefix, extras.filename_stem)
     return naming.folder, "{:s}.mkv".format(main.filename_stem), extras_path
 

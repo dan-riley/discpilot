@@ -8,6 +8,7 @@ can also still be typed or pasted by hand. File dialogs remember the last
 folder opened while the application is running.
 """
 
+import os
 from pathlib import Path
 from typing import List, Optional
 
@@ -23,6 +24,21 @@ from PySide6.QtWidgets import (
 )
 
 from discpilot.engine.adapter import DiscDrive
+from discpilot.paths import normalize_output_folder
+
+
+def _normalize_source(source: str) -> str:
+    """A source string with its path portion in one separator style.
+
+    `disc:N` has no path and passes through unchanged. `iso:`, `file:` and `dev:`
+    sources carry the platform's own separator style after the prefix, whatever
+    style reached it from a file dialog, a paste or a previous platform.
+    """
+    for prefix in ("iso:", "file:", "dev:"):
+        if source.startswith(prefix):
+            path = normalize_output_folder(source[len(prefix) :])
+            return source[: len(prefix)] + path
+    return source
 
 
 class SourceSelector(QWidget):
@@ -48,8 +64,9 @@ class SourceSelector(QWidget):
 
         row = QHBoxLayout()
         self.source_edit = QLineEdit()
+        sep = os.sep
         self.source_edit.setPlaceholderText(
-            "disc:0, iso:/path, file:/path, or dev:/device"
+            "disc:0, iso:{}path, file:{}path, or dev:{}device".format(sep, sep, sep)
         )
         self.source_edit.editingFinished.connect(self._source_edited)
         row.addWidget(self.source_edit, 1)
@@ -176,10 +193,14 @@ class SourceSelector(QWidget):
         return self._drives[0] if self._drives else None
 
     def _source_edited(self) -> None:
-        self._source = self.source_edit.text().strip()
+        normalized = _normalize_source(self.source_edit.text().strip())
+        if normalized != self.source_edit.text():
+            self.source_edit.setText(normalized)
+        self._source = normalized
         self.source_selected.emit(self._source)
 
     def _set_source(self, source: str) -> None:
+        source = _normalize_source(source)
         self._source = source
         self.source_edit.setText(source)
         # setText() does not emit editingFinished, so emit the signal here as

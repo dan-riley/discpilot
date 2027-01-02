@@ -334,6 +334,10 @@ and the like — rather than bare codec labels, so the tree and the output read 
 Normalize path separators so output paths use one consistent slash style across platforms, with no
 mixed `/` and `\`.
 
+**Done 2027-01-01** — the output folder joins the platform's own separator style at every entry —
+the field, the saved settings and the settings preview — so typed, saved and ripped paths never
+mix `/` and `\`; runs collapse and trailing separators drop.
+
 #### Fix concatenated release titles
 
 A release/disc title can come back with its edition run into the studio with no separator — a Street

@@ -99,7 +99,7 @@ from discpilot.naming import (
     separate_label,
     split_version_label,
 )
-from discpilot.paths import portable_data_dir
+from discpilot.paths import normalize_output_folder, portable_data_dir
 from discpilot.review import EDITED, PROPOSED, ReviewSession
 from discpilot.settings import (
     DEFAULT_OUTPUT_FOLDER,
@@ -1163,7 +1163,7 @@ class MainWindow(QMainWindow):
 
         output_row = QHBoxLayout()
         output_row.addWidget(QLabel("Output folder"))
-        self.output_edit = QLineEdit(self._settings.output_folder or DEFAULT_OUTPUT_FOLDER)
+        self.output_edit = QLineEdit(normalize_output_folder(self._settings.output_folder) or DEFAULT_OUTPUT_FOLDER)
         output_row.addWidget(self.output_edit, 1)
         self.browse_button = QPushButton("Browse…")
         self.browse_button.clicked.connect(self._browse_output)
@@ -1565,6 +1565,9 @@ class MainWindow(QMainWindow):
         folder, the proposed names and the rip stand under the new style; a scan under way picks
         the new style up when it lands."""
         previous = self._settings.resolved_style()
+        # The folder is normalized here so the field, the saved settings and the rip all stand
+        # at one separator style, whatever text reached the setting from.
+        settings = replace(settings, output_folder=normalize_output_folder(settings.output_folder))
         self._settings = settings
         try:
             save_settings(self._settings_path, settings)

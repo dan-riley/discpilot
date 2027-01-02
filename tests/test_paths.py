@@ -11,7 +11,7 @@ from unittest import mock
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from discpilot.catalog.cache import default_cache_dir
-from discpilot.paths import portable_data_dir
+from discpilot.paths import normalize_output_folder, portable_data_dir
 from discpilot.ui.main_window import _default_settings_path
 
 
@@ -61,6 +61,41 @@ class PortableDataDirTests(unittest.TestCase):
         first, second = self._as_portable(exe_dir)
         with first, second:
             self.assertIsNone(portable_data_dir())
+
+
+class NormalizeOutputFolderTests(unittest.TestCase):
+    """The output-folder text joins the platform's separator style, so the field, the saved
+    settings and the rip never disagree about separators."""
+
+    def test_empty_text_stays_empty(self):
+        self.assertEqual(normalize_output_folder(""), "")
+        self.assertEqual(normalize_output_folder("   "), "")
+
+    def test_a_trailing_separator_drops_and_a_bare_root_keeps_it(self):
+        self.assertEqual(normalize_output_folder("movies" + os.sep), "movies")
+        self.assertEqual(normalize_output_folder(os.sep), os.sep)
+
+    def test_separator_runs_collapse(self):
+        typed = "movies" + os.sep * 2 + "trailers" + os.sep
+        self.assertEqual(normalize_output_folder(typed), os.path.join("movies", "trailers"))
+
+    def test_dot_segments_resolve(self):
+        typed = os.path.join(os.sep, "movies", ".", "studios", "..", "trailers")
+        self.assertEqual(normalize_output_folder(typed), os.path.join(os.sep, "movies", "trailers"))
+
+    @unittest.skipIf(sys.platform == "win32", "a backslash is the separator on Windows")
+    def test_a_posix_backslash_is_a_filename_character_and_stays(self):
+        name = os.path.join("movies", "side\\kick")
+        self.assertEqual(normalize_output_folder(name), name)
+
+    def test_windows_style_text_unifies_to_backslashes(self):
+        import ntpath
+
+        with mock.patch.object(os, "path", ntpath):
+            self.assertEqual(normalize_output_folder("C:/Movies\\Trailers/"), "C:\\Movies\\Trailers")
+            self.assertEqual(normalize_output_folder("~/Videos"), "~\\Videos")
+            self.assertEqual(normalize_output_folder("C:/"), "C:\\")
+            self.assertEqual(normalize_output_folder("\\\\server\\share/folder/"), "\\\\server\\share\\folder")
 
 
 class ConsumerPathTests(unittest.TestCase):

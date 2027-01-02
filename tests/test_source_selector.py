@@ -1,5 +1,6 @@
 import os
 import unittest
+from unittest import mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -113,6 +114,51 @@ class SourceSelectorTests(unittest.TestCase):
         finally:
             QFileDialog.getOpenFileName = original_open
             QFileDialog.getExistingDirectory = original_dir
+
+
+class SourceSeparatorStyleTests(unittest.TestCase):
+    """Sources settle in the platform's separator style: the placeholder examples, a dialog's
+    returned path and typed text all reach the field and the scan in one style."""
+
+    def setUp(self):
+        QApplication.instance() or QApplication([])
+
+    def test_the_placeholder_examples_use_the_platform_separator(self):
+        selector = SourceSelector()
+        self.assertEqual(
+            selector.source_edit.placeholderText(),
+            "disc:0, iso:{}path, file:{}path, or dev:{}device".format(os.sep, os.sep, os.sep),
+        )
+
+    def test_a_dialog_path_in_slashes_settles_in_backslashes_on_windows(self):
+        import ntpath
+
+        selector = SourceSelector()
+        with mock.patch.object(os, "path", ntpath):
+            selector._choose("iso:C:/Movies\\movie.iso")
+        self.assertEqual(selector.source, "iso:C:\\Movies\\movie.iso")
+        self.assertEqual(selector.source_edit.text(), selector.source)
+
+    def test_typed_mixed_style_text_settles_and_reports_normalized(self):
+        import ntpath
+
+        selector = SourceSelector()
+        received = []
+        selector.source_selected.connect(received.append)
+        selector.source_edit.setText("file:C:/Movies\\trailers/")
+        with mock.patch.object(os, "path", ntpath):
+            selector.source_edit.editingFinished.emit()
+        self.assertEqual(selector.source, "file:C:\\Movies\\trailers")
+        self.assertEqual(selector.source_edit.text(), "file:C:\\Movies\\trailers")
+        self.assertEqual(received, ["file:C:\\Movies\\trailers"])
+
+    def test_disc_and_already_native_sources_pass_through(self):
+        native = "iso:" + os.path.join(os.sep, "movies", "film.iso")
+        selector = SourceSelector()
+        selector._choose("disc:0")
+        self.assertEqual(selector.source, "disc:0")
+        selector._choose(native)
+        self.assertEqual(selector.source, native)
 
 
 class MainWindowProgressTests(unittest.TestCase):
