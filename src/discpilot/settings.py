@@ -50,6 +50,10 @@ DEFAULT_PLAY_ALL_MINUTES = 15
 MIN_TITLE_LENGTH_RANGE = (0, 9999)
 DEFAULT_MIN_TITLE_LENGTH = 10
 
+# What the review tree arrives checked with when the analysis lands: the classifier's keeps alone,
+# keeps plus the review titles the catalog named, every title, or none.
+SEED_SELECTIONS = ("keeps", "named", "all", "none")
+
 
 @dataclass(frozen=True)
 class AppSettings:
@@ -66,7 +70,8 @@ class AppSettings:
     values, so they carry their defaults outright: grouped features are named under their
     heading, and trailers under "Trailers - ". The selection preferences are app behaviour the
     same way: which cut is preferred when a disc carries several, how a play-all and its parts
-    are selected together, and the length under which a play-all counts as short.
+    are selected together, the length under which a play-all counts as short, and which titles
+    arrive checked when the review opens.
     `track_codec_names` maps the codec the engine reports to the display name an audio track's
     derived name uses; empty means the engine's own text stands. The audio-track naming settings
     are app behaviour the same way: `rename_audio_tracks` gates the derived name on every track,
@@ -102,6 +107,7 @@ class AppSettings:
     cut_preference: str = "all"
     play_all_mode: str = "auto"
     play_all_minutes: int = DEFAULT_PLAY_ALL_MINUTES
+    seed_selection: str = "keeps"
     track_codec_names: Dict[str, str] = field(default_factory=dict)
     rename_audio_tracks: bool = True
     rename_commentary: bool = True
@@ -191,6 +197,7 @@ def load_settings(path: Path) -> AppSettings:
     separator = raw.get("tag_separator")
     cut = raw.get("cut_preference")
     mode = raw.get("play_all_mode")
+    seed = raw.get("seed_selection")
     audio_language = raw.get("audio_language")
     subtitle_selection = raw.get("subtitle_selection")
     core_audio = raw.get("core_audio")
@@ -205,6 +212,7 @@ def load_settings(path: Path) -> AppSettings:
         cut_preference=cut if isinstance(cut, str) and cut in CUT_PREFERENCES else "all",
         play_all_mode=mode if isinstance(mode, str) and mode in PLAY_ALL_MODES else "auto",
         play_all_minutes=_minutes(raw.get("play_all_minutes")),
+        seed_selection=seed if isinstance(seed, str) and seed in SEED_SELECTIONS else "keeps",
         track_codec_names=_codec_map(raw.get("track_codec_names")),
         rename_audio_tracks=_checked(raw.get("rename_audio_tracks")),
         rename_commentary=_checked(raw.get("rename_commentary")),

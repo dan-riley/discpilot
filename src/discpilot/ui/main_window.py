@@ -870,6 +870,20 @@ def _audio_indicator(title: TitleFacts, assessment: TitleAssessment) -> int:
     return count if count >= 2 else 0
 
 
+def _seed_checked(assessment: TitleAssessment, seed: str) -> bool:
+    """Whether a title arrives checked when the analysis lands, under the seed selection setting:
+    the classifier's keeps always; the review titles the catalog named under "named" as well;
+    every title under "all"; none under "none"."""
+    if seed == "all":
+        return True
+    if seed == "none":
+        return False
+    if assessment.selection_recommendation == KEEP:
+        return True
+    match = assessment.selected_match
+    return seed == "named" and match is not None and match.named
+
+
 def _apply_audio_defaults(
     item: QTreeWidgetItem, assessment: TitleAssessment, title: TitleFacts,
     listed: Optional[Tuple[ListedTrack, ...]] = None, naming: Optional[AudioNameOptions] = None,
@@ -2088,9 +2102,9 @@ class MainWindow(QMainWindow):
         is what rips, until the user edits it — every edit records a decision in the review session.
         The Movie field above the tree seeds the detected work title; editing it re-renders the
         folder and the rows the naming governs (`_movie_name_edited`).
-        The row's check state follows what the review stands behind: only the classifier's keep arrives
-        checked — review titles wait unchecked for the user's own decision, their row tint already making
-        the verdict visible. Titles
+        The row's check state follows the seed selection setting: by default only the classifier's keep
+        arrives checked — review titles wait unchecked for the user's own decision, their row tint already
+        making the verdict visible. Titles
         are matched by their MakeMKV number, which is what the rows carry; the analysis keys its
         titles by a scan id of its own that the pane never sees. A rescan rebuilds the rows and so
         drops the old analysis with them. The rows' audio follows the commentary identification:
@@ -2184,9 +2198,7 @@ class MainWindow(QMainWindow):
                 matched = assessment.selected_match if assessment is not None else None
                 item.setData(0, _UNIDENTIFIED_ROLE, matched is None or not matched.named)
                 if assessment is not None:
-                    # Only the classifier's keep arrives checked: named review matches wait unchecked
-                    # too, the row tint making both verdicts visible without a check.
-                    checked = assessment.selection_recommendation == KEEP
+                    checked = _seed_checked(assessment, self._settings.seed_selection)
                     item.setCheckState(0, Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked)
                     title_facts = facts_by_key.get(key)
                     if title_facts is not None:

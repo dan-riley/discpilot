@@ -1853,6 +1853,38 @@ class CheckStateColorTests(unittest.TestCase):
             window._allow_close = True
             window.close()
 
+    def test_the_seed_setting_shapes_what_arrives_checked(self):
+        # The seed selection setting decides what arrives checked when the analysis lands: keeps
+        # only (the default) waits on the review rows, named adds the review title the catalog
+        # named, all checks every row, none leaves them all to the user.
+        app = QApplication.instance() or QApplication([])
+        cases = (
+            ("keeps", (True, False, False, False, False)),
+            ("named", (True, True, False, False, False)),
+            ("all", (True, True, True, True, True)),
+            ("none", (False, False, False, False, False)),
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            settings_path = Path(tmp) / "settings.json"
+            for seed, expected in cases:
+                save_settings(settings_path, AppSettings(seed_selection=seed))
+                window = MainWindow(auto_scan_drives=False, settings_path=settings_path)
+                try:
+                    window.show()
+                    self._show_five_titles(window)
+                    window._show_analysis(self._analysis_for_colors())
+                    app.processEvents()
+                    states = tuple(
+                        window.title_tree.topLevelItem(i).checkState(0) == Qt.CheckState.Checked
+                        for i in range(5)
+                    )
+                    self.assertEqual(states, expected, seed)
+                finally:
+                    window._thread.quit()
+                    self.assertTrue(window._thread.wait(2000))
+                    window._allow_close = True
+                    window.close()
+
     def test_expanding_a_title_expands_the_audio_tracks_and_leaves_subtitles_alone(self):
         # Expanding a title also opens the second level for audio: a track carrying a derived stream
         # (a DTS core under its DTS-HD track) shows without a second click on the track. Subtitle

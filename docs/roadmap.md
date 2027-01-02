@@ -425,6 +425,12 @@ custom template from the settled naming decisions — so a rip lands named the w
 the user's media library expects. Default selection builds on the cut and
 play-all preferences above.
 
+**Done 2027-01-01** — the templates stood with the naming work: the three server presets carry the
+per-install knobs and the live preview, free-form custom templates staying deferred to the TV work
+(2026-12-18). The default selection is now a setting: the Selection tab's "Select on open" chooses
+what arrives checked when the analysis lands — keeps only (the standing behavior), keeps plus the
+review titles the catalog named, every title, or none.
+
 ### Engine, settings, and maintenance
 
 The engine-capability parity work — drive actions, source types, rich properties

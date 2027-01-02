@@ -76,20 +76,24 @@ class SettingsDialogTests(unittest.TestCase):
         self.assertTrue(opened.forced_subs_sheet_check.isChecked())
 
     def test_the_selection_tab_shows_and_returns_the_preferences(self):
-        dialog = SettingsDialog(AppSettings(cut_preference="extended", play_all_mode="parts", play_all_minutes=20))
+        dialog = SettingsDialog(AppSettings(cut_preference="extended", play_all_mode="parts",
+                                            play_all_minutes=20, seed_selection="named"))
         self.addCleanup(dialog.deleteLater)
         self.assertEqual(dialog.cut_preference_combo.currentData(), "extended")
         self.assertEqual(dialog.play_all_mode_combo.currentData(), "parts")
         self.assertEqual(dialog.play_all_spin.value(), 20)
+        self.assertEqual(dialog.seed_selection_combo.currentData(), "named")
         # The length only applies to Automatic, so another mode disables the spin box.
         self.assertFalse(dialog.play_all_spin.isEnabled())
         dialog.cut_preference_combo.setCurrentIndex(dialog.cut_preference_combo.findData("directors"))
         dialog.play_all_mode_combo.setCurrentIndex(dialog.play_all_mode_combo.findData("auto"))
         dialog.play_all_spin.setValue(8)
+        dialog.seed_selection_combo.setCurrentIndex(dialog.seed_selection_combo.findData("all"))
         edited = dialog.settings()
         self.assertEqual(edited.cut_preference, "directors")
         self.assertEqual(edited.play_all_mode, "auto")
         self.assertEqual(edited.play_all_minutes, 8)
+        self.assertEqual(edited.seed_selection, "all")
         self.assertTrue(dialog.play_all_spin.isEnabled())
 
     def test_the_selection_tab_seeds_edits_and_returns_the_track_selection(self):

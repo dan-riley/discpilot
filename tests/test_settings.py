@@ -75,6 +75,7 @@ class SettingsTests(unittest.TestCase):
                     "cut_preference": "boxoffice",
                     "play_all_mode": "bogus",
                     "play_all_minutes": 999,
+                    "seed_selection": "bogus",
                     "track_codec_names": "yes",
                 }
             ),
@@ -92,6 +93,13 @@ class SettingsTests(unittest.TestCase):
             loaded.selection_preferences(),
             SelectionPreferences(cut_preference="theatrical", play_all_mode="play_all", play_all_minutes=15),
         )
+
+    def test_the_seed_selection_round_trips(self):
+        settings = AppSettings(seed_selection="named")
+        save_settings(self.path, settings)
+        loaded = load_settings(self.path)
+        self.assertEqual(loaded, settings)
+        self.assertEqual(loaded.seed_selection, "named")
 
     def test_the_codec_name_mapping_round_trips(self):
         settings = AppSettings(track_codec_names={"DD": "Dolby Digital", "DTS": "DTS-HD"})

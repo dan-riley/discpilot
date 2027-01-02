@@ -197,6 +197,7 @@ class SettingsDialog(QDialog):
             cut_preference=self.cut_preference_combo.currentData(),
             play_all_mode=self.play_all_mode_combo.currentData(),
             play_all_minutes=self.play_all_spin.value(),
+            seed_selection=self.seed_selection_combo.currentData(),
             track_codec_names=self._codec_name_pairs(),
             rename_audio_tracks=self.rename_audio_check.isChecked(),
             rename_commentary=self.rename_commentary_check.isChecked(),
@@ -643,6 +644,19 @@ class SettingsDialog(QDialog):
         # The length only applies when the mode is Automatic.
         self.play_all_mode_combo.currentIndexChanged.connect(self._on_play_all_mode_changed)
         self._on_play_all_mode_changed()
+        self.seed_selection_combo = QComboBox()
+        self.seed_selection_combo.addItem("Keeps only", "keeps")
+        self.seed_selection_combo.addItem("Keeps and named matches", "named")
+        self.seed_selection_combo.addItem("All titles", "all")
+        self.seed_selection_combo.addItem("Nothing", "none")
+        self.seed_selection_combo.setCurrentIndex(
+            max(0, self.seed_selection_combo.findData(self._settings.seed_selection))
+        )
+        self.seed_selection_combo.setToolTip(
+            "Which titles are checked after initial scan: titles classified as 'keep'; "
+            "'keep' plus named matches classified as 'review', every title, or none."
+        )
+        form.addRow("Default selection", self.seed_selection_combo)
         layout.addLayout(form)
 
         scan = QGroupBox("Scan")
